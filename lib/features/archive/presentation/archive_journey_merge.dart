@@ -10,6 +10,8 @@ import '../../trips/trip_card_presentation.dart';
 import '../application/archive_history.dart';
 import '../domain/captured_transaction_balance.dart';
 import '../domain/card_session_snapshot.dart';
+import '../domain/src/sorted_json.dart';
+import '../domain/src/record_evidence.dart';
 import 'archive_journey_identity.dart';
 import 'archive_partial_capture_merge.dart';
 
@@ -199,16 +201,11 @@ ArchiveTransactionObservation? archiveTransactionObservation(
       {'ruleId': TerminalLocation.cuWalletMirrorRule} => true,
       _ => false,
     },
-    occurrenceIdentity: jsonEncode(_canonical(occurrence)),
+    occurrenceIdentity: jsonEncode(sortedArchiveJson(occurrence)),
     identity: jsonEncode(
-      _canonical({
+      sortedArchiveJson({
         ...occurrence,
-        'identity': {
-          for (final field in facts.fields.entries)
-            if (!_transactionAnnotations.contains(field.key) &&
-                field.key != 'cityCode')
-              field.key: field.key == 'rawHex' ? raw : field.value,
-        },
+        'identity': _transactionIdentity(facts.fields, raw, includeCity: false),
       }),
     ),
     balanceFen: balance.fen,
@@ -260,11 +257,7 @@ String? archiveJourneyOperationKey(
   switch (record.kind) {
     case ArchiveRecordKind.transaction:
       if (raw.length < 46) return null;
-      identity = {
-        for (final field in fields.entries)
-          if (!_transactionAnnotations.contains(field.key))
-            field.key: field.key == 'rawHex' ? raw : field.value,
-      };
+      identity = _transactionIdentity(fields, raw);
     case ArchiveRecordKind.process:
       if (raw.length != 96) return null;
       identity = {
@@ -283,20 +276,17 @@ String? archiveJourneyOperationKey(
                   event.role == JourneyEventRole.single))) {
         return null;
       }
-      final bytes = [
-        for (var i = 0; i < raw.length; i += 2)
-          int.parse(raw.substring(i, i + 2), radix: 16),
-      ];
+      final bytes = archiveHexBytes(raw);
       const parser = TUnionProcessParser();
       final rail = record.kind == ArchiveRecordKind.rail;
       final parsedRail = rail ? parser.parseRailTransit(1, bytes) : null;
       final parsedBus = rail ? null : parser.parseBusTransit(2, bytes);
       if (parsedRail == null && parsedBus == null) return null;
-      final captured = jsonDecode(
-        CardSessionSnapshot(rails: [?parsedRail], buses: [?parsedBus]).encode(),
-      ) as Map<String, dynamic>;
-      final decoded =
-          (captured[rail ? 'rails' : 'buses'] as List).single as Map;
+      // Compare the capture fields directly. An intermediate snapshot and
+      // JSON round trip add no information for a single, freshly parsed side.
+      final decoded = parsedRail != null
+          ? CardSessionSnapshot.railFields(parsedRail)
+          : CardSessionSnapshot.busFields(parsedBus!);
       final parsedTime = side == 'entry'
           ? (parsedRail?.entryTime ?? parsedBus?.entryTime)
           : (parsedRail?.exitTime ?? parsedBus?.exitTime);
@@ -307,7 +297,7 @@ String? archiveJourneyOperationKey(
         return null;
       }
       final ownFields = {
-        for (final key in decoded.keys.cast<String>())
+        for (final key in decoded.keys)
           if (key.startsWith(side) &&
               key != '${side}Time' &&
               !key.endsWith('Name'))
@@ -343,7 +333,7 @@ String? archiveJourneyOperationKey(
     if (alias.scope != facts.scope) {
       deviceClockAliases.add(
         jsonEncode(
-          _canonical({
+          sortedArchiveJson({
             ...operation,
             'scope': alias.scope,
             'rawHex': raw,
@@ -355,7 +345,7 @@ String? archiveJourneyOperationKey(
       );
     }
   }
-  return jsonEncode(_canonical(operation));
+  return jsonEncode(sortedArchiveJson(operation));
 }
 
 Map<String, dynamic> _identityContext(ArchiveHistoryRecord record) {
@@ -407,6 +397,17 @@ Map<String, dynamic> _identityContext(ArchiveHistoryRecord record) {
   return identity;
 }
 
+Map<String, dynamic> _transactionIdentity(
+  Map<String, dynamic> fields,
+  String raw, {
+  bool includeCity = true,
+}) => {
+  for (final field in fields.entries)
+    if (!_transactionAnnotations.contains(field.key) &&
+        (includeCity || field.key != 'cityCode'))
+      field.key: field.key == 'rawHex' ? raw : field.value,
+};
+
 const _transactionAnnotations = {
   'capturedDisplay',
   'cityName',
@@ -425,6 +426,36 @@ const _transactionAnnotations = {
   'stationConfidence',
   'matchedProcess',
 };
+
+/// Follow the aliases of each captured fact breadth-first, visiting each
+/// bucket only once. Fare evidence keeps alias order. Journey presentation
+/// restores the original capture order among each step's new neighbours.
+Iterable<List<int>> archiveAliasGroups<K>(
+  List<Iterable<K>> keys, {
+  required bool captureOrder,
+}) sync* {
+  final byKey = <K, List<int>>{};
+  for (final (index, aliases) in keys.indexed) {
+    for (final key in aliases) {
+      (byKey[key] ??= []).add(index);
+    }
+  }
+  final visited = <int>{};
+  for (var start = 0; start < keys.length; start++) {
+    if (!visited.add(start)) continue;
+    final queue = [start];
+    for (var i = 0; i < queue.length; i++) {
+      final next = [
+        for (final key in keys[queue[i]])
+          for (final index in byKey.remove(key) ?? const <int>[])
+            if (visited.add(index)) index,
+      ];
+      if (captureOrder && next.length > 1) next.sort();
+      queue.addAll(next);
+    }
+    yield queue;
+  }
+}
 
 // A complete match needs *both* endpoints. A single-sided match needs
 // its only role. The last field isolates conflicting fact variants.
@@ -451,15 +482,13 @@ List<ArchiveJourney> mergeArchiveJourneys(
     for (final event in journey.events)
       if (event.role == role) ...?operationKeys[event.payload],
   };
-  JourneyEventRole? onlyRole(ArchiveJourney journey) {
-    final roles = journey.events.map((event) => event.role).toSet();
-    return roles.length == 1 ? roles.single : null;
-  }
+  JourneyEventRole? onlyRole(ArchiveJourney journey) =>
+      journey.events.map((event) => event.role).toSet().singleOrNull;
 
   final occurrences = <(String, String), Set<ArchiveJourney>>{};
   for (final journey in captures) {
     for (final event in journey.events) {
-      for (final key in operationKeys[event.payload] ?? <String>{}) {
+      for (final key in operationKeys[event.payload] ?? const <String>{}) {
         for (final batch in event.sourceIds) {
           occurrences.putIfAbsent((batch, key), () => {}).add(journey);
         }
@@ -494,38 +523,16 @@ List<ArchiveJourney> mergeArchiveJourneys(
     }
   }
 
-  // Each alias connects every observation in its bucket. Visit it once,
-  // preserving breadth-first capture order even when several aliases match.
   Iterable<List<ArchiveJourney>> connectedGroups(
     List<ArchiveJourney> items, {
     bool splitFacts = false,
   }) sync* {
-    final byKey = <_JourneyKey, List<int>>{};
-    final byIndex = <List<_JourneyKey>>[];
-    for (final (index, item) in items.indexed) {
-      final matches = matchKeys(
-        item,
-        splitFacts ? _factsKey(item) : null,
-      ).toList();
-      byIndex.add(matches);
-      for (final key in matches) {
-        (byKey[key] ??= []).add(index);
-      }
-    }
-    final visited = <int>{};
-    for (var start = 0; start < items.length; start++) {
-      if (!visited.add(start)) continue;
-      final queue = [start];
-      for (var i = 0; i < queue.length; i++) {
-        final next = [
-          for (final key in byIndex[queue[i]])
-            for (final index in byKey.remove(key) ?? const <int>[])
-              if (visited.add(index)) index,
-        ];
-        if (next.length > 1) next.sort();
-        queue.addAll(next);
-      }
-      yield [for (final index in queue) items[index]];
+    final aliases = [
+      for (final item in items)
+        matchKeys(item, splitFacts ? _factsKey(item) : null).toList(),
+    ];
+    for (final group in archiveAliasGroups(aliases, captureOrder: true)) {
+      yield [for (final index in group) items[index]];
     }
   }
 
@@ -538,11 +545,9 @@ List<ArchiveJourney> mergeArchiveJourneys(
       batches.addAll(sources);
       return sources.isNotEmpty && !overlap;
     });
-    if (group.length == 1) {
-      groups.add(group);
-    } else if (!uniqueCaptures) {
+    if (group.length > 1 && !uniqueCaptures) {
       groups.addAll(group.map((journey) => [journey]));
-    } else if (_consistentFacts(group)) {
+    } else if (group.length == 1 || _consistentFacts(group)) {
       groups.add(group);
     } else {
       // One conflicting historical observation must not expand every clean
@@ -610,11 +615,12 @@ List<ArchiveJourney> mergeArchiveJourneys(
   final result = attachArchivePartialCaptures(
     [
       for (final group in groups)
-        if (!absorbed.contains(group)) _combine(group),
+        if (!absorbed.contains(group))
+          combineArchiveObservations(group, fillMissing: true),
     ],
     originalCaptures: captures,
     observations: transactionObservations,
-  ).toList();
+  );
   result.sort((a, b) {
     DateTime? latest(ArchiveJourney journey) => journey.events
         .map((event) => event.endpoint.time)
@@ -632,21 +638,15 @@ List<ArchiveJourney> mergeArchiveJourneys(
 }
 
 bool _consistentFacts(List<ArchiveJourney> group) =>
-    group
-            .expand((journey) => journey.events)
-            .map((event) => event.railAppTypeCode)
-            .whereType<int>()
-            .toSet()
-            .length <=
-        1 &&
-    [
-      (ArchiveJourney j) => j.amountText,
-      (ArchiveJourney j) => j.fareAdjustmentAmountText,
-      (ArchiveJourney j) => j.balanceAfterText,
-      (ArchiveJourney j) => j.seatLabel,
-    ].every(
-      (field) => group.map(field).whereType<String>().toSet().length <= 1,
-    );
+    archiveFactsAgree(
+      group
+          .expand((journey) => journey.events)
+          .map((event) => event.railAppTypeCode),
+    ) &&
+    archiveFactsAgree(group.map((j) => j.amountText)) &&
+    archiveFactsAgree(group.map((j) => j.fareAdjustmentAmountText)) &&
+    archiveFactsAgree(group.map((j) => j.balanceAfterText)) &&
+    archiveFactsAgree(group.map((j) => j.seatLabel));
 
 String _factsKey(ArchiveJourney journey) {
   final railApps =
@@ -669,35 +669,7 @@ Set<String> _batches(ArchiveJourney journey) => {
   for (final event in journey.events) ...event.sourceIds,
 };
 
-ArchiveJourney _combine(List<ArchiveJourney> group) {
-  final preferred = group.first;
-  String? known(String? Function(ArchiveJourney) field) =>
-      group.map(field).whereType<String>().firstOrNull;
-  return JourneyPresentation(
-    events: List.unmodifiable([for (final journey in group) ...journey.events]),
-    mode: preferred.mode,
-    state: preferred.state,
-    cityLabel: preferred.cityLabel,
-    start: preferred.start,
-    end: preferred.end,
-    duration: preferred.duration,
-    amountText: known((j) => j.amountText),
-    fareAdjustmentAmountText: known((j) => j.fareAdjustmentAmountText),
-    balanceAfterText: known((j) => j.balanceAfterText),
-    seatLabel: known((j) => j.seatLabel),
-  );
-}
-
-String? _hex(Object? value) {
-  if (value is! String) return null;
-  final normalized = value.replaceAll(RegExp(r'\s+'), '').toUpperCase();
-  return normalized.isNotEmpty &&
-          normalized.length.isEven &&
-          RegExp(r'^[0-9A-F]+$').hasMatch(normalized) &&
-          !RegExp(r'^[0F]+$').hasMatch(normalized)
-      ? normalized
-      : null;
-}
+String? _hex(Object? value) => _useful(archiveEvidenceHex(value));
 
 String? _useful(Object? value) =>
     value is String &&
@@ -708,11 +680,3 @@ String? _useful(Object? value) =>
 
 String _civil(DateTime time) =>
     '${time.year}-${time.month}-${time.day}-${time.hour}-${time.minute}-${time.second}';
-
-Object? _canonical(Object? value) {
-  if (value is Map) {
-    final keys = value.keys.cast<String>().toList()..sort();
-    return {for (final key in keys) key: _canonical(value[key])};
-  }
-  return value is List ? value.map(_canonical).toList() : value;
-}

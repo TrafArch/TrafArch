@@ -350,10 +350,9 @@ Object _recordKey(
   bool sameSourceRow = false,
 }) {
   final data = source['data'] as Map;
-  final aid = tuReaderHex(source['selectedAid']);
-  final hex = tuReaderHex(source['hex']);
-  final sfi = tuReaderSfi(source['sfi']);
-  if (aid == null || hex == null || sfi == null) return jsonEncode(source);
+  final key = tuReaderWalletKey(source);
+  if (key == null) return jsonEncode(source);
+  final (aid, sfi, hex) = key;
   return (
     aid,
     number,

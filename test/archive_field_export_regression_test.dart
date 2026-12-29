@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
@@ -403,10 +404,7 @@ void main() {
     );
     expect(unknown['exit_time'], isNull);
     expect(unknown['amount'], isNull);
-    final cropped = await reimportArchiveFields(
-      raw,
-      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
-    );
+    final cropped = await _reimportAmounts(raw);
     expect(projectGalleryArchiveSpending(cropped).total, 200);
   });
 
@@ -702,10 +700,7 @@ void main() {
     final summary = projectGalleryArchiveSpending(full);
     expect(summary.total, 150);
     expect(summary.entries.single.record['kind'], 'facility');
-    final minimal = await reimportArchiveFields(
-      snapshot,
-      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
-    );
+    final minimal = await _reimportAmounts(snapshot);
     expect(projectGalleryArchiveSpending(minimal).total, 150);
   });
 
@@ -816,10 +811,13 @@ void main() {
         row['amount_raw']: row['amount'],
     };
     expect(amounts, {'900': null, '150': null, '300': '-3.00', '200': '-2.00'});
-    final minimal = await reimportArchiveFields(
-      snapshot,
-      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
-    );
+    final minimal = await _reimportAmounts(snapshot);
     expect(projectGalleryArchiveSpending(minimal).total, 500);
   });
 }
+
+Future<ArchiveHistoryResult> _reimportAmounts(String snapshot) =>
+    reimportArchiveFields(
+      snapshot,
+      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+    );

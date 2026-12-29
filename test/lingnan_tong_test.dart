@@ -3,6 +3,8 @@ import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart
 import 'package:transit_card_analyzer/protocols/transit/local/cards/lingnan_tong.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 
+import 'support/hex_fixture.dart';
+
 const realInfo =
     'FFFFFFFFFFFFFFFF5100009534635882030002FFFFFFFF202406212034123120240621438188010100000000052B000101015100009534635882030000000000FF8000FFFFFF';
 const realFares = [
@@ -19,12 +21,6 @@ const realFares = [
   '0002000000000001F40901000022193101F40812132617',
   '0001000000000000000901000022193700000812125011',
 ];
-List<int> hex(String s) => [
-  for (var i = 0; i < s.length; i += 2)
-    int.parse(s.substring(i, i + 2), radix: 16),
-];
-String key(List<int> b) =>
-    b.map((v) => v.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
 
 class Fixture {
   Fixture({
@@ -47,20 +43,18 @@ class Fixture {
   late final card = LingnanTong(
     ApduExchange(
       transceive: (command) async {
-        final cmd = key(command);
+        final cmd = toHex(command);
         commands.add(cmd);
         if (cmd == throwOn) throw StateError('tag lost');
         if (cmd == rejectOn || '${cmd}00' == rejectOn) return [0x6A, 0x82];
         if (cmd == shortOn) return [0x90];
         if (command[1] == 0xA4) return [0x90, 0];
-        if (command[1] == 0xB0) return [...hex(info), 0x90, 0];
-        if (cmd == '00B2014416') return [...hex(stats), 0x90, 0];
-        if (cmd == '805C000204') return [...hex(balance), 0x90, 0];
+        if (command[1] == 0xB0) return okHex(info);
+        if (cmd == '00B2014416') return okHex(stats);
+        if (cmd == '805C000204') return okHex(balance);
         if (command[1] == 0xB2 && command[3] == 0xC4) {
           final n = command[2];
-          return n <= fares.length
-              ? [...hex(fares[n - 1]), 0x90, 0]
-              : [0x6A, 0x83];
+          return n <= fares.length ? okHex(fares[n - 1]) : [0x6A, 0x83];
         }
         fail('Unexpected command $cmd');
       },
@@ -176,7 +170,7 @@ void main() {
       expect(f.trips[4].isMetro, isTrue);
       expect(f.trips[5].isMetro, isTrue);
       expect(f.trips[3].isMetro, isFalse);
-      expect(f.trips.first.rawBody, hex(realFares.first));
+      expect(f.trips.first.rawBody, fromHex(realFares.first));
       expect(f.trips.first.fileSelector, 0xC4);
       expect(f.trips.first.recordNumber, 1);
       final meta = f.extras.slots['lnt.transactions'] as List;
@@ -204,17 +198,17 @@ void main() {
   test(
     'unanchored dates respect today, issue lower bound and invalid dates',
     () async {
-      final invalid = hex(realFares.first)..[18] = 0x02;
+      final invalid = fromHex(realFares.first)..[18] = 0x02;
       invalid[19] = 0x30;
-      final f = Fixture(stats: '', fares: [realFares.first, key(invalid)]);
+      final f = Fixture(stats: '', fares: [realFares.first, toHex(invalid)]);
       await f.read();
       expect(f.trips.first.timestamp.year, 2026);
       expect(f.trips.last.timestamp.millisecondsSinceEpoch, 0);
       final meta = f.extras.slots['lnt.transactions'] as List;
       expect(meta.last['invalidOrUnboundedDate'], isTrue);
-      final future = hex(realInfo);
-      future.setRange(23, 27, hex('20271001'));
-      final impossible = Fixture(info: key(future), fares: [realFares.first]);
+      final future = fromHex(realInfo);
+      future.setRange(23, 27, fromHex('20271001'));
+      final impossible = Fixture(info: toHex(future), fares: [realFares.first]);
       await impossible.read();
       expect(impossible.trips.single.timestamp.millisecondsSinceEpoch, 0);
     },

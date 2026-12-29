@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,26 +15,18 @@ import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dar
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/cu_transaction_analysis.dart';
 import 'package:transit_card_analyzer/features/trips/cu_trip_presenter.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 
 import 'support/online_reference_fixture.dart';
+import 'support/reference_storage.dart';
 import 'support/test_database.dart';
 import 'support/tu_scenario.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
-    final temp = Directory.systemTemp.createTempSync('trafarch-cu-lookup-');
-    const channel = MethodChannel('plugins.flutter.io/path_provider');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (_) async => temp.path);
-    addTearDown(() {
-      messenger.setMockMethodCallHandler(channel, null);
-      temp.deleteSync(recursive: true);
-    });
+    useTemporarySupport('trafarch-cu-lookup-');
   });
 
   for (final (command, type, start, clock) in [
@@ -48,28 +39,8 @@ void main() {
       final public =
           '8698200001260000010220001122334455667788${start}203012310000';
       final record = '0001000000000000C8${type}200011023400$clock';
-      var selected = false;
-      final result = (await LocalCardReader((apdu) async {
-        final cmd = LocalHex.bytesToHex(apdu);
-        if (apdu[1] == 0xA4) {
-          selected = cmd == '00A4040009A0000000038698070100';
-          return selected ? [0x90, 0] : [0x6A, 0x82];
-        }
-        if (!selected) return [0x6A, 0x82];
-        if (cmd == command) return LocalHex.hexToBytes('${record}9000');
-        return LocalHex.hexToBytes(switch (cmd) {
-          '00B095001E' => '${public}9000',
-          '805C000204' => '000027109000',
-          _ => '6A83',
-        });
-      }).read())!;
-      final view = ScanPresentation(
-        TransitReadOutcome(
-          result.parsedCard,
-          applications: result.applications,
-        ),
-        KnowledgeBase.empty(),
-      );
+      final result = (await _readCu(record, command: command, public: public))!;
+      final view = _present(result, KnowledgeBase.empty());
       final validStart = start == '20240229';
       final validTime = clock == '20240229235959';
       final info = result.readResult.info;
@@ -149,21 +120,11 @@ void main() {
           _ => '6A83',
         });
       }).read())!;
-      final view = ScanPresentation(
-        TransitReadOutcome(
-          result.parsedCard,
-          applications: result.applications,
-        ),
-        knowledge,
-      );
+      final view = _present(result, knowledge);
       final cu = view.cityUnionTransactions.single;
       expect(cu.location.value?.sourceKey, '2000110234');
       expect(cu.location.value?.station, station);
-      final archive = ArchiveController(
-        CardRepository(testDatabase()),
-        const MethodChannelLogExporter(),
-        (_) {},
-      );
+      final archive = ArchiveController(CardRepository(testDatabase()));
       addTearDown(archive.dispose);
       archive.stage(view, 'shanghai', DateTime.utc(2026, 12, 27), const []);
       final saved = CardSessionSnapshot.decode(
@@ -319,32 +280,46 @@ Future<KnowledgeBase> _cuOnly(Uint8List cu) async {
   return knowledge;
 }
 
-Future<List<CuTransactionView>> _scan(
-  KnowledgeBase knowledge,
-  String terminal, {
-  String time = '20240501083000',
-}) async {
-  final record = '0001000000000000C806$terminal$time';
+Future<LocalReadOutcome?> _readCu(
+  String record, {
+  required String command,
+  required String public,
+}) {
   var selected = false;
-  final result = (await LocalCardReader((apdu) async {
+  return LocalCardReader((apdu) async {
     final cmd = LocalHex.bytesToHex(apdu);
     if (apdu[1] == 0xA4) {
       selected = cmd == '00A4040009A0000000038698070100';
       return selected ? [0x90, 0] : [0x6A, 0x82];
     }
     if (!selected) return [0x6A, 0x82];
+    if (cmd == command) return LocalHex.hexToBytes('${record}9000');
     return LocalHex.hexToBytes(switch (cmd) {
-      '00B095001E' =>
-        '8698200001260000010220001122334455667788202401012030123100009000',
+      '00B095001E' => '${public}9000',
       '805C000204' => '000027109000',
-      '00B201C417' => '${record}9000',
       _ => '6A83',
     });
-  }).read())!;
-  final view = ScanPresentation(
-    TransitReadOutcome(result.parsedCard, applications: result.applications),
-    knowledge,
-  );
+  }).read();
+}
+
+ScanPresentation _present(LocalReadOutcome result, KnowledgeBase knowledge) =>
+    ScanPresentation(
+      TransitReadOutcome(result.parsedCard, applications: result.applications),
+      knowledge,
+    );
+
+Future<List<CuTransactionView>> _scan(
+  KnowledgeBase knowledge,
+  String terminal, {
+  String time = '20240501083000',
+}) async {
+  final record = '0001000000000000C806$terminal$time';
+  final result = (await _readCu(
+    record,
+    command: '00B201C417',
+    public: '869820000126000001022000112233445566778820240101203012310000',
+  ))!;
+  final view = _present(result, knowledge);
   final rows = await _liveAndArchived(view);
   for (final tx in rows) {
     expect(tx.record.rawHex.replaceAll(' ', ''), record);
@@ -356,11 +331,7 @@ Future<List<CuTransactionView>> _scan(
 Future<List<CuTransactionView>> _liveAndArchived(ScanPresentation view) async {
   final database = testDatabase();
   final repository = CardRepository(database);
-  final archive = ArchiveController(
-    repository,
-    const MethodChannelLogExporter(),
-    (_) {},
-  );
+  final archive = ArchiveController(repository);
   addTearDown(archive.dispose);
   archive.stage(view, 'cu', DateTime.utc(2026, 12, 27), const []);
   expect(await archive.accept('cu'), isTrue);

@@ -87,14 +87,9 @@ String applicationProbeStateLabel(ApplicationProbeState state) =>
 ///
 /// 实时结果与恢复现场捕获快照均可消费同一组件；空列表渲染为空。
 class ApplicationEvidencePanel extends StatelessWidget {
-  const ApplicationEvidencePanel({
-    super.key,
-    required this.applications,
-    this.title = '逐应用探测',
-  });
+  const ApplicationEvidencePanel({super.key, required this.applications});
 
   final List<ApplicationEvidence> applications;
-  final String title;
 
   @override
   Widget build(BuildContext context) {
@@ -108,7 +103,7 @@ class ApplicationEvidencePanel extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              title,
+              '逐应用探测',
               style: Theme.of(context).textTheme.titleSmall
                   ?.copyWith(color: colors.primary),
             ),

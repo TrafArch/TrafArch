@@ -231,14 +231,7 @@ extension _GalleryDetail on _GalleryViewState {
     const label = '正在加载卡片档案';
     return Center(
       child: textOnly || _reduceMotion
-          ? Semantics(
-              liveRegion: true,
-              child: _text(
-                label,
-                role: GalleryTypography.label,
-                color: t.muted,
-              ),
-            )
+          ? Semantics(liveRegion: true, child: _mutedLabel(label))
           : LinearProgressIndicator(
               minHeight: 3,
               color: t.action,
@@ -382,11 +375,7 @@ extension _GalleryDetail on _GalleryViewState {
               child: Align(
                 alignment: Alignment.centerRight,
                 child: issue != null
-                    ? _text(
-                        issue,
-                        role: GalleryTypography.caption,
-                        color: t.muted,
-                      )
+                    ? _caption(issue)
                     : Wrap(
                         alignment: WrapAlignment.end,
                         crossAxisAlignment: WrapCrossAlignment.center,
@@ -719,12 +708,7 @@ extension _GalleryDetail on _GalleryViewState {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _text(
-                      metric.$1,
-                      role: GalleryTypography.caption,
-                      color: t.muted,
-                      align: TextAlign.center,
-                    ),
+                    _caption(metric.$1, align: TextAlign.center),
                     _gap(8),
                     FittedBox(
                       fit: BoxFit.scaleDown,
@@ -747,12 +731,10 @@ extension _GalleryDetail on _GalleryViewState {
         },
       ),
       if (summary.undatedCount > 0) ...[
-        _text(
+        _caption(
           _spendingSelection.period == GallerySpendingPeriod.all
               ? '${summary.undatedCount} 笔消费未记录完整日期，已计入总额和分类，未纳入趋势及日均。'
               : '${summary.undatedCount} 笔同币种消费未记录完整日期，未纳入所选日期。可在最近交易中查看。',
-          role: GalleryTypography.caption,
-          color: t.muted,
         ),
         _gap(12),
       ],
@@ -831,9 +813,8 @@ extension _GalleryDetail on _GalleryViewState {
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerRight,
-                          child: _text(
+                          child: _caption(
                             tickLabels[index],
-                            role: GalleryTypography.caption,
                             color: palette.axis,
                             lines: 1,
                           ),
@@ -879,9 +860,8 @@ extension _GalleryDetail on _GalleryViewState {
                                     excludeSemantics: true,
                                     child: Column(
                                       children: [
-                                        _text(
+                                        _caption(
                                           summary.format(bucket.amount),
-                                          role: GalleryTypography.caption,
                                           color: palette.label,
                                           lines: 1,
                                         ),
@@ -917,9 +897,8 @@ extension _GalleryDetail on _GalleryViewState {
                                           ),
                                         ),
                                         _gap(8),
-                                        _text(
+                                        _caption(
                                           bucket.label,
-                                          role: GalleryTypography.caption,
                                           color: palette.axis,
                                           lines: 1,
                                         ),
@@ -984,11 +963,7 @@ extension _GalleryDetail on _GalleryViewState {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _text(
-                  '总开销',
-                  role: GalleryTypography.caption,
-                  color: palette.label,
-                ),
+                _caption('总开销', color: palette.label),
                 _gap(4),
                 FittedBox(
                   fit: BoxFit.scaleDown,
@@ -1004,45 +979,38 @@ extension _GalleryDetail on _GalleryViewState {
         ),
       ),
     );
-    final legend = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (summary.categories.isEmpty)
-          _text('暂无支出数据', role: GalleryTypography.caption, color: palette.label)
-        else
-          for (final (index, name) in names.indexed)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Icon(Icons.circle, size: 9, color: colors[index]),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _text(
-                          name,
-                          role: GalleryTypography.label,
-                          color: palette.label,
-                        ),
-                        _text(
-                          '${summary.format(summary.categories[name] ?? 0)} · ${(fractions[index] * 100).toStringAsFixed(1)}%',
-                          role: GalleryTypography.caption,
-                          color: palette.label,
-                        ),
-                      ],
+    final legend = _stretchColumn([
+      if (summary.categories.isEmpty)
+        _caption('暂无支出数据', color: palette.label)
+      else
+        for (final (index, name) in names.indexed)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Icon(Icons.circle, size: 9, color: colors[index]),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _leadingColumn([
+                    _text(
+                      name,
+                      role: GalleryTypography.label,
+                      color: palette.label,
                     ),
-                  ),
-                ],
-              ),
+                    _caption(
+                      '${summary.format(summary.categories[name] ?? 0)} · ${(fractions[index] * 100).toStringAsFixed(1)}%',
+                      color: palette.label,
+                    ),
+                  ]),
+                ),
+              ],
             ),
-      ],
-    );
+          ),
+    ]);
     return LayoutBuilder(
       builder: (context, constraints) =>
           constraints.maxWidth < 300 || _extraTextScale >= .5
@@ -1256,50 +1224,6 @@ class _GalleryDetailFace extends StatelessWidget {
       fontSize: 16,
       height: 22 / 16,
     );
-    final cardNumberStyle = GalleryTypography.field.copyWith(
-      fontFamily: 'monospace',
-      fontFeatures: const [FontFeature.tabularFigures()],
-      fontSize: 14,
-      height: 20 / 14,
-      fontWeight: FontWeight.w500,
-      color: ink?.secondary ?? foreground,
-    );
-    final currencyLabel = _faceCurrencyLabel(balance.currencyLabel);
-    final cardNumber = _faceCardNumberText(card);
-    final amount = Semantics(
-      label: '余额，${balance.displayText}',
-      excludeSemantics: true,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        alignment: Alignment.centerLeft,
-        child: balance.known
-            ? Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  if (currencyLabel.isNotEmpty) ...[
-                    Text(
-                      currencyLabel,
-                      key: ValueKey('face-currency-${card.id}'),
-                      style: unitStyle,
-                    ),
-                    const SizedBox(width: 3),
-                  ],
-                  Text(
-                    balance.number,
-                    key: ValueKey('face-number-${card.id}'),
-                    style: amountStyle,
-                  ),
-                ],
-              )
-            : Text(
-                balance.displayText,
-                key: ValueKey('face-unknown-${card.id}'),
-                style: amountStyle,
-              ),
-      ),
-    );
     return SizedBox(
       key: ValueKey('card-face-${card.id}'),
       width: double.infinity,
@@ -1345,23 +1269,13 @@ class _GalleryDetailFace extends StatelessWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _faceRegion(ink, _FaceField.amount, amount),
-                    const SizedBox(height: 4),
-                    _faceRegion(
-                      ink,
-                      _FaceField.number,
-                      Container(
-                        key: ValueKey('face-card-number-${card.id}'),
-                        child: Text(
-                          cardNumber,
-                          semanticsLabel: '卡号，$cardNumber',
-                          textAlign: TextAlign.left,
-                          style: cardNumberStyle,
-                        ),
-                      ),
-                    ),
-                  ],
+                  children: _faceBalanceAndNumber(
+                    card,
+                    balance,
+                    ink,
+                    numberStyle: amountStyle,
+                    unitStyle: unitStyle,
+                  ),
                 ),
               ),
               if (_faceBrands(card).isNotEmpty)

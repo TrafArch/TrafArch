@@ -69,8 +69,9 @@ class DiagnosticEvent {
     'data': data,
   };
 
-  static DiagnosticEvent decode(String line) {
-    final value = jsonDecode(line);
+  static DiagnosticEvent decode(String line) => fromJson(jsonDecode(line));
+
+  static DiagnosticEvent fromJson(Object? value) {
     if (value is! Map<String, dynamic> ||
         value['format'] != 'trafarch.diagnostics' ||
         value['version'] != 1 ||
@@ -130,12 +131,13 @@ class DiagnosticSession {
   String? get _declaredKind {
     final start = first;
     if (start == null || start.type != 'session_start') return null;
-    final value = start.data['kind'];
-    return value is String &&
-            DiagnosticSessionKind.values.any((kind) => kind.name == value)
-        ? value
-        : null;
+    return _enumName(start.data['kind'], DiagnosticSessionKind.values);
   }
+
+  static String? _enumName(Object? value, List<Enum> options) =>
+      value is String && options.any((item) => item.name == value)
+      ? value
+      : null;
 
   late final String? _kind = _declaredKind ?? _inferKind();
   String? _inferKind() {
@@ -164,13 +166,9 @@ class DiagnosticSession {
     return null;
   }
 
-  String? get outcome {
-    final value = last?.type == 'session_end' ? last?.data['outcome'] : null;
-    return value is String &&
-            DiagnosticOutcome.values.any((o) => o.name == value)
-        ? value
-        : null;
-  }
+  String? get outcome => last?.type == 'session_end'
+      ? _enumName(last?.data['outcome'], DiagnosticOutcome.values)
+      : null;
 
   bool get incomplete =>
       damaged ||

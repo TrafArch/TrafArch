@@ -3,27 +3,15 @@ enum CardProviderKind { chip, icCard }
 enum CardProviderLookupState { found, ambiguous, missing }
 
 class CardProviderEntry {
-  const CardProviderEntry({
-    required this.kind,
-    required this.code,
-    required this.name,
-    required this.sourceRow,
-  });
+  const CardProviderEntry({required this.code, required this.name});
 
-  final CardProviderKind kind;
   final String code;
   final String name;
-  final int sourceRow;
 }
 
 class CardProviderLookupResult {
-  const CardProviderLookupResult({
-    required this.kind,
-    required this.code,
-    required this.names,
-  });
+  const CardProviderLookupResult({required this.code, required this.names});
 
-  final CardProviderKind kind;
   final String? code;
   final List<String> names;
 
@@ -107,7 +95,7 @@ class CardProviderRegistry {
   CardProviderLookupResult lookup(CardProviderKind kind, String? code) {
     final normalized = normalizeCode(code);
     if (normalized == null) {
-      return CardProviderLookupResult(kind: kind, code: null, names: const []);
+      return const CardProviderLookupResult(code: null, names: []);
     }
     final entries = switch (kind) {
       CardProviderKind.chip => _chipProviders[normalized],
@@ -117,7 +105,6 @@ class CardProviderRegistry {
       for (final entry in entries ?? const <CardProviderEntry>[]) entry.name,
     }.toList(growable: false);
     return CardProviderLookupResult(
-      kind: kind,
       code: normalized,
       names: List.unmodifiable(names),
     );
@@ -155,13 +142,8 @@ class CardProviderRegistry {
       if (sourceRow is! int || sourceRow < 1) {
         throw FormatException('${kind.name}[$index].source_row 必须是正整数');
       }
-      final entry = CardProviderEntry(
-        kind: kind,
-        code: code,
-        name: name.trim(),
-        sourceRow: sourceRow,
-      );
-      entries.putIfAbsent(code, () => <CardProviderEntry>[]).add(entry);
+      final entry = CardProviderEntry(code: code, name: name.trim());
+      entries.putIfAbsent(entry.code, () => <CardProviderEntry>[]).add(entry);
     }
     return entries;
   }

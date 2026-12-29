@@ -3,20 +3,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 import 'package:transit_card_analyzer/gallery/gallery_popup.dart';
 
+import 'support/gallery_popup_geometry.dart';
+
 void main() {
   testWidgets('popup drag moves the painted panel and fades the route scrim', (
     tester,
   ) async {
     final route = await _openPopup(tester);
     await tester.pumpAndSettle();
-    final panel = find
-        .ancestor(
-          of: find.text('弹窗正文'),
-          matching: find.byWidgetPredicate(
-            (widget) => widget is Material && widget.type == MaterialType.card,
-          ),
-        )
-        .first;
+    final panel = galleryDialogCard('弹窗正文');
     final initialY = tester.getTopLeft(panel).dy;
     final scrim = find.byWidgetPredicate(
       (widget) =>

@@ -8,6 +8,7 @@ import '../domain/card_fingerprint.dart';
 import '../domain/card_session_snapshot.dart';
 import '../domain/card_types.dart';
 import '../domain/pending_card_save.dart';
+import 'src/capture_evidence.dart';
 
 /// Capture an already decoded game-card identity without replaying card data.
 /// An incomplete read cannot create a second IDm-based archive or erase a code.
@@ -55,42 +56,11 @@ PendingCardSave? captureAmusementIcArchive(
         'data': data.toJson(),
         'idm': card.idm,
         'systemCodes': card.systemCodes,
-        'statuses': [
-          for (final status in card.statuses)
-            {
-              'stage': status.stage,
-              'state': status.state.name,
-              'message': status.message,
-              'rawResponse': status.rawResponse,
-              'failure': status.transportFailure?.toString(),
-            },
-        ],
+        'statuses': archiveFelicaStatuses(card),
       },
     },
     rawEvidence: [
-      for (final issue in metadataIssues)
-        {
-          'kind': 'native_metadata_issue',
-          'sessionId': attemptId,
-          ...issue.toJson(),
-        },
-      for (final frame in frames) frame.toJson(),
-      for (final frame in card.frames)
-        {
-          'kind': 'felica_frame',
-          'stage': frame.stage,
-          'command': frame.command,
-          'response': frame.response,
-          'error': frame.error?.toString(),
-          'failure': frame.transportFailure?.toString(),
-        },
-      for (final block in card.rawBlocks)
-        {
-          'kind': 'felica_block',
-          'label': block.label,
-          'bytes': block.bytes,
-          'error': block.error,
-        },
+      ...archiveEvidence(attemptId, frames, metadataIssues, felica: card),
       if (data.idBlockHex != null)
         {
           'kind': 'amusement_ic_block',

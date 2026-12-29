@@ -1,6 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
 
+import 'support/felica_cards.dart';
+import 'support/felica_frames.dart';
+
 const _idm = [1, 2, 3, 4, 5, 6, 7, 8];
 
 // Synthetic 2026-11-16 rail record. No personal card data is used.
@@ -28,8 +31,6 @@ List<int> _record({
   region,
 ];
 
-List<int> _packet(List<int> payload) => [payload.length + 1, ...payload];
-
 class _HistoryTag {
   _HistoryTag(this.records, {this.failFrom});
 
@@ -39,7 +40,7 @@ class _HistoryTag {
 
   Future<List<int>> transceive(List<int> frame) async {
     if (frame[1] == 0x02) {
-      return _packet([0x03, ..._idm, 1, 0, 0]);
+      return serviceReply(_idm);
     }
     if (frame[1] != 0x06) throw StateError('Unexpected command');
     final countOffset = 11 + frame[10] * 2;
@@ -49,17 +50,11 @@ class _HistoryTag {
     ];
     requestedBlocks.addAll(indices);
     if (failFrom != null && indices.any((block) => block >= failFrom!)) {
-      return _packet([0x07, ..._idm, 0x01, 0xA1]);
+      return felicaFrame([0x07, ..._idm, 0x01, 0xA1]);
     }
-    return _packet([
-      0x07,
-      ..._idm,
-      0,
-      0,
-      count,
-      for (final block in indices)
-        ...(records[block] ?? List<int>.filled(16, 0)),
-    ]);
+    return blocksReply(_idm, [
+      for (final block in indices) records[block] ?? List<int>.filled(16, 0),
+    ], count: count);
   }
 
   Future<FelicaScanResult> read() => const SuicaAdapter().read(
@@ -157,16 +152,14 @@ void main() {
   test(
     'rail decodes separate areas, BE16 sequence and date-only precision',
     () {
-      final transaction = parser
-          .parseBlock(
-            blockNumber: 7,
-            bytes: _record(
-              sequence: 0x1234,
-              region: 0x90,
-              details: [0x81, 0x11, 0x82, 0x12],
-            ),
-          )
-          .toTransaction();
+      final transaction = parseSuicaBlock(
+        _record(
+          sequence: 0x1234,
+          region: 0x90,
+          details: [0x81, 0x11, 0x82, 0x12],
+        ),
+        block: 7,
+      );
       final details = transaction.suica!;
       expect(details.recordSequence, 0x1234);
       expect(transaction.sequence, 7);
@@ -185,28 +178,17 @@ void main() {
   );
 
   test('rail line below 0x80 forces area zero independently at each end', () {
-    final details = parser
-        .parseBlock(
-          blockNumber: 0,
-          bytes: _record(region: 0xF0, details: [0x01, 2, 0x80, 3]),
-        )
-        .toTransaction()
-        .suica!;
+    final details = parseSuicaBlock(
+      _record(region: 0xF0, details: [0x01, 2, 0x80, 3]),
+    ).suica!;
     expect(details.entryStation!.areaCode, 0);
     expect(details.exitStation!.areaCode, 4);
   });
 
   test('shopping uses operation for time even at a non-vending terminal', () {
-    final transaction = parser
-        .parseBlock(
-          blockNumber: 0,
-          bytes: _record(
-            terminal: 0x16,
-            process: 0x46,
-            details: [0x43, 0xC0, 1, 2],
-          ),
-        )
-        .toTransaction();
+    final transaction = parseSuicaBlock(
+      _record(terminal: 0x16, process: 0x46, details: [0x43, 0xC0, 1, 2]),
+    );
     expect(transaction.suica!.kind, SuicaRecordKind.shopping);
     expect(transaction.suica!.hasTime, isTrue);
     expect(transaction.time, DateTime(2026, 11, 16, 8, 30));
@@ -217,16 +199,9 @@ void main() {
   test(
     'unknown vending operation does not invent time or railway endpoints',
     () {
-      final transaction = parser
-          .parseBlock(
-            blockNumber: 0,
-            bytes: _record(
-              terminal: 0xC8,
-              process: 0xFE,
-              details: [0x43, 0xC0, 1, 2],
-            ),
-          )
-          .toTransaction();
+      final transaction = parseSuicaBlock(
+        _record(terminal: 0xC8, process: 0xFE, details: [0x43, 0xC0, 1, 2]),
+      );
       expect(transaction.suica!.kind, SuicaRecordKind.unknown);
       expect(transaction.suica!.hasTime, isFalse);
       expect(transaction.suica!.entryStation, isNull);
@@ -241,10 +216,7 @@ void main() {
       _record(process: 0x1B, details: [0x0C, 0x0D, 0x12, 0x34]),
       _record(terminal: 0x35, details: [0x0C, 0x0D, 0x12, 0x34]),
     ]) {
-      final details = parser
-          .parseBlock(blockNumber: 0, bytes: input)
-          .toTransaction()
-          .suica!;
+      final details = parseSuicaBlock(input).suica!;
       expect(details.kind, SuicaRecordKind.bus);
       expect(details.busOperatorCode, 0x0C0D);
       expect(details.entryStation, isNull);
@@ -253,10 +225,7 @@ void main() {
   });
 
   test('charge retains one location instead of fabricating a journey', () {
-    final details = parser
-        .parseBlock(blockNumber: 0, bytes: _record(process: 0x02))
-        .toTransaction()
-        .suica!;
+    final details = parseSuicaBlock(_record(process: 0x02)).suica!;
     expect(details.kind, SuicaRecordKind.special);
     expect(details.entryStation!.stationCode, 2);
     expect(details.exitStation, isNull);
@@ -268,10 +237,7 @@ void main() {
       [0x56, 0x40, 1, 3],
       [1, 0xF0, 1, 3],
     ]) {
-      final details = parser
-          .parseBlock(blockNumber: 0, bytes: _record(details: fields))
-          .toTransaction()
-          .suica!;
+      final details = parseSuicaBlock(_record(details: fields)).suica!;
       expect(details.entryStation!.canLookup, isFalse);
       expect(details.entryStation!.lineCode, fields[0]);
       expect(details.entryStation!.stationCode, fields[1]);
@@ -281,10 +247,7 @@ void main() {
   });
 
   test('new card at simple gate suppresses station lookup', () {
-    final details = parser
-        .parseBlock(blockNumber: 0, bytes: _record(process: 7, terminal: 0x17))
-        .toTransaction()
-        .suica!;
+    final details = parseSuicaBlock(_record(process: 7, terminal: 0x17)).suica!;
     expect(details.entryStation!.canLookup, isFalse);
     expect(details.exitStation, isNull);
   });
@@ -292,17 +255,9 @@ void main() {
   test(
     'possible bus charge never matches its operator bytes to a JR station',
     () {
-      final details = parser
-          .parseBlock(
-            blockNumber: 0,
-            bytes: _record(
-              process: 2,
-              region: 0xC0,
-              details: [0x0C, 0x0D, 0, 0],
-            ),
-          )
-          .toTransaction()
-          .suica!;
+      final details = parseSuicaBlock(
+        _record(process: 2, region: 0xC0, details: [0x0C, 0x0D, 0, 0]),
+      ).suica!;
       expect(details.kind, SuicaRecordKind.special);
       expect(details.entryStation!.lineCode, 0x0C);
       expect(details.entryStation!.stationCode, 0x0D);
@@ -319,10 +274,7 @@ void main() {
       // 2020-03-13, the day before the current code became applicable.
       oldRecord[4] = 0x28;
       oldRecord[5] = 0x6D;
-      final oldDetails = parser
-          .parseBlock(blockNumber: 0, bytes: oldRecord)
-          .toTransaction()
-          .suica!;
+      final oldDetails = parseSuicaBlock(oldRecord).suica!;
       expect(oldDetails.entryStation!.areaCode, 0);
       expect(oldDetails.entryStation!.lineCode, 1);
       expect(oldDetails.entryStation!.stationCode, 6);
@@ -331,41 +283,20 @@ void main() {
       expect(oldDetails.exitStation!.canLookup, isTrue);
 
       final newRecord = List<int>.of(oldRecord)..[5] = 0x6E;
-      expect(
-        parser
-            .parseBlock(blockNumber: 0, bytes: newRecord)
-            .toTransaction()
-            .suica!
-            .entryStation!
-            .canLookup,
-        isTrue,
-      );
+      expect(parseSuicaBlock(newRecord).suica!.entryStation!.canLookup, isTrue);
       final undated = List<int>.of(oldRecord)..[5] = 0;
-      expect(
-        parser
-            .parseBlock(blockNumber: 0, bytes: undated)
-            .toTransaction()
-            .suica!
-            .entryStation!
-            .canLookup,
-        isFalse,
-      );
+      expect(parseSuicaBlock(undated).suica!.entryStation!.canLookup, isFalse);
     },
   );
 
   test('invalid shopping time and invalid date remain distinguishable', () {
-    final badTime = parser
-        .parseBlock(
-          blockNumber: 0,
-          bytes: _record(process: 0x46, details: [0xFF, 0xFF, 0, 0]),
-        )
-        .toTransaction();
+    final badTime = parseSuicaBlock(
+      _record(process: 0x46, details: [0xFF, 0xFF, 0, 0]),
+    );
     expect(badTime.time, DateTime(2026, 11, 16));
     expect(badTime.suica!.hasTime, isFalse);
     expect(badTime.note, contains('时刻'));
-    final badDate = parser
-        .parseBlock(blockNumber: 0, bytes: _record(day: 31))
-        .toTransaction();
+    final badDate = parseSuicaBlock(_record(day: 31));
     expect(badDate.time, isNull);
     expect(badDate.amountMinorUnits, 1000);
     expect(badDate.suica!.recordSequence, 100);
@@ -373,10 +304,7 @@ void main() {
   });
 
   test('partial and raw-only blocks do not invent Suica metadata', () {
-    expect(
-      parser.parseBlock(blockNumber: 2, bytes: [1, 2, 3]).toTransaction().suica,
-      isNull,
-    );
+    expect(parseSuicaBlock([1, 2, 3], block: 2).suica, isNull);
     expect(
       const SuicaRecordParser(layout: SuicaRecordLayout.rawOnly)
           .parseBlock(blockNumber: 2, bytes: _record())

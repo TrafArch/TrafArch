@@ -82,6 +82,9 @@ class FileLogStore implements LogStore {
     }
   }
 
+  File _segment(Directory root, String id, int number) =>
+      File('${root.path}/$id.${number.toString().padLeft(6, '0')}.jsonl');
+
   Future<List<File>> _files(String id) async {
     _validate(id);
     final root = await _root();
@@ -113,18 +116,14 @@ class FileLogStore implements LogStore {
                   .firstMatch(files.last.uri.pathSegments.last)!
                   .group(2)!,
             );
-      final file = files.isEmpty
-          ? File('${root.path}/$id.000000.jsonl')
-          : files.last;
+      final file = files.isEmpty ? _segment(root, id, 0) : files.last;
       tail = (file, part, files.isEmpty ? 0 : await file.length());
     }
     final size = utf8.encode(jsonLines).length;
     var (file, part, length) = tail;
     if (length > 0 && length + size > segmentBytes) {
       part++;
-      file = File(
-        '${file.parent.path}/$id.${part.toString().padLeft(6, '0')}.jsonl',
-      );
+      file = _segment(file.parent, id, part);
       length = 0;
     }
     try {
@@ -132,13 +131,7 @@ class FileLogStore implements LogStore {
       _tails[id] = (file, part, length + size);
     } catch (_) {
       // A partial write must not consume the next intact JSON line.
-      _tails[id] = (
-        File(
-          '${file.parent.path}/$id.${(part + 1).toString().padLeft(6, '0')}.jsonl',
-        ),
-        part + 1,
-        0,
-      );
+      _tails[id] = (_segment(file.parent, id, part + 1), part + 1, 0);
       rethrow;
     }
   }

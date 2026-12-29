@@ -5,6 +5,7 @@ Future<void> sendBackGesture(
   WidgetTester tester,
   String method, [
   double progress = 0,
+  int swipeEdge = 0,
 ]) async {
   await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
     'flutter/backgesture',
@@ -15,7 +16,7 @@ Future<void> sendBackGesture(
             ? {
                 'touchOffset': <double>[5, 300],
                 'progress': progress,
-                'swipeEdge': 0,
+                'swipeEdge': swipeEdge,
               }
             : null,
       ),

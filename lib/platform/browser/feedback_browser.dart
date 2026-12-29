@@ -31,44 +31,28 @@ class MethodChannelFeedbackBrowser implements FeedbackBrowser {
 
   static const _channel = MethodChannel('transit_card_analyzer/browser');
 
-  static const _copiedMessage = '链接已复制到剪贴板，请前往浏览器打开';
+  static const _invalid = FeedbackBrowserException('问卷地址无效，请复制链接检查。');
 
   @override
   Future<void> open(Uri url) async {
     if (!{'http', 'https'}.contains(url.scheme) || url.host.isEmpty) {
-      throw const FeedbackBrowserException('问卷地址无效，请复制链接检查。');
+      throw _invalid;
     }
-    final String? provider;
     try {
-      provider = await _channel.invokeMethod<String>('openCustomTab', {
+      final provider = await _channel.invokeMethod<String>('openCustomTab', {
         'url': url.toString(),
       });
+      if (provider != null) return;
     } on MissingPluginException {
-      await _copyToClipboard(url);
-      throw const FeedbackBrowserException(
-        _copiedMessage,
-        copiedToClipboard: true,
-      );
+      // The browser channel is optional. Use the same fallback as Android.
     } on PlatformException catch (error) {
-      if (error.code == 'INVALID_URL') {
-        throw const FeedbackBrowserException('问卷地址无效，请复制链接检查。');
-      }
-      await _copyToClipboard(url);
-      throw const FeedbackBrowserException(
-        _copiedMessage,
-        copiedToClipboard: true,
-      );
+      if (error.code == 'INVALID_URL') throw _invalid;
     }
-    if (provider == null) {
-      // Custom Tabs 和默认浏览器均无法打开：复制链接并提示用户手动打开。
-      await _copyToClipboard(url);
-      throw const FeedbackBrowserException(
-        _copiedMessage,
-        copiedToClipboard: true,
-      );
-    }
+    // Custom Tabs 和默认浏览器均无法打开：复制链接并提示用户手动打开。
+    await Clipboard.setData(ClipboardData(text: url.toString()));
+    throw const FeedbackBrowserException(
+      '链接已复制到剪贴板，请前往浏览器打开',
+      copiedToClipboard: true,
+    );
   }
-
-  Future<void> _copyToClipboard(Uri url) =>
-      Clipboard.setData(ClipboardData(text: url.toString()));
 }

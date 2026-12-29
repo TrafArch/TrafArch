@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'dart:io' show File, Platform, ZLibCodec;
 import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder;
-import 'dart:ui' as ui show FrameInfo, Image, Picture;
+import 'dart:ui' as ui show Codec, FrameInfo, Image, Picture;
 import 'dart:ui'
     show
         ImageDescriptor,
@@ -640,7 +640,7 @@ class _GalleryView extends StatefulWidget {
     required this.navigationRevision,
     required this.anchors,
     required this.loadKnowledge,
-    this.visible = true,
+    required this.visible,
     this.openWebLink,
     this.openEmail,
   });
@@ -842,15 +842,7 @@ class _GalleryViewState extends State<_GalleryView>
     try {
       final descriptor = await ImageDescriptor.encoded(buffer);
       try {
-        const longestEdge = 1200;
-        final scale = math.min(
-          1.0,
-          longestEdge / math.max(descriptor.width, descriptor.height),
-        );
-        final codec = await descriptor.instantiateCodec(
-          targetWidth: math.max(1, (descriptor.width * scale).round()),
-          targetHeight: math.max(1, (descriptor.height * scale).round()),
-        );
+        final codec = await _scaledFaceCodec(descriptor, 1200);
         try {
           return await codec.getNextFrame();
         } finally {
@@ -1296,14 +1288,5 @@ class _GalleryViewState extends State<_GalleryView>
     String text, {
     GalleryFeedbackType type = GalleryFeedbackType.success,
     String? title,
-    String? actionLabel,
-    VoidCallback? onAction,
-  }) => GalleryFeedbackHost.show(
-    context,
-    text,
-    type: type,
-    title: title,
-    actionLabel: actionLabel,
-    onAction: onAction,
-  );
+  }) => GalleryFeedbackHost.show(context, text, type: type, title: title);
 }

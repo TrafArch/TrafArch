@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../platform/storage/settings_store.dart'
+    show SettingsKeys, SettingsStore;
 import 'gallery_data.dart';
 
 /// App-private persistence for a card's image and both crop regions.
@@ -412,6 +414,18 @@ class GalleryPreferences extends ChangeNotifier {
     this.writeGlance,
     GalleryFaceStore? faceStore,
   }) : faceStore = faceStore ?? FileGalleryFaceStore();
+
+  factory GalleryPreferences.fromStore(SettingsStore store) =>
+      GalleryPreferences(
+        readEnabled: () async =>
+            await store.read(SettingsKeys.galleryPredictiveBackEnabled) !=
+            'false',
+        writeEnabled: (value) =>
+            store.write(SettingsKeys.galleryPredictiveBackEnabled, '$value'),
+        readGlance: () => store.read(SettingsKeys.gallerySidebarGlance),
+        writeGlance: (value) =>
+            store.write(SettingsKeys.gallerySidebarGlance, value),
+      );
 
   final Future<bool> Function()? readEnabled;
   final Future<void> Function(bool)? writeEnabled;

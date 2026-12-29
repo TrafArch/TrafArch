@@ -1,5 +1,8 @@
 import 'tunion_models.dart';
 
+String _normalize(String? value) =>
+    (value ?? '').replaceAll(RegExp(r'\s+'), '').toUpperCase();
+
 /// Strong same-operation evidence for a 1A side and a 1E record. This is a
 /// display relationship only; no amounts or raw records are rewritten.
 bool matchesTunionJourneySide({
@@ -14,28 +17,26 @@ bool matchesTunionJourneySide({
   int? lineCode,
   String? agencyId,
 }) {
-  String normalize(String? value) =>
-      (value ?? '').replaceAll(RegExp(r'\s+'), '').toUpperCase();
-  final city = normalize(cityCode);
-  final terminal = normalize(terminalId);
+  final city = _normalize(cityCode);
+  final terminal = _normalize(terminalId);
   if (cycle.appTypeCode == 0x0A) {
     // Observed Shaoxing intercity EP layout (2026-11-04): 1A uses a
     // provincial entry city and a different terminal namespace. Both sources
     // must independently agree on receiver, side, time, money and compact
     // station/gate bytes. This is not a city alias or a time-only display link.
-    final station = normalize(stationId);
-    final field = normalize(cycle.lineStationCode);
+    final station = _normalize(stationId);
+    final field = _normalize(cycle.lineStationCode);
     return isRail &&
         time != null &&
         time == cycle.time &&
         cycle.typeCode == (isEntry ? 0x03 : 0x04) &&
-        normalize(cycle.cityCode) == '3370' &&
+        _normalize(cycle.cityCode) == '3370' &&
         (city == '3370' || (isEntry && city == '3300')) &&
-        normalize(agencyId) == '03493370FFFFFFFF' &&
-        normalize(cycle.acquirerId) == '03493370FFFFFFFF' &&
+        _normalize(agencyId) == '03493370FFFFFFFF' &&
+        _normalize(cycle.acquirerId) == '03493370FFFFFFFF' &&
         amountFen != null &&
         amountFen == cycle.amountFen &&
-        RegExp(r'^413101\d{6}0000$').hasMatch(normalize(cycle.terminalId)) &&
+        RegExp(r'^413101\d{6}0000$').hasMatch(_normalize(cycle.terminalId)) &&
         RegExp(r'^411230500000[0-9A-F]{4}$').hasMatch(station) &&
         RegExp(r'^30500000[0-9A-F]{8}$').hasMatch(terminal) &&
         RegExp(r'^[0-9A-F]{8}000000$').hasMatch(field) &&
@@ -50,7 +51,7 @@ bool matchesTunionJourneySide({
       time == cycle.time &&
       RegExp(r'^[0-9A-F]{4}$').hasMatch(city) &&
       !RegExp(r'^[0F]+$').hasMatch(city) &&
-      city == normalize(cycle.cityCode) &&
+      city == _normalize(cycle.cityCode) &&
       RegExp(r'^[0-9A-F]{16}$').hasMatch(terminal) &&
       !RegExp(r'^0+$|^F+$').hasMatch(terminal) &&
       (isRail ? cycle.isCityRail : cycle.isBus) &&
@@ -59,15 +60,15 @@ bool matchesTunionJourneySide({
           : const {0x02, 0x04}.contains(cycle.journeyTypeCode)) &&
       (amountFen == null || amountFen == cycle.amountFen);
   if (!sameSide) return false;
-  final cycleTerminal = normalize(cycle.terminalId);
+  final cycleTerminal = _normalize(cycle.terminalId);
   if (terminal == cycleTerminal) return true;
 
   // Beijing writes BCD line/station ordinals in its 1A station and terminal,
   // but binary ordinals and a different terminal namespace in 1E. This
   // observed EP metro layout is not a general time-only or station-name alias.
-  final station = normalize(stationId);
-  final field = normalize(cycle.lineStationCode);
-  final agency = normalize(agencyId);
+  final station = _normalize(stationId);
+  final field = _normalize(cycle.lineStationCode);
+  final agency = _normalize(agencyId);
   if (!isRail ||
       city != '1000' ||
       cycle.appTypeCode != 0x01 ||
@@ -80,7 +81,7 @@ bool matchesTunionJourneySide({
       !RegExp(r'^[0-9A-F]{14}$').hasMatch(field) ||
       !RegExp(r'^[0-9A-F]{16}$').hasMatch(agency) ||
       RegExp(r'^0+$|^F+$').hasMatch(agency) ||
-      agency != normalize(cycle.acquirerId)) {
+      agency != _normalize(cycle.acquirerId)) {
     return false;
   }
   final lineBcd = station.substring(12, 14);
@@ -112,14 +113,12 @@ bool matchesTunionDisplay({
           extendedTime.millisecondsSinceEpoch ~/ 1000) {
     return true;
   }
-  String normalize(String? value) =>
-      (value ?? '').replaceAll(RegExp(r'\s+'), '').toUpperCase();
   bool valid(String value) =>
       value.isNotEmpty &&
       RegExp(r'^[0-9A-F]+$').hasMatch(value) &&
       !RegExp(r'^0+$|^F+$').hasMatch(value);
-  final basic = normalize(basicPos);
-  final extended = normalize(extendedPos);
+  final basic = _normalize(basicPos);
+  final extended = _normalize(extendedPos);
   return valid(basic) &&
       !basic.contains('00000000') &&
       valid(extended) &&
@@ -189,7 +188,7 @@ String tunionDisplayKey(
   String? raw, [
   Object? detail,
 ]) =>
-    '$source|${time?.millisecondsSinceEpoch}|${pos?.replaceAll(RegExp(r'\s+'), '').toUpperCase()}|$raw|$detail';
+    '$source|${time?.millisecondsSinceEpoch}|${pos == null ? null : _normalize(pos)}|$raw|$detail';
 
 String cycleDisplayKey(TUnionTripRecord record) => tunionDisplayKey(
   '1E',

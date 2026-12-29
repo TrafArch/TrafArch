@@ -57,12 +57,11 @@ void main() {
       ('11号线', 5000, true, null),
       ('首都机场线', 5000, true, null),
     ]) {
-      final event = describeJourneyEvent(
+      final event = _describe(
         TransactionTripEntry(
           _trip(status: '出站', amount: amount, consume: consume),
         ),
-        _display(),
-        _info(line: line),
+        info: _info(line: line),
       );
       expect(event.seatLabel, expected, reason: '$line/$amount/$consume');
     }
@@ -72,11 +71,7 @@ void main() {
     final rail = RailRecordEntry(_rail(exitAmount: 5000), isEntry: false);
     final process = ProcessTripEntry(_cycle(type: 4, amount: 5000));
     for (final entry in [rail, process]) {
-      final known = describeJourneyEvent(
-        entry,
-        _display(),
-        _info(line: '大兴机场线'),
-      );
+      final known = _describe(entry, info: _info(line: '大兴机场线'));
       expect(known.seatLabel, '商务座');
       final hkd = describeJourneyEvent(
         entry,
@@ -96,20 +91,14 @@ void main() {
       (11850, null, null),
       (null, false, null),
     ]) {
-      final event = describeJourneyEvent(
+      final event = _describe(
         TransactionTripEntry(
           _trip(status: '出站', balance: balance, recorded: recorded),
         ),
-        _display(),
-        _info(),
       );
       expect(event.balanceAfterText, expected);
     }
-    final process = describeJourneyEvent(
-      ProcessTripEntry(_cycle(type: 4)),
-      _display(),
-      _info(),
-    );
+    final process = _describe(ProcessTripEntry(_cycle(type: 4)));
     expect(process.balanceAfterText, isNull);
   });
 
@@ -175,20 +164,18 @@ void main() {
   });
 
   test('未匹配的公交原码不会添加路字或丢失前导零', () {
-    final event = describeJourneyEvent(
+    final event = _describe(
       ProcessTripEntry(_cycle(type: 3, app: 2)),
-      _display(),
-      _info(line: '0010'),
+      info: _info(line: '0010'),
     );
     expect(event.endpoint.line, '0010');
   });
 
   test('交易仅格式化有解码来源的公交线路', () {
     for (final decoded in [null, '345']) {
-      final event = describeJourneyEvent(
+      final event = _describe(
         TransactionTripEntry(_trip(app: '公共汽电车', busLine: decoded)),
-        _display(),
-        _info(line: decoded ?? '0010'),
+        info: _info(line: decoded ?? '0010'),
       );
       expect(event.endpoint.line, decoded == null ? '0010' : '345路');
     }
@@ -199,18 +186,14 @@ void main() {
 
   test('调用者已核实的原始槽位转交行程投影且交易序号独立保留', () {
     final positions = {'live': 17};
-    final process = describeJourneyEvent(
+    final process = _describe(
       ProcessTripEntry(_cycle(type: 3)),
-      _display(),
-      _info(),
       processPositions: positions,
     );
     expect(process.processPositions, positions);
     expect(process.sequence, isNull);
-    final transaction = describeJourneyEvent(
+    final transaction = _describe(
       TransactionTripEntry(_trip(status: '进站')),
-      _display(),
-      _info(),
       processPositions: positions,
     );
     expect(transaction.processPositions, positions);
@@ -219,10 +202,9 @@ void main() {
 
   test('交易使用明确状态与自身城市站点并保持原详情', () {
     final info = _info();
-    final result = describeJourneyEvent(
+    final result = _describe(
       TransactionTripEntry(_trip(status: '出站', cityName: '上海市')),
-      _display(),
-      info,
+      info: info,
       applicationRecordId: 'provided-record',
     );
     expect(result.role, JourneyEventRole.exit);
@@ -238,50 +220,40 @@ void main() {
   });
 
   test('零金额及isEntry默认false不产生进出站角色', () {
-    final result = describeJourneyEvent(
+    final result = _describe(
       TransactionTripEntry(_trip(amount: 0, station: null)),
-      _display(),
-      _info(amount: '-¥0.00'),
+      info: _info(amount: '-¥0.00'),
     );
     expect(result.role, JourneyEventRole.unknown);
     expect(result.endpoint.station, isNull);
   });
 
   test('已解析的isEntry标志可表达明确入站', () {
-    final result = describeJourneyEvent(
-      TransactionTripEntry(_trip(isEntry: true)),
-      _display(),
-      _info(),
-    );
+    final result = _describe(TransactionTripEntry(_trip(isEntry: true)));
     expect(result.role, JourneyEventRole.entry);
   });
 
   test('上海推断来源不替代已有的rideStatusName角色', () {
-    final result = describeJourneyEvent(
+    final result = _describe(
       TransactionTripEntry(
         _trip(status: '进站', statusSource: 'shanghai-cu-ledger-inference'),
       ),
-      _display(),
-      _info(),
     );
     expect(result.role, JourneyEventRole.entry);
   });
 
   test('配对1E类型能补交易角色但不改变其序号', () {
-    final result = describeJourneyEvent(
+    final result = _describe(
       TransactionTripEntry(_trip(process: _cycle(type: 3))),
-      _display(),
-      _info(),
     );
     expect(result.role, JourneyEventRole.entry);
     expect(result.sequence, 42);
   });
 
   test('已识别公交消费无进出规则时为单次消费', () {
-    final result = describeJourneyEvent(
+    final result = _describe(
       TransactionTripEntry(_trip(app: '公共汽电车', station: '0000')),
-      _display(),
-      _info(line: '100'),
+      info: _info(line: '100'),
     );
     expect(result.mode, TripModeFilter.bus);
     expect(result.role, JourneyEventRole.single);
@@ -319,10 +291,8 @@ void main() {
   });
 
   test('站点表识别为公交时同样可保留单次方式', () {
-    final result = describeJourneyEvent(
+    final result = _describe(
       TransactionTripEntry(_trip(app: null, stationType: '公交')),
-      _display(),
-      _info(),
     );
     expect(result.mode, TripModeFilter.bus);
     expect(result.role, JourneyEventRole.single);
@@ -350,16 +320,8 @@ void main() {
 
   test('来源证明的行业例外按公交方式展示', () {
     final record = _cycle(type: 6, app: 1, city: '1380');
-    final process = describeJourneyEvent(
-      ProcessTripEntry(record),
-      _display(),
-      _info(),
-    );
-    final transaction = describeJourneyEvent(
-      TransactionTripEntry(_trip(process: record)),
-      _display(),
-      _info(),
-    );
+    final process = _describe(ProcessTripEntry(record));
+    final transaction = _describe(TransactionTripEntry(_trip(process: record)));
     expect(process.mode, TripModeFilter.bus);
     expect(process.role, JourneyEventRole.single);
     expect(transaction.mode, TripModeFilter.bus);
@@ -377,11 +339,7 @@ void main() {
     (0xFE, JourneyEventRole.unknown),
   ]) {
     test('公交过程类型$type映射明确角色且无交易序号', () {
-      final result = describeJourneyEvent(
-        ProcessTripEntry(_cycle(type: type, app: 2)),
-        _display(),
-        _info(),
-      );
+      final result = _describe(ProcessTripEntry(_cycle(type: type, app: 2)));
       expect(result.role, expected);
       expect(result.sequence, isNull);
     });
@@ -389,15 +347,13 @@ void main() {
 
   test('同一轨道记录两端共享对象身份且独立解析站点时间', () {
     final record = _rail();
-    final start = describeJourneyEvent(
+    final start = _describe(
       RailRecordEntry(record, isEntry: true),
-      _display(),
-      _info(line: '1号线'),
+      info: _info(line: '1号线'),
     );
-    final end = describeJourneyEvent(
+    final end = _describe(
       RailRecordEntry(record, isEntry: false),
-      _display(),
-      _info(line: '2号线'),
+      info: _info(line: '2号线'),
     );
     expect(start.role, JourneyEventRole.entry);
     expect(end.role, JourneyEventRole.exit);
@@ -412,26 +368,17 @@ void main() {
   });
 
   test('两个不同轨道对象不能仅因字段相同共享应用身份', () {
-    final a = describeJourneyEvent(
-      RailRecordEntry(_rail(), isEntry: true),
-      _display(),
-      _info(),
-    );
-    final b = describeJourneyEvent(
-      RailRecordEntry(_rail(), isEntry: false),
-      _display(),
-      _info(),
-    );
+    final a = _describe(RailRecordEntry(_rail(), isEntry: true));
+    final b = _describe(RailRecordEntry(_rail(), isEntry: false));
     expect(a.applicationRecordId, isNotNull);
     expect(b.applicationRecordId, isNot(a.applicationRecordId));
   });
 
   test('轨道进闸状态的旧出站侧保留详情但禁止配对', () {
     final info = _info();
-    final result = describeJourneyEvent(
+    final result = _describe(
       RailRecordEntry(_rail(status: 1), isEntry: false),
-      _display(),
-      info,
+      info: info,
       applicationRecordId: 'supplied-pair',
     );
     expect(result.role, JourneyEventRole.unknown);
@@ -440,10 +387,8 @@ void main() {
   });
 
   test('无时间的1A侧保持未知而不使用TripEntry的公元0年兜底', () {
-    final result = describeJourneyEvent(
+    final result = _describe(
       const RailRecordEntry(TransitRecord(statusCode: 0), isEntry: false),
-      _display(),
-      _info(),
     );
     expect(result.endpoint.time, isNull);
     expect(result.endpoint.timeText, isNull);
@@ -474,46 +419,38 @@ void main() {
   });
 
   test('已有公交第N站文本转为站点号且真实站名保持原样', () {
-    final ordinal = describeJourneyEvent(
+    final ordinal = _describe(
       ProcessTripEntry(_cycle(type: 2, app: 2)),
-      _display(busStation: '第10站'),
-      _info(),
+      display: _display(busStation: '第10站'),
     );
-    final named = describeJourneyEvent(
+    final named = _describe(
       ProcessTripEntry(_cycle(type: 2, app: 2)),
-      _display(busStation: '北京站东'),
-      _info(),
+      display: _display(busStation: '北京站东'),
     );
     expect(ordinal.endpoint.station, '站点10');
     expect(named.endpoint.station, '北京站东');
   });
 
   test('未解码1E站码0010保留原码而不按十六进制虚构站点16', () {
-    final result = describeJourneyEvent(
+    final result = _describe(
       ProcessTripEntry(
         _cycle(type: 6, app: 2, lineStationCode: '00010010000100'),
       ),
-      _display(busStation: null),
-      _info(),
+      display: _display(busStation: null),
     );
     expect(result.endpoint.station, '站点0010');
   });
 
   test('未匹配交易公交站码保留前导零且不冒充十六进制站序', () {
-    final result = describeJourneyEvent(
+    final result = _describe(
       TransactionTripEntry(_trip(app: '公共汽电车', station: '0010')),
-      _display(busStation: null),
-      _info(),
+      display: _display(busStation: null),
     );
     expect(result.endpoint.station, '站点0010');
   });
 
   test('轨道站码000F不被误作全零或全FF占位', () {
-    final result = describeJourneyEvent(
-      TransactionTripEntry(_trip(station: '000F')),
-      _display(),
-      _info(),
-    );
+    final result = _describe(TransactionTripEntry(_trip(station: '000F')));
     expect(result.endpoint.station, '000F');
   });
 
@@ -525,16 +462,8 @@ void main() {
       entryTime: DateTime(2026, 10, 27, 8),
       exitTime: DateTime(2026, 10, 27, 9),
     );
-    final start = describeJourneyEvent(
-      BusRecordEntry(record, isEntry: true),
-      _display(),
-      _info(),
-    );
-    final end = describeJourneyEvent(
-      BusRecordEntry(record, isEntry: false),
-      _display(),
-      _info(),
-    );
+    final start = _describe(BusRecordEntry(record, isEntry: true));
+    final end = _describe(BusRecordEntry(record, isEntry: false));
     expect(start.applicationRecordId, isNotNull);
     expect(end.applicationRecordId, start.applicationRecordId);
     expect(end.role, JourneyEventRole.exit);
@@ -542,25 +471,37 @@ void main() {
   });
 
   test('高额机场交易没有席别来源时不补普通座或商务座', () {
-    final result = describeJourneyEvent(
+    final result = _describe(
       TransactionTripEntry(_trip(status: '出站', amount: 15000)),
-      _display(),
-      _info(line: '大兴机场线', amount: '-¥150.00'),
+      info: _info(line: '大兴机场线', amount: '-¥150.00'),
     );
     expect(result.seatLabel, isNull);
     expect(result.amountText, '-¥150.00');
   });
 
   test('范围包含当前币种且来源为本次读取', () {
-    final result = describeJourneyEvent(
+    final result = _describe(
       TransactionTripEntry(_trip()),
-      _display(currency: Currency.hkd),
-      _info(),
+      display: _display(currency: Currency.hkd),
     );
     expect(result.scopeKey, 'live:TU:HKD');
     expect(result.sourceIds, {'live'});
   });
 }
+
+JourneyEvent<TripEntryInfo> _describe(
+  TripEntry entry, {
+  TripPresentationContext? display,
+  TripEntryInfo? info,
+  String? applicationRecordId,
+  Map<String, int> processPositions = const {},
+}) => describeJourneyEvent(
+  entry,
+  display ?? _display(),
+  info ?? _info(),
+  applicationRecordId: applicationRecordId,
+  processPositions: processPositions,
+);
 
 TripEntryInfo _info({String? line = '信息线路', String? amount = '-¥7.00'}) =>
     TripEntryInfo(

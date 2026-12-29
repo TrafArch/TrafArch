@@ -1,3 +1,5 @@
+import '../../shared/card_clock.dart';
+import 'src/journey_links.dart';
 import '../reference_data/domain/station_codes.dart';
 import '../reference_data/domain/tunion_terminal_decoder.dart';
 import '../../protocols/transit/tunion/tunion_models.dart';
@@ -104,10 +106,7 @@ int? cardExpiryDaysRemaining(DateTime? expiry, DateTime today) {
 
 /// 钱包摘要（金额口径为 [currency] 的最小单位"分"）。
 class WalletSummary {
-  final String? cardNumber;
   final int? balanceFen;
-  final DateTime? effectiveDate;
-  final DateTime? expireDate;
   final bool expired;
   final int? daysRemaining;
 
@@ -115,10 +114,7 @@ class WalletSummary {
   final Currency currency;
 
   const WalletSummary({
-    this.cardNumber,
     this.balanceFen,
-    this.effectiveDate,
-    this.expireDate,
     required this.expired,
     this.daysRemaining,
     this.currency = Currency.cny,
@@ -129,13 +125,9 @@ class WalletSummary {
     DateTime now, {
     Currency currency = Currency.cny,
   }) {
-    final exp = info.expireDate;
-    final remaining = cardExpiryDaysRemaining(exp, now);
+    final remaining = cardExpiryDaysRemaining(info.expireDate, now);
     return WalletSummary(
-      cardNumber: info.displayCardNumber,
       balanceFen: info.balanceFen,
-      effectiveDate: info.effectiveDate,
-      expireDate: exp,
       expired: remaining != null && remaining < 0,
       daysRemaining: remaining,
       currency: currency,
@@ -298,11 +290,16 @@ class TransitTrip {
   bool get hasLocation =>
       lineLabel != null || stationLabel != null || cityName != null;
 
-  static String _two(int v) => v.toString().padLeft(2, '0');
+  String get timeText => cardDateTimeText(time);
+}
 
-  String get timeText =>
-      '${time.year}-${_two(time.month)}-${_two(time.day)} '
-      '${_two(time.hour)}:${_two(time.minute)}:${_two(time.second)}';
+/// Old captures only recorded a balance match. New display links take priority.
+extension TripProcessLink on TransitTrip {
+  String? get processEvidenceKey =>
+      displayProcessKey ??
+      (matchedProcessTrip == null
+          ? null
+          : cycleDisplayKey(matchedProcessTrip!));
 }
 
 /// JT/T 978 符合性单项状态。
@@ -311,13 +308,11 @@ enum ComplianceStatus { pass, warn, fail, info }
 /// JT/T 978 符合性检查项。
 class ComplianceItem {
   final String id;
-  final String title;
   final ComplianceStatus status;
   final String detail;
 
   const ComplianceItem({
     required this.id,
-    required this.title,
     required this.status,
     required this.detail,
   });
@@ -364,7 +359,6 @@ class CardAnalysisResult {
   final List<TransitTrip> trips;
   final ComplianceReport compliance;
   final List<Anomaly> anomalies;
-  final DateTime generatedAt;
 
   const CardAnalysisResult({
     required this.identity,
@@ -373,7 +367,6 @@ class CardAnalysisResult {
     required this.trips,
     required this.compliance,
     required this.anomalies,
-    required this.generatedAt,
   });
 }
 
@@ -423,6 +416,16 @@ final class BusRecordEntry extends TripEntry {
       : (record.exitTime ?? record.entryTime ?? DateTime(0));
 }
 
+extension RailEntrySide on RailRecordEntry {
+  TunionApplicationSide get applicationSide =>
+      TunionApplicationSide(rail: record, isEntry: isEntry);
+}
+
+extension BusEntrySide on BusRecordEntry {
+  TunionApplicationSide get applicationSide =>
+      TunionApplicationSide(bus: record, isEntry: isEntry);
+}
+
 /// 未与任何 0x18 交易关联的 0x1E 过程记录（独立过程事件条目）。
 /// 关联不成立时保留展示（不漏显），统计口径计入过程事件、
 /// 出站/结算类另计行程，不重复计入消费。
@@ -446,49 +449,30 @@ List<TripEntry> buildTripStream({
 }) {
   // 消费保存的关联或逐侧严格核实的城际证据；不按文件类型全局压制事件。
   final halves = <TripEntry>[
-    for (final rail in rails) ..._railHalves(rail),
-    for (final bus in buses) ..._busHalves(bus),
+    // 0x1A 按进出侧拆分。两侧时间均未写入时保留出站侧，排序到末尾。
+    for (final rail in rails) ...[
+      if (rail.entryTime != null) RailRecordEntry(rail, isEntry: true),
+      if (rail.exitTime != null || rail.entryTime == null)
+        RailRecordEntry(rail, isEntry: false),
+    ],
+    for (final bus in buses) ...[
+      if (bus.entryTime != null) BusRecordEntry(bus, isEntry: true),
+      if (bus.exitTime != null || bus.entryTime == null)
+        BusRecordEntry(bus, isEntry: false),
+    ],
   ];
-  final intercityAliases = <TripEntry>{};
-  final intercityMatches = <TripEntry, TUnionTripRecord>{};
-  final intercityUses = <TUnionTripRecord, int>{};
-  for (final side in halves.whereType<RailRecordEntry>()) {
-    if (!side.isEntry && side.record.statusCode == 1) continue;
-    final rail = side.record;
-    final matches = processTrips
-        .where(
-          (cycle) =>
-              cycle.appTypeCode == 0x0A &&
-              matchesTunionJourneySide(
-                isEntry: side.isEntry,
-                isRail: true,
-                time: side.isEntry ? rail.entryTime : rail.exitTime,
-                cityCode: side.isEntry ? rail.entryCityCode : rail.exitCityCode,
-                terminalId: side.isEntry
-                    ? rail.entryTerminalId
-                    : rail.exitTerminalId,
-                amountFen: side.isEntry
-                    ? rail.entryAmountFen
-                    : rail.exitAmountFen,
-                stationId: side.isEntry
-                    ? rail.entryStationId
-                    : rail.exitStationId,
-                lineCode: side.isEntry ? rail.entryLineCode : rail.exitLineCode,
-                agencyId: side.isEntry ? rail.entryAgencyId : rail.exitAgencyId,
-                cycle: cycle,
-              ),
-        )
-        .toList();
-    if (matches.length != 1) continue;
-    intercityMatches[side] = matches.single;
-    intercityUses.update(matches.single, (n) => n + 1, ifAbsent: () => 1);
-  }
   // The retained 1E operation represents only its uniquely verified 1A side.
   // Never let a conflicting city/terminal layout create a second rail ride.
-  intercityAliases.addAll(
-    intercityMatches.entries
-        .where((match) => intercityUses[match.value] == 1)
-        .map((match) => match.key),
+  final intercityAliases = uniqueJourneyLinks(
+    halves.whereType<RailRecordEntry>().where(
+      (side) => side.isEntry || side.record.statusCode != 1,
+    ),
+    (side) {
+      final application = side.applicationSide;
+      return processTrips.where(
+        (cycle) => cycle.appTypeCode == 0x0A && application.matchesCycle(cycle),
+      );
+    },
   );
   final applicationKeys = [
     for (final t in trips)
@@ -521,14 +505,8 @@ List<TripEntry> buildTripStream({
   }
 
   String sideKey(TripEntry side) => switch (side) {
-    RailRecordEntry(:final record, :final isEntry) => TunionApplicationSide(
-      rail: record,
-      isEntry: isEntry,
-    ).key,
-    BusRecordEntry(:final record, :final isEntry) => TunionApplicationSide(
-      bus: record,
-      isEntry: isEntry,
-    ).key,
+    RailRecordEntry() => side.applicationSide.key,
+    BusRecordEntry() => side.applicationSide.key,
     _ => '',
   };
   // 已关联到交易的 0x1E 记录（配对证据随快照保存，按值比对）不再单独展示。
@@ -542,7 +520,7 @@ List<TripEntry> buildTripStream({
     for (final t in trips) TransactionTripEntry(t),
     ...halves.where(
       (side) =>
-          !intercityAliases.contains(side) &&
+          !intercityAliases.containsKey(side) &&
           !consume(
             applicationKeys,
             sideKey(side),
@@ -570,11 +548,7 @@ bool _intercityTransactionRepresents(
     return false;
   }
   return trips.where((trip) {
-        final linked =
-            trip.displayProcessKey ??
-            (trip.matchedProcessTrip == null
-                ? null
-                : cycleDisplayKey(trip.matchedProcessTrip!));
+        final linked = trip.processEvidenceKey;
         final status =
             trip.rideStatusName ??
             (trip.isEntry ? '进站' : trip.matchedProcessTrip?.statusShortName);
@@ -590,25 +564,6 @@ bool _intercityTransactionRepresents(
             status == cycle.statusShortName;
       }).length ==
       1;
-}
-
-/// 0x1A 记录 1 拆分：进站侧（有进站时间时）+ 出站侧（有出站时间时）；
-/// 两侧时间均未写入时保留一条出站侧兜底（时间排在行程流末尾）。
-List<TripEntry> _railHalves(TransitRecord rail) {
-  final halves = <TripEntry>[
-    if (rail.entryTime != null) RailRecordEntry(rail, isEntry: true),
-    if (rail.exitTime != null) RailRecordEntry(rail, isEntry: false),
-  ];
-  return halves.isEmpty ? [RailRecordEntry(rail, isEntry: false)] : halves;
-}
-
-/// 0x1A 记录 2 拆分：上车侧 + 下车侧，规则同 [_railHalves]。
-List<TripEntry> _busHalves(BusTransitRecord bus) {
-  final halves = <TripEntry>[
-    if (bus.entryTime != null) BusRecordEntry(bus, isEntry: true),
-    if (bus.exitTime != null) BusRecordEntry(bus, isEntry: false),
-  ];
-  return halves.isEmpty ? [BusRecordEntry(bus, isEntry: false)] : halves;
 }
 
 /// 行程流按自然日分组（流已按时间倒序，组内保持原顺序）。

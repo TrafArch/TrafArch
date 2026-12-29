@@ -5,6 +5,8 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dar
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/hex_fixture.dart';
+
 void main() {
   group('交易继承1E物理槽位', () {
     test('同秒同金额同方向同城市的唯一关联保留原物理槽号', () {
@@ -301,7 +303,7 @@ TUnionProcessRecord _cycle({
   String rawHex = _railExit,
   Map<int, int> patches = const {},
 }) {
-  final raw = _bytes(rawHex);
+  final raw = fromHex(rawHex);
   for (final patch in patches.entries) {
     raw[patch.key] = patch.value;
   }
@@ -316,17 +318,12 @@ TUnionProcessRecord _cycle({
 }
 
 BusTransitRecord _bus({Map<int, int> bodyPatches = const {}}) {
-  final raw = _bytes(_busApplication);
+  final raw = fromHex(_busApplication);
   for (final patch in bodyPatches.entries) {
     raw[14 + patch.key] = patch.value;
   }
   return const TUnionProcessParser().parseBusTransit(2, raw)!;
 }
-
-List<int> _bytes(String hex) => [
-  for (var i = 0; i < hex.length; i += 2)
-    int.parse(hex.substring(i, i + 2), radix: 16),
-];
 
 // Beijing payloads from the reported 2026-10-27 read. The variants above change
 // one source field at a time so a rejected match is not an invalid fixture.

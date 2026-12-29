@@ -15,9 +15,9 @@ import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dar
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
+import 'package:transit_card_analyzer/features/trips/trip_card_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/local_application_capture.dart';
@@ -54,6 +54,11 @@ ApduRecord _trip({
   if (rawBody != null) record.rawBody = Uint8List.fromList(rawBody);
   return record;
 }
+
+TripCardPresentation<LocalTripSourceFilter> _yuanTrip(
+  ApduRecord record, {
+  LocalTripProfile profile = LocalTripProfile.general,
+}) => describeLocalTrip(record, currencySymbol: '¥', profile: profile);
 
 ParsedCard _whctcCard({List<ApduRecord> trips = const []}) {
   final info = CardInfo()
@@ -119,11 +124,7 @@ void main() {
         isMetro: true,
         rawBody: [0x00, 0x0B],
       );
-      final presentation = describeLocalTrip(
-        record,
-        currencySymbol: '¥',
-        profile: LocalTripProfile.lingnan,
-      );
+      final presentation = _yuanTrip(record, profile: .lingnan);
       expect(presentation.mode, TripModeFilter.rail);
       expect(presentation.info.timeText, '2024-10-27 21:13（年份推断，秒未知）');
       expect(presentation.journeyEvent!.endpoint.time, isNull);
@@ -148,11 +149,7 @@ void main() {
 
     test('深圳通 SFI 18 不按文件号猜地铁和站点', () {
       final record = _trip(balanceDelta: -300, rawBody: [0x00, 0x17]);
-      final trip = describeLocalTrip(
-        record,
-        currencySymbol: '¥',
-        profile: LocalTripProfile.shenzhen,
-      );
+      final trip = _yuanTrip(record, profile: .shenzhen);
       expect(trip.source, LocalTripSourceFilter.shenzhen);
       expect(trip.mode, TripModeFilter.other);
       expect(trip.info.category, isNull);
@@ -164,11 +161,10 @@ void main() {
         recordNumber: 2,
         posType: 0x06,
         balanceDelta: -1000,
-        timestamp: DateTime(2026, 10, 21, 12, 30),
         terminalHex: '123456789012',
         rawBody: [0x00, 0x02],
       );
-      final presentation = describeLocalTrip(record, currencySymbol: '¥');
+      final presentation = _yuanTrip(record);
       expect(presentation.source, LocalTripSourceFilter.metro);
       expect(presentation.mode, TripModeFilter.rail);
       expect(presentation.info.title, '消费 · 序号 2');
@@ -187,16 +183,12 @@ void main() {
     });
 
     test('公交行程按 isBus 映射方式，充值按平衡增量展示为正', () {
-      final bus = describeLocalTrip(
+      final bus = _yuanTrip(
         _trip(isBus: true, fileSelector: TripFile.bus.p2, balanceDelta: -200),
-        currencySymbol: '¥',
       );
       expect(bus.mode, TripModeFilter.bus);
       expect(bus.source, LocalTripSourceFilter.bus);
-      final recharge = describeLocalTrip(
-        _trip(posType: 0x02, balanceDelta: 5000),
-        currencySymbol: '¥',
-      );
+      final recharge = _yuanTrip(_trip(posType: 0x02, balanceDelta: 5000));
       expect(recharge.mode, TripModeFilter.other);
       expect(recharge.info.title, '充值');
       expect(recharge.info.amountText, '+¥50.00');
@@ -205,9 +197,8 @@ void main() {
 
     test('武汉通未知交易码保留原金额，不能仅凭正数识别为充值', () {
       final profile = localTripProfileOf({'profile': 'wuhan'});
-      final unknown = describeLocalTrip(
+      final unknown = _yuanTrip(
         _trip(posType: 0xFE, balanceDelta: 5000),
-        currencySymbol: '¥',
         profile: profile,
       );
       expect(unknown.info.title, '交易');
@@ -218,12 +209,11 @@ void main() {
     });
 
     test('未知时间与缺失原始字节：时间未知、金额为空、不展示余额', () {
-      final unknown = describeLocalTrip(
+      final unknown = _yuanTrip(
         _trip(
           balanceDelta: 0,
           timestamp: DateTime.fromMillisecondsSinceEpoch(0),
         ),
-        currencySymbol: '¥',
       );
       expect(unknown.info.timeText, isNull);
       expect(unknown.info.amountText, isNull);
@@ -247,7 +237,7 @@ void main() {
           restoreLocalTripRecord(fields)!,
           restoreApplicationRecord(fields),
         ]) {
-          final trip = describeLocalTrip(restored, currencySymbol: '¥');
+          final trip = _yuanTrip(restored);
           expect(trip.info.timeText, isNull);
           expect(trip.dateText, '日期未知');
           expect(trip.info.amountText, '-¥1.50');
@@ -264,11 +254,7 @@ void main() {
         'recordNumber': 1,
         'balanceDelta': -150,
       }, profile: LocalTripProfile.tft)!;
-      final trip = describeLocalTrip(
-        record,
-        currencySymbol: '¥',
-        profile: LocalTripProfile.tft,
-      );
+      final trip = _yuanTrip(record, profile: .tft);
       expect(trip.info.timeText, isNull);
       expect(trip.journeyEvent?.endpoint.time, isNull);
       expect(record.timestamp.millisecondsSinceEpoch, 8640000000000000);
@@ -279,7 +265,6 @@ void main() {
         recordNumber: 3,
         posType: 0x06,
         balanceDelta: -1000,
-        timestamp: DateTime(2026, 10, 21, 12, 30),
         isBus: true,
         terminalHex: '123456789012',
         rawBody: [0x00, 0x03, 0x01],
@@ -307,7 +292,7 @@ void main() {
       expect(restored.balanceDelta, -1000);
       expect(restored.isBus, isTrue);
       expect(restored.terminalHex, '123456789012');
-      final presentation = describeLocalTrip(restored, currencySymbol: '¥');
+      final presentation = _yuanTrip(restored);
       expect(presentation.mode, TripModeFilter.bus);
       expect(presentation.info.rawHex, '000301');
       expect(restoreLocalTripRecord(const {}), isNull);
@@ -507,10 +492,9 @@ void main() {
       localTripProfileOf(row.fields, cardType: row.cardType),
       LocalTripProfile.shenzhen,
     );
-    final presentation = describeLocalTrip(
+    final presentation = _yuanTrip(
       restoreLocalTripRecord(row.fields, profile: LocalTripProfile.shenzhen)!,
-      currencySymbol: '¥',
-      profile: LocalTripProfile.shenzhen,
+      profile: .shenzhen,
     );
     expect(presentation.mode, TripModeFilter.other);
     expect(decoded.snapshot!.encode(), raw);
@@ -523,11 +507,7 @@ void main() {
   ]) {
     test('归档 $parser 冻结本地流水且可恢复票据字段', () async {
       final repository = CardRepository(testDatabase());
-      final controller = ArchiveController(
-        repository,
-        const MethodChannelLogExporter(),
-        (_) {},
-      );
+      final controller = ArchiveController(repository);
       addTearDown(controller.dispose);
       final card = _walletCard(
         parser,
@@ -590,11 +570,7 @@ void main() {
 
   test('归档保存 localCardTrips 扩展并可导出', () async {
     final repository = CardRepository(testDatabase());
-    final controller = ArchiveController(
-      repository,
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
+    final controller = ArchiveController(repository);
     addTearDown(controller.dispose);
     final card = _whctcCard(
       trips: [
@@ -602,7 +578,6 @@ void main() {
           recordNumber: 1,
           posType: 0x06,
           balanceDelta: -1000,
-          timestamp: DateTime(2026, 10, 21, 12, 30),
           terminalHex: '123456789012',
         ),
       ],

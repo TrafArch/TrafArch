@@ -2,17 +2,20 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
+
+import 'downloaded_pack_files.dart';
 
 part 'visual_pack_schema.dart';
 
 typedef VisualPackIdentity = ({int revision, String? sha256});
 typedef _CachedRevision = ({int revision, String? sha256, bool available});
 typedef _VisualSource = ({Directory directory, VisualPackIdentity identity});
+
+const _files = PackFiles.visual;
 
 final _store = DownloadedVisualPackStore(() async {
   final root = await getApplicationSupportDirectory();
@@ -27,8 +30,6 @@ ValueListenable<DownloadedVisualPack?> get downloadedVisualSnapshot =>
 Future<DownloadedVisualPack?> loadDownloadedVisualPack() => _store.load();
 Future<VisualPackIdentity> activeDownloadedVisualIdentity() =>
     _store.identity();
-Future<int> activeDownloadedVisualRevision() async =>
-    (await activeDownloadedVisualIdentity()).revision;
 Future<({int revision, String? sha256, bool available})>
 cachedDownloadedVisualRevision({bool verifyFile = true}) =>
     _store.cachedRevision(verifyFile: verifyFile);
@@ -59,7 +60,7 @@ class DownloadedVisualPackStore {
   ValueListenable<int> get changes => _changes;
 
   Future<VisualPackIdentity> identity() async =>
-      _readIdentity(await _directory());
+      _files.readIdentity(await _directory());
 
   Future<({int revision, String? sha256, bool available})> cachedRevision({
     bool verifyFile = true,
@@ -115,7 +116,10 @@ class DownloadedVisualPackStore {
 
   Future<_VisualSource> _source() async {
     final directory = await _directory();
-    return (directory: directory, identity: await _readIdentity(directory));
+    return (
+      directory: directory,
+      identity: await _files.readIdentity(directory),
+    );
   }
 
   Future<DownloadedVisualPack?> load() {
@@ -166,9 +170,7 @@ class DownloadedVisualPackStore {
     required String sha256,
     required Uint8List sqliteBytes,
   }) {
-    if (revision <= 0 ||
-        revision > 0x7fffffff ||
-        !_digest.hasMatch(sha256) ||
+    if (!_files.validIdentity(revision, sha256) ||
         sqliteBytes.isEmpty ||
         sqliteBytes.length > _maxSqliteBytes) {
       return Future.error(
@@ -201,46 +203,28 @@ Future<DownloadedVisualPack> _installInIsolate(
   int revision,
   String digest,
   Uint8List bytes,
-) => Isolate.run(() => _install(path, revision, digest, bytes));
+) => Isolate.run(
+  () => _files.install<DownloadedVisualPack>(
+    path,
+    revision,
+    digest,
+    bytes,
+    validate: (file) => _readPack(file, revision, digest),
+    matches: (target) =>
+        target.lengthSync() == bytes.length &&
+        packHash(target.readAsBytesSync()) == digest,
+  ),
+);
 
 const _maxSqliteBytes = 32 * 1024 * 1024;
-final _digest = RegExp(r'^[a-f0-9]{64}$');
-
-File _file(Directory dir, String name) => File.fromUri(dir.uri.resolve(name));
-File _pointer(Directory dir) => _file(dir, 'active.json');
-File _packFile(Directory dir, String digest) => _file(dir, '$digest.sqlite');
-
-VisualPackIdentity _identity(Directory dir) {
-  final pointer = _pointer(dir);
-  if (!pointer.existsSync()) return (revision: 0, sha256: null);
-  return _parseIdentity(pointer.readAsStringSync());
-}
-
-Future<VisualPackIdentity> _readIdentity(Directory dir) async {
-  final pointer = _pointer(dir);
-  if (!await pointer.exists()) return (revision: 0, sha256: null);
-  return _parseIdentity(await pointer.readAsString());
-}
-
-VisualPackIdentity _parseIdentity(String text) {
-  final value = jsonDecode(text);
-  if (value case {'revision': final int revision, 'sha256': final String sha}
-      when revision > 0 && revision <= 0x7fffffff && _digest.hasMatch(sha)) {
-    return (revision: revision, sha256: sha);
-  }
-  // A malformed pointer is not equivalent to a first install.
-  throw const FormatException('Invalid active visual pack record');
-}
-
-String _hash(Uint8List bytes) => crypto.sha256.convert(bytes).toString();
 
 bool _matchesDigest(File file, String digest) =>
     file.lengthSync() <= _maxSqliteBytes &&
-    _hash(file.readAsBytesSync()) == digest;
+    packHash(file.readAsBytesSync()) == digest;
 
 Future<bool> _verifyCachedFile(Directory dir, String digest) => Isolate.run(() {
   try {
-    return _matchesDigest(_packFile(dir, digest), digest);
+    return _matchesDigest(_files.payload(dir, digest), digest);
   } on FileSystemException {
     return false;
   }
@@ -250,80 +234,11 @@ DownloadedVisualPack? _readActive(String path, VisualPackIdentity identity) {
   final dir = Directory(path);
   final digest = identity.sha256;
   if (digest == null) return null;
-  final file = _packFile(dir, digest);
+  final file = _files.payload(dir, digest);
   if (!_matchesDigest(file, digest)) {
     throw const FormatException('Active visual pack digest mismatch');
   }
   return _readPack(file, identity.revision, digest);
-}
-
-DownloadedVisualPack _install(
-  String path,
-  int revision,
-  String digest,
-  Uint8List bytes,
-) {
-  if (_hash(bytes) != digest) {
-    throw const FormatException('Downloaded visual pack digest mismatch');
-  }
-  final dir = Directory(path)..createSync(recursive: true);
-  final lock = _file(dir, 'install.lock').openSync(mode: FileMode.append);
-  try {
-    lock.lockSync(FileLock.blockingExclusive);
-    final previous = _identity(dir);
-    if (revision < previous.revision ||
-        (revision == previous.revision && digest != previous.sha256)) {
-      throw StateError('Stale or conflicting visual pack revision');
-    }
-    final stage = dir.createTempSync('pending-');
-    try {
-      final pending = _file(stage, 'visual.sqlite');
-      pending.writeAsBytesSync(bytes, flush: true);
-      final snapshot = _readPack(pending, revision, digest);
-      final pointer = _file(stage, 'active.json');
-      pointer.writeAsStringSync(
-        jsonEncode({'revision': revision, 'sha256': digest}),
-        flush: true,
-      );
-      // The payload is durable before the commit point. Same-filesystem rename
-      // replaces the pointer atomically; an interrupted staging is never active.
-      final target = _packFile(dir, digest);
-      // If the content is already present, avoid replacing a file in use by a reader.
-      if (!target.existsSync() ||
-          target.lengthSync() != bytes.length ||
-          _hash(target.readAsBytesSync()) != digest) {
-        pending.renameSync(target.path);
-      }
-      pointer.renameSync(_pointer(dir).path);
-      // Keep one predecessor for readers which sampled the old pointer just
-      // before it changed. Cleanup is best-effort, never part of activation.
-      try {
-        for (final entity in dir.listSync()) {
-          if (entity is! File ||
-              entity.path == target.path ||
-              entity.path == _packFile(dir, '${previous.sha256}').path) {
-            continue;
-          }
-          final name = entity.uri.pathSegments.last;
-          if (name.endsWith('.sqlite') &&
-              _digest.hasMatch(name.split('.').first)) {
-            entity.deleteSync();
-          }
-        }
-      } on FileSystemException {
-        // In use; a later install may clean up.
-      }
-      return snapshot;
-    } finally {
-      try {
-        stage.deleteSync(recursive: true);
-      } on FileSystemException {
-        /* best effort */
-      }
-    }
-  } finally {
-    lock.closeSync();
-  }
 }
 
 /// A single immutable revision: no SQLite connection survives activation or load.
@@ -348,7 +263,6 @@ class DownloadedVisualPack {
       _metadata['cities'] as Map<String, dynamic>;
   Map<String, dynamic> get fallbackPalette =>
       _metadata['palette'] as Map<String, dynamic>;
-  Iterable<String> get linePaths => _lineSvgs.keys;
   Uint8List? lineSvg(String path) => _lineSvgs[path];
   Uint8List? systemSvg(String city) => _systemSvgs[city];
 

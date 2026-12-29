@@ -8,13 +8,14 @@ import 'package:transit_card_analyzer/features/transit_analysis/cu_transaction_a
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_file_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
 
+import 'support/archive_captures.dart';
+import 'support/archive_fixtures.dart';
+
 void main() {
   test('CU archive freezes matching labels and raw reference identifiers', () {
     final captured = captureCuProjection([_capturedView()]);
     final batch = _batch('saved', captured);
-    final projected = projectCuArchive(
-      ArchiveHistoryResult(card: null, batches: [batch]),
-    );
+    final projected = projectCuArchive(batchHistory([batch]));
     final view = projected.transactions.single;
     expect(view.locationLabel, '地铁 · 保存时线路 · 保存时站名');
     expect(view.location.value!.code, '000A');
@@ -44,10 +45,7 @@ void main() {
         ),
       ]);
       final projected = projectCuArchive(
-        ArchiveHistoryResult(
-          card: null,
-          batches: [_batch('matched', captured)],
-        ),
+        batchHistory([_batch('matched', captured)]),
       );
       expect(projected.transactions, hasLength(1));
       expect(projected.transactions.single.location.candidates, hasLength(2));
@@ -107,9 +105,7 @@ void main() {
         {...raw, 'kind': 'unrelated'},
       ],
     );
-    final result = projectCuArchive(
-      ArchiveHistoryResult(card: null, batches: [old, backup]),
-    );
+    final result = projectCuArchive(batchHistory([old, backup]));
     final recharge = result.transactions.single;
     expect(recharge.kindLabel, '充值');
     expect(recharge.amountText(), '+¥5.00');
@@ -167,9 +163,7 @@ void main() {
       'recent',
       captureCuProjection([view(CityUnionTransactionKind.recharge)]),
     );
-    final cu = projectCuArchive(
-      ArchiveHistoryResult(card: null, batches: [old, recent]),
-    );
+    final cu = projectCuArchive(batchHistory([old, recent]));
     expect(cu.transactions, hasLength(1));
     expect(cu.transactions.single.amountText(), '+¥5.00');
     expect(cu.sources.values.single.map((s) => s.batchId), ['old', 'recent']);
@@ -183,10 +177,7 @@ void main() {
     ]);
     final older = captureCuProjection([_capturedView(recordNumber: 5)]);
     final projected = projectCuArchive(
-      ArchiveHistoryResult(
-        card: null,
-        batches: [_batch('recent', recent), _batch('older', older)],
-      ),
+      batchHistory([_batch('recent', recent), _batch('older', older)]),
     );
     expect(projected.transactions, hasLength(2));
     final originalFile = projected.transactions.singleWhere(
@@ -224,14 +215,11 @@ void main() {
         ]),
       );
       final projected = projectCuArchive(
-        ArchiveHistoryResult(
-          card: null,
-          batches: [
-            _batch('unavailable', captureCuProjection([unavailable])),
-            _batch('renamed', captureCuProjection([renamed])),
-            _batch('original', captureCuProjection([matched])),
-          ],
-        ),
+        batchHistory([
+          _batch('unavailable', captureCuProjection([unavailable])),
+          _batch('renamed', captureCuProjection([renamed])),
+          _batch('original', captureCuProjection([matched])),
+        ]),
       );
       expect(projected.transactions, hasLength(3));
       expect(
@@ -250,27 +238,24 @@ void main() {
     () {
       final captured = captureCuProjection([_capturedView()]);
       final projected = projectCuArchive(
-        ArchiveHistoryResult(
-          card: null,
-          batches: [
-            _batch(
-              'first-app',
-              captured,
-              context: const ArchiveContext(
-                systemId: 'city_union',
-                applicationId: 'A000000632',
-              ),
+        batchHistory([
+          _batch(
+            'first-app',
+            captured,
+            context: const ArchiveContext(
+              systemId: 'city_union',
+              applicationId: 'A000000632',
             ),
-            _batch(
-              'other-app',
-              captured,
-              context: const ArchiveContext(
-                systemId: 'city_union',
-                applicationId: 'D156000136',
-              ),
+          ),
+          _batch(
+            'other-app',
+            captured,
+            context: const ArchiveContext(
+              systemId: 'city_union',
+              applicationId: 'D156000136',
             ),
-          ],
-        ),
+          ),
+        ]),
       );
       expect(projected.transactions, hasLength(2));
     },
@@ -282,9 +267,7 @@ void main() {
         '00';
     final batch = _batch('malformed', malformed);
     final future = _batch('future', {'version': 2, 'transactions': []});
-    final projected = projectCuArchive(
-      ArchiveHistoryResult(card: null, batches: [batch, future]),
-    );
+    final projected = projectCuArchive(batchHistory([batch, future]));
     expect(projected.transactions, isEmpty);
     expect(projected.issues, hasLength(2));
     expect(batch.decoded.snapshot!.encode(), batch.decoded.rawJson);
@@ -293,39 +276,9 @@ void main() {
 }
 
 CuTransactionView _capturedView({int recordNumber = 5, int sfi = 0x06}) =>
-    CuTransactionView(
-      record: CityUnionFileParser.parseWalletRecord(
-        sfi,
-        [
-          0,
-          1,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          1,
-          6,
-          0x20,
-          0,
-          0x11,
-          0x0A,
-          1,
-          0,
-          0x20,
-          0x24,
-          9,
-          0x20,
-          0x12,
-          0,
-          0,
-        ],
-        kind: CityUnionTransactionKind.foreignConsumption,
-        recordNumber: recordNumber,
-      ),
-      transactionTime: DateTime.utc(2024, 9, 20, 4),
-      regionCode: '2000',
+    capturedCuConsumption(
+      sfi: sfi,
+      recordNumber: recordNumber,
       carrier: 2,
       location: ReferenceMatch(ReferenceMatchStatus.matched, const [
         StationCodeEntry(
@@ -353,18 +306,12 @@ ArchiveBatchEvidence _batch(
   Map<String, dynamic>? projection, {
   ArchiveContext context = const ArchiveContext(),
   List<Map<String, dynamic>> raw = const [],
-}) => ArchiveBatchEvidence(
-  id: id,
-  readAt: 1,
-  storedParseVersion: 1,
-  origin: 'test',
+}) => capturedBatch(
+  id,
+  CardSessionSnapshot(
+    context: context,
+    extensions: {'cuProjection': ?projection},
+    rawEvidence: raw,
+  ).encode(),
   timeSource: 'test',
-  decoded: CardSessionSnapshot.decodeResult(
-    CardSessionSnapshot(
-      context: context,
-      extensions: {'cuProjection': ?projection},
-      rawEvidence: raw,
-    ).encode(),
-  ),
-  issues: const [],
 );

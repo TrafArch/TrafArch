@@ -33,12 +33,7 @@ class CrossBorderPaymentInfo {
   /// 八达通－全国通卡：港币钱包支付内地/澳门交通，由发卡方折算人民币。
   /// 不包含任何汇率数据（官方未通过卡片提供可靠汇率时保持未知）。
   const CrossBorderPaymentInfo.octopusTUnion()
-    : sourceCurrency = 'HKD',
-      targetCurrency = 'CNY',
-      exchangeRateNumerator = null,
-      exchangeRateDenominator = null,
-      rateUpdatedAt = null,
-      rateExpiresAt = null;
+    : this(sourceCurrency: 'HKD', targetCurrency: 'CNY');
 
   double? get exchangeRate {
     final numerator = exchangeRateNumerator;
@@ -51,11 +46,7 @@ class CrossBorderPaymentInfo {
   bool get hasVerifiedExchangeRate => exchangeRate != null;
 
   /// 汇率展示文本（4 位小数）；未提供可靠汇率时返回 null。
-  String? get exchangeRateText {
-    final rate = exchangeRate;
-    if (rate == null) return null;
-    return rate.toStringAsFixed(4);
-  }
+  String? get exchangeRateText => exchangeRate?.toStringAsFixed(4);
 
   /// 展示时必须同时检查有效期；过期汇率不得继续用于金额解释。
   bool isExpiredAt(DateTime now) {

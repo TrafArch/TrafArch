@@ -1,7 +1,8 @@
+import '../../shared/card_clock.dart';
 import '../transit_analysis/tunion_analysis_models.dart';
 import '../reference_data/domain/station_codes.dart';
 import '../reference_data/domain/tu_transit_facility.dart';
-import '../reference_data/data/tunion_bus_location.dart';
+import '../transit_analysis/src/journey_links.dart';
 import '../transit_analysis/tunion_record_context.dart';
 import 'trip_presentation_context.dart';
 
@@ -70,10 +71,8 @@ class TripEntryInfo {
 String? tripCityCode(TripEntry entry) => switch (entry) {
   TransactionTripEntry(:final trip) => trip.cityCode,
   ProcessTripEntry(:final record) => record.cityCode,
-  RailRecordEntry(:final record, :final isEntry) =>
-    isEntry ? record.entryCityCode : record.exitCityCode,
-  BusRecordEntry(:final record, :final isEntry) =>
-    isEntry ? record.entryCityCode : record.exitCityCode,
+  RailRecordEntry(applicationSide: final side) ||
+  BusRecordEntry(applicationSide: final side) => side.cityCode,
 };
 
 /// 行程展示数据：非异地直接返回基础视图；异地时补「城市名（城市代码）」
@@ -94,14 +93,6 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
   switch (entry) {
     case TransactionTripEntry(:final trip):
       final balanceText = display.formatBalance(trip.balanceAfterFen);
-      final badges = <String>[
-        switch (trip.stationConfidence) {
-          StationMatchConfidence.ambiguous => '站名歧义',
-          StationMatchConfidence.unmatched => '未匹配',
-          StationMatchConfidence.unavailable => '参考数据不可用',
-          _ => '',
-        },
-      ].where((b) => b.isNotEmpty).toList();
       return TripEntryInfo(
         sourceLabel: '0x18 交易明细',
         facility: facilityForBusTransaction(
@@ -127,7 +118,9 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
             ? null
             : '${trip.balanceAfterLabel} $balanceText',
         category: trip.isRecharge ? null : trip.appTypeName,
-        badges: trip.isRecharge ? const [] : badges,
+        badges: trip.isRecharge
+            ? const []
+            : _confidenceBadges(trip.stationConfidence),
         related: trip.matchedProcessTrip != null
             ? '已与 0x1E 过程记录唯一关联（时间 + 金额 + 终端互证）'
             : '无过程记录关联（独立保留）',
@@ -158,9 +151,10 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
         ],
       );
     case RailRecordEntry(:final record, :final isEntry):
-      final cityCode = isEntry ? record.entryCityCode : record.exitCityCode;
-      final rawStation = isEntry ? record.entryStationId : record.exitStationId;
-      final rawLineValue = isEntry ? record.entryLineCode : record.exitLineCode;
+      final side = entry.applicationSide;
+      final cityCode = side.cityCode;
+      final rawStation = side.railStation;
+      final rawLineValue = side.railLine;
       final rawLine = rawLineValue?.toString();
       final match = display.resolveStationMatch(
         cityCode,
@@ -181,26 +175,22 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
                       rawLineValue.toString(),
                     ) ??
                     rawLine));
-      final symbol = display.currency.symbol;
-      final amountFen = isEntry ? record.entryAmountFen : record.exitAmountFen;
+      final amount = _sideDebit(display.currency.symbol, side.amountFen);
       final balanceFen = isEntry ? record.entryBalanceFen : null;
-      final time = isEntry ? record.entryTime : record.exitTime;
+      final time = side.time;
       return TripEntryInfo(
         sourceLabel: '0x1A 轨道记录',
         title: <String>[isEntry ? '进站' : '出站', ?station].join(' · '),
         line: line,
-        timeText: time == null ? null : _fmtTime(time),
-        amountText: amountFen == null || amountFen <= 0
-            ? null
-            : '-$symbol${(amountFen / 100).toStringAsFixed(2)}',
-        isConsume: (amountFen ?? 0) > 0,
+        timeText: time == null ? null : cardDateTimeText(time),
+        amountText: amount,
+        isConsume: amount != null,
         subText: balanceFen == null
             ? null
             : '余额 ${display.formatBalance(balanceFen)}',
         category: '城市轨道交通',
         badges: _confidenceBadges(
-          match,
-          hasRawCode: rawStation != null && rawStation.isNotEmpty,
+          rawStation == null || rawStation.isEmpty ? null : match.confidence,
         ),
         related: '过程记录（未与交易确认重复，独立保留）',
         rawHex: record.rawHex,
@@ -215,48 +205,28 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
           ('进闸终端', _fmtOptText(record.entryTerminalId)),
           ('出闸终端', _fmtOptText(record.exitTerminalId)),
           if (balanceFen != null) ('进站时余额', display.formatBalance(balanceFen)!),
-          if (amountFen != null && amountFen > 0)
-            ('本侧金额', '-$symbol${(amountFen / 100).toStringAsFixed(2)}'),
+          if (amount != null) ('本侧金额', amount),
         ],
       );
     case BusRecordEntry(:final record, :final isEntry):
       // 公交独立查完整编码和城市规则，原始字段在详情中保持不变。
-      final rawStation = isEntry
-          ? record.entryStationCode
-          : record.exitStationCode;
-      final rawLine = isEntry ? record.entryLineCode : record.exitLineCode;
-      final city = isEntry ? record.entryCityCode : record.exitCityCode;
-      final location = display.resolveBusLocation(
-        city,
-        busRecordLocationField(
-          rawLine,
-          rawStation,
-          isEntry ? record.entryOperatorCode : record.exitOperatorCode,
-        ),
-        context: TunionBusDecodeContext(
-          transactionTime: isEntry ? record.entryTime : record.exitTime,
-          amountFen: isEntry || record.transactionAmountFen == null
-              ? null
-              : -record.transactionAmountFen!,
-        ),
-      );
-      final station = location.stationLabel ?? rawStation;
-      final symbol = display.currency.symbol;
-      final amountFen = isEntry ? null : record.transactionAmountFen;
+      final side = entry.applicationSide;
+      final city = side.cityCode;
+      final location = display.busSide(side, city);
+      final station = location.stationLabel ?? side.busStation;
+      final amount = _sideDebit(display.currency.symbol, side.amountFen);
       final mileage = isEntry ? null : record.mileage;
-      final time = isEntry ? record.entryTime : record.exitTime;
+      final time = side.time;
       return TripEntryInfo(
         sourceLabel: '0x1A 公交记录',
         facility: time == null
             ? null
-            : TuTransitFacility.fromBusLine(city, rawLine),
+            : TuTransitFacility.fromBusLine(city, side.busLine),
         title: <String>[isEntry ? '上车' : '下车', ?station].join(' · '),
-        line: location.lineLabel ?? rawLine,
-        timeText: time == null ? null : _fmtTime(time),
-        amountText: amountFen == null || amountFen <= 0
-            ? null
-            : '-$symbol${(amountFen / 100).toStringAsFixed(2)}',
-        isConsume: (amountFen ?? 0) > 0,
+        line: location.lineLabel ?? side.busLine,
+        timeText: time == null ? null : cardDateTimeText(time),
+        amountText: amount,
+        isConsume: amount != null,
         subText: mileage == null ? null : '里程 $mileage 站',
         category: '公共汽电车',
         badges: const [],
@@ -279,27 +249,10 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
       );
     case ProcessTripEntry(:final record):
       final isBus = !record.isRecharge && isTunionBusCycle(record);
-      final busLocation = isBus
-          ? display.resolveBusLocation(
-              record.cityCode,
-              record.lineStationCode,
-              context: busContextForCycle(record),
-            )
-          : null;
+      final busLocation = isBus ? display.cycleBus(record) : null;
       final match = record.isRecharge
           ? StationMatch.unmatched
-          : isBus
-          ? busLocation!.match
-          : display.resolveCycleStationMatch(
-              normalizeTunionAcquirerCity(
-                record.cityCode,
-                rawCity36: cycleCityPair(record, 36),
-              ),
-              record.lineStationCode,
-              terminalId: record.terminalId,
-              time: record.time,
-              appType: record.appTypeCode,
-            );
+          : busLocation?.match ?? display.cycleStation(record);
       final station =
           busLocation?.stationLabel ??
           ((match.stationName ?? '').trim().isEmpty
@@ -325,7 +278,7 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
             : busLocation?.lineLabel ??
                   match.lineName ??
                   (isBus ? record.lineCode : null),
-        timeText: _fmtTime(record.time),
+        timeText: cardDateTimeText(record.time),
         amountText: record.amountFen <= 0 && record.appTypeCode != 0x0A
             ? null
             : '${record.isRecharge
@@ -339,7 +292,7 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
         category: record.isRecharge ? null : record.appTypeLabel,
         badges: isBus || record.isRecharge
             ? const []
-            : _confidenceBadges(match),
+            : _confidenceBadges(match.confidence),
         related: '未与 0x18 交易关联，作为独立过程事件保留',
         rawHex: record.rawHex,
         fields: [
@@ -356,16 +309,17 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
   }
 }
 
-List<String> _confidenceBadges(StationMatch match, {bool hasRawCode = true}) =>
-    [
-      if (hasRawCode)
-        switch (match.confidence) {
-          StationMatchConfidence.ambiguous => '站名歧义',
-          StationMatchConfidence.unmatched => '未匹配',
-          StationMatchConfidence.unavailable => '参考数据不可用',
-          _ => '',
-        },
-    ].where((b) => b.isNotEmpty).toList();
+String? _sideDebit(String symbol, int? fen) => fen == null || fen <= 0
+    ? null
+    : '-$symbol${(fen / 100).toStringAsFixed(2)}';
+
+List<String> _confidenceBadges(StationMatchConfidence? confidence) =>
+    switch (confidence) {
+      StationMatchConfidence.ambiguous => ['站名歧义'],
+      StationMatchConfidence.unmatched => ['未匹配'],
+      StationMatchConfidence.unavailable => ['参考数据不可用'],
+      _ => [],
+    };
 
 String _stationConfidenceLabel(StationMatchConfidence c) => switch (c) {
   StationMatchConfidence.exact => '精确匹配',
@@ -373,12 +327,6 @@ String _stationConfidenceLabel(StationMatchConfidence c) => switch (c) {
   StationMatchConfidence.unmatched => '未匹配',
   StationMatchConfidence.unavailable => '参考数据不可用',
 };
-String _fmtTime(DateTime t) {
-  String pad2(int v) => v.toString().padLeft(2, '0');
-  return '${t.year}-${pad2(t.month)}-${pad2(t.day)} '
-      '${pad2(t.hour)}:${pad2(t.minute)}:${pad2(t.second)}';
-}
-
-String _fmtOpt(DateTime? t) => t == null ? '未写入' : _fmtTime(t);
+String _fmtOpt(DateTime? t) => t == null ? '未写入' : cardDateTimeText(t);
 
 String _fmtOptText(String? v) => v == null || v.isEmpty ? '未写入' : v;

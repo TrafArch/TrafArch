@@ -1,37 +1,55 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/suica_station_repository.dart';
 
+import 'support/reference_storage.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory temporary;
-  const paths = MethodChannel('plugins.flutter.io/path_provider');
   setUp(() {
     temporary = Directory.systemTemp.createTempSync('trafarch-suica-');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => temporary.path);
+    setSupportPath((_) async => temporary.path);
   });
   tearDown(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, null);
+    setSupportPath(null);
     temporary.deleteSync(recursive: true);
   });
 
+  SuicaStation? lookup(
+    SuicaStationRepository repo,
+    int area,
+    int line,
+    int station,
+  ) => repo.lookup(areaCode: area, lineCode: line, stationCode: station);
+
+  _FixtureBundle singleStation() => _fixture(temporary, [
+    [0, 1, 1, 'a', 'line', 'station'],
+  ]);
+
+  File corruptCache(_FixtureBundle bundle) {
+    final cached = temporary
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where(
+          (file) =>
+              file.path.endsWith('${bundle.manifest['database']['sha256']}.db'),
+        )
+        .single;
+    cached.writeAsBytesSync([1, 2, 3]);
+    return cached;
+  }
+
   test('published Tokyo lookup preserves source database bytes', () async {
     final file = File('assets/suica/suica_stationcode.db');
-    final before = sha256.convert(file.readAsBytesSync()).toString();
+    final before = fixtureHash(file.readAsBytesSync());
     final repository = await SuicaStationRepository.load(_PublishedBundle());
     try {
-      final station = repository.lookup(
-        areaCode: 0,
-        lineCode: 1,
-        stationCode: 1,
-      );
+      final station = lookup(repository, 0, 1, 1);
       expect(station?.companyName, 'JR東日本');
       expect(station?.lineName, '東海道本');
       expect(station?.stationName, '東京');
@@ -39,15 +57,12 @@ void main() {
         repository.hash,
         '57d4fe1af5154e9adab0a4a38619fe8095c7f509ac28c743bf554ba199a43abd',
       );
-      expect(
-        repository.lookup(areaCode: 255, lineCode: 255, stationCode: 255),
-        isNull,
-      );
+      expect(lookup(repository, 255, 255, 255), isNull);
     } finally {
       repository.close();
       repository.close();
     }
-    expect(sha256.convert(file.readAsBytesSync()).toString(), before);
+    expect(fixtureHash(file.readAsBytesSync()), before);
   });
 
   test('lookup uses all three keys and preserves nullable names', () async {
@@ -59,26 +74,17 @@ void main() {
     ]);
     final repository = await SuicaStationRepository.load(bundle);
     addTearDown(repository.close);
-    expect(
-      repository.lookup(areaCode: 0, lineCode: 1, stationCode: 1)?.stationName,
-      'first station',
-    );
-    expect(
-      repository.lookup(areaCode: 1, lineCode: 1, stationCode: 1)?.stationName,
-      'second station',
-    );
-    final third = repository.lookup(areaCode: 1, lineCode: 2, stationCode: 1);
+    expect(lookup(repository, 0, 1, 1)?.stationName, 'first station');
+    expect(lookup(repository, 1, 1, 1)?.stationName, 'second station');
+    final third = lookup(repository, 1, 2, 1);
     expect(third?.stationName, 'third station');
     expect(third?.lineName, isNull);
-    final empty = repository.lookup(areaCode: 1, lineCode: 1, stationCode: 2);
+    final empty = lookup(repository, 1, 1, 2);
     expect(empty, isNotNull);
     expect(empty?.companyName, isNull);
     expect(empty?.lineName, '');
     expect(empty?.stationName, isNull);
-    expect(
-      repository.lookup(areaCode: -1, lineCode: 1, stationCode: 1),
-      isNull,
-    );
+    expect(lookup(repository, -1, 1, 1), isNull);
   });
 
   test(
@@ -98,11 +104,7 @@ void main() {
         (1, 0xE7, 0x0A, '副都心', '東新宿'),
         (3, 0xEF, 0x04, '名古屋', '烏森'),
       ]) {
-        final result = repository.lookup(
-          areaCode: area,
-          lineCode: line,
-          stationCode: station,
-        );
+        final result = lookup(repository, area, line, station);
         expect(result?.lineName, expectedLine);
         expect(result?.stationName, expectedStation);
       }
@@ -114,24 +116,9 @@ void main() {
     () async {
       final repository = await SuicaStationRepository.load(_PublishedBundle());
       addTearDown(repository.close);
-      expect(
-        repository
-            .lookup(areaCode: 0, lineCode: 3, stationCode: 0x0D)
-            ?.stationName,
-        '新宿',
-      );
-      expect(
-        repository
-            .lookup(areaCode: 0, lineCode: 3, stationCode: 0x13)
-            ?.stationName,
-        '阿佐ヶ谷',
-      );
-      expect(
-        repository
-            .lookup(areaCode: 0, lineCode: 1, stationCode: 0x19)
-            ?.stationName,
-        '藤沢',
-      );
+      expect(lookup(repository, 0, 3, 0x0D)?.stationName, '新宿');
+      expect(lookup(repository, 0, 3, 0x13)?.stationName, '阿佐ヶ谷');
+      expect(lookup(repository, 0, 1, 0x19)?.stationName, '藤沢');
     },
   );
 
@@ -172,23 +159,13 @@ void main() {
         ]),
       );
       addTearDown(repository.close);
-      expect(
-        repository.lookup(areaCode: 0, lineCode: 1, stationCode: 1),
-        isNull,
-      );
-      expect(
-        repository
-            .lookup(areaCode: 0, lineCode: 1, stationCode: 2)
-            ?.companyName,
-        'same',
-      );
+      expect(lookup(repository, 0, 1, 1), isNull);
+      expect(lookup(repository, 0, 1, 2)?.companyName, 'same');
     },
   );
 
   test('invalid asset digest is rejected instead of queried', () async {
-    final bundle = _fixture(temporary, [
-      [0, 1, 1, 'a', 'line', 'station'],
-    ]);
+    final bundle = singleStation();
     bundle.manifest['database']['sha256'] = '0' * 64;
     await expectLater(
       SuicaStationRepository.load(bundle),
@@ -197,9 +174,7 @@ void main() {
   });
 
   test('a verified cache is read once on reopen', () async {
-    final bundle = _fixture(temporary, [
-      [0, 1, 1, 'a', 'line', 'station'],
-    ]);
+    final bundle = singleStation();
     (await SuicaStationRepository.load(bundle)).close();
     final observed = _CacheReads();
     final reopened = await IOOverrides.runWithIOOverrides(
@@ -207,17 +182,12 @@ void main() {
       observed,
     );
     addTearDown(reopened.close);
-    expect(
-      reopened.lookup(areaCode: 0, lineCode: 1, stationCode: 1)?.stationName,
-      'station',
-    );
+    expect(lookup(reopened, 0, 1, 1)?.stationName, 'station');
     expect(observed.reads, 1);
   });
 
   test('a valid cache cannot mask a corrupt bundled database', () async {
-    final bundle = _fixture(temporary, [
-      [0, 1, 1, 'a', 'line', 'station'],
-    ]);
+    final bundle = singleStation();
     (await SuicaStationRepository.load(bundle)).close();
     bundle.bytes.last ^= 1;
     await expectLater(
@@ -227,9 +197,7 @@ void main() {
   });
 
   test('a cache replaced during verification is rejected before use', () async {
-    final bundle = _fixture(temporary, [
-      [0, 1, 1, 'a', 'line', 'station'],
-    ]);
+    final bundle = singleStation();
     (await SuicaStationRepository.load(bundle)).close();
     late File cached;
     final changed = Uint8List.fromList(bundle.bytes)..last ^= 1;
@@ -250,16 +218,11 @@ void main() {
     final repaired = await SuicaStationRepository.load(bundle);
     addTearDown(repaired.close);
     expect(await cached.readAsBytes(), bundle.bytes);
-    expect(
-      repaired.lookup(areaCode: 0, lineCode: 1, stationCode: 1)?.stationName,
-      'station',
-    );
+    expect(lookup(repaired, 0, 1, 1)?.stationName, 'station');
   });
 
   test('a transient cache read failure does not prevent retry', () async {
-    final bundle = _fixture(temporary, [
-      [0, 1, 1, 'a', 'line', 'station'],
-    ]);
+    final bundle = singleStation();
     (await SuicaStationRepository.load(bundle)).close();
     final observed = _CacheReads()
       ..afterFirstRead = (_) async => throw const FileSystemException('busy');
@@ -272,55 +235,28 @@ void main() {
     );
     final reopened = await SuicaStationRepository.load(bundle);
     addTearDown(reopened.close);
-    expect(
-      reopened.lookup(areaCode: 0, lineCode: 1, stationCode: 1)?.stationName,
-      'station',
-    );
+    expect(lookup(reopened, 0, 1, 1)?.stationName, 'station');
   });
 
   test(
     'bad cached bytes are replaced only with verified source bytes',
     () async {
-      final bundle = _fixture(temporary, [
-        [0, 1, 1, 'a', 'line', 'station'],
-      ]);
+      final bundle = singleStation();
       final initial = await SuicaStationRepository.load(bundle);
       initial.close();
-      final cached = temporary
-          .listSync(recursive: true)
-          .whereType<File>()
-          .where(
-            (file) => file.path.endsWith(
-              '${bundle.manifest['database']['sha256']}.db',
-            ),
-          )
-          .single;
-      cached.writeAsBytesSync([1, 2, 3]);
+      final cached = corruptCache(bundle);
       final reopened = await SuicaStationRepository.load(bundle);
       addTearDown(reopened.close);
-      expect(
-        reopened.lookup(areaCode: 0, lineCode: 1, stationCode: 1)?.stationName,
-        'station',
-      );
+      expect(lookup(reopened, 0, 1, 1)?.stationName, 'station');
       expect(cached.readAsBytesSync(), bundle.bytes);
     },
   );
 
   test('concurrent loads share recovery of a damaged cache', () async {
-    final bundle = _fixture(temporary, [
-      [0, 1, 1, 'a', 'line', 'station'],
-    ]);
+    final bundle = singleStation();
     final initial = await SuicaStationRepository.load(bundle);
     initial.close();
-    final cached = temporary
-        .listSync(recursive: true)
-        .whereType<File>()
-        .where(
-          (file) =>
-              file.path.endsWith('${bundle.manifest['database']['sha256']}.db'),
-        )
-        .single;
-    cached.writeAsBytesSync([1, 2, 3]);
+    final cached = corruptCache(bundle);
     final repositories = <SuicaStationRepository>[];
     final failures = <Object>[];
     await Future.wait([
@@ -334,12 +270,7 @@ void main() {
       expect(failures, isEmpty);
       expect(repositories, hasLength(6));
       for (final repository in repositories) {
-        expect(
-          repository
-              .lookup(areaCode: 0, lineCode: 1, stationCode: 1)
-              ?.stationName,
-          'station',
-        );
+        expect(lookup(repository, 0, 1, 1)?.stationName, 'station');
       }
       expect(cached.readAsBytesSync(), bundle.bytes);
     } finally {
@@ -364,25 +295,10 @@ final class _CacheReads extends IOOverrides {
   }
 }
 
-class _ObservedCache extends Fake implements File {
-  _ObservedCache(this.file, this.observed);
-  final File file;
+class _ObservedCache extends ObservedFixtureFile {
+  _ObservedCache(super.file, this.observed);
   final _CacheReads observed;
 
-  @override
-  String get path => file.path;
-  @override
-  Directory get parent => file.parent;
-  @override
-  File get absolute => file.absolute;
-  @override
-  Uri get uri => file.uri;
-  @override
-  Future<bool> exists() => file.exists();
-  @override
-  Future<int> length() => file.length();
-  @override
-  Future<FileStat> stat() => file.stat();
   @override
   Future<Uint8List> readAsBytes() async {
     final bytes = await file.readAsBytes();
@@ -436,7 +352,7 @@ _FixtureBundle _fixture(Directory directory, List<List<Object?>> rows) {
     'format_version': 1,
     'database': {
       'file': 'suica_stationcode.db',
-      'sha256': sha256.convert(bytes).toString(),
+      'sha256': fixtureHash(bytes),
       'bytes': bytes.length,
       'tables': {'android_metadata': 0, 'stationcode': rows.length},
     },

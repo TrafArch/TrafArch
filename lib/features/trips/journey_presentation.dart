@@ -8,6 +8,79 @@ enum JourneyState { completed, inProgress, single, incomplete }
 /// Source family used only to preserve and rank verified duplicate sides.
 enum JourneyEvidenceSource { unknown, transaction, cycle, application }
 
+JourneyEventRole journeyProcessRole(int journeyTypeCode, TripModeFilter mode) =>
+    switch (journeyTypeCode) {
+      0x01 || 0x03 => JourneyEventRole.entry,
+      0x02 || 0x04 => JourneyEventRole.exit,
+      0x07 ||
+      0x08 when mode == TripModeFilter.rail => JourneyEventRole.fareAdjustment,
+      0x05 || 0x06 when mode == TripModeFilter.bus => JourneyEventRole.single,
+      _ => JourneyEventRole.unknown,
+    };
+
+JourneyEventRole? journeyStatusRole(String? status, TripModeFilter mode) =>
+    switch (status) {
+      '进站' || '进闸' || '上车' => JourneyEventRole.entry,
+      '出站' || '出闸' || '下车' => JourneyEventRole.exit,
+      '单次消费' =>
+        mode == TripModeFilter.bus
+            ? JourneyEventRole.single
+            : JourneyEventRole.unknown,
+      '补票' =>
+        mode == TripModeFilter.rail
+            ? JourneyEventRole.fareAdjustment
+            : JourneyEventRole.unknown,
+      '充值' => JourneyEventRole.unknown,
+      _ => null,
+    };
+
+// The station map owner is independent of the acquirer and remote-use evidence.
+String? mappedJourneyCityCode(String? value) {
+  final city = journeyText(value);
+  return city != null &&
+          RegExp(r'^[0-9]{4}$').hasMatch(city) &&
+          city != '0000' &&
+          city != '9999'
+      ? city
+      : null;
+}
+
+String? journeyCityLabel(String? value) =>
+    value != null && value.length > 1 && value.endsWith('市')
+    ? value.substring(0, value.length - 1)
+    : value;
+
+String? journeyIdentifier(String? value) {
+  final text = value?.trim();
+  return text == null || text.isEmpty || RegExp(r'^0+$|^[Ff]+$').hasMatch(text)
+      ? null
+      : text;
+}
+
+String? journeyBusStation(
+  String? value, {
+  bool rawHex = false,
+  bool rawCode = false,
+}) {
+  final text = journeyText(value);
+  if (text == null || RegExp(r'^0+$').hasMatch(text)) return null;
+  final ordinal = RegExp(r'^第(\d+)站$').firstMatch(text);
+  if (ordinal != null) {
+    final number = int.tryParse(ordinal.group(1)!);
+    return number == null || number == 0 ? null : '站点$number';
+  }
+  // Only the 1A single-byte field has a generic hexadecimal ordinal meaning.
+  // Unresolved 1E/transaction codes retain leading zeros and city semantics.
+  if (rawHex && RegExp(r'^[0-9A-Fa-f]{1,2}$').hasMatch(text)) {
+    final number = int.parse(text, radix: 16);
+    return number == 0 ? null : '站点$number';
+  }
+  if (rawCode && RegExp(r'^[0-9A-Fa-f]+$').hasMatch(text)) {
+    return '站点$text';
+  }
+  return text;
+}
+
 /// Only call for a label established by a city decoder or reference lookup.
 /// Encoded fallbacks must retain their original spelling and leading zeros.
 String? formatJourneyBusLine(String? decodedLabel) {
@@ -143,14 +216,15 @@ class JourneyEvent<T> {
   final String? seatLabel;
 
   String? get displayCityCode =>
-      _mappedCityCode(endpoint.locationCityCode) ?? _journeyCityCode(cityCode);
+      mappedJourneyCityCode(endpoint.locationCityCode) ??
+      _journeyCityCode(cityCode);
 
   String? get displayCityLabel =>
-      _mappedCityCode(endpoint.locationCityCode) == null
-      ? _presentText(cityLabel)
-      : _presentText(endpoint.locationCityLabel) ??
+      mappedJourneyCityCode(endpoint.locationCityCode) == null
+      ? journeyText(cityLabel)
+      : journeyText(endpoint.locationCityLabel) ??
             (displayCityCode == _journeyCityCode(cityCode)
-                ? _presentText(cityLabel)
+                ? journeyText(cityLabel)
                 : null);
 
   JourneyEvent<R> withPayload<R>(R payload) => JourneyEvent<R>(
@@ -218,7 +292,7 @@ class JourneyPresentation<T> {
     if (state != JourneyState.completed) return false;
     String? endpointCity(JourneyEndpoint? endpoint) {
       if (endpoint == null) return null;
-      final mapped = _mappedCityCode(endpoint.locationCityCode);
+      final mapped = mappedJourneyCityCode(endpoint.locationCityCode);
       if (mapped != null) return mapped;
       for (final event in events) {
         if (identical(event.endpoint, endpoint)) return event.displayCityCode;
@@ -251,19 +325,12 @@ List<JourneyPresentation<T>> projectJourneys<T>(
   final consumed = <int>{};
   final ambiguousApplication = <int>{};
   final projected = <(int, JourneyPresentation<T>)>[];
-  final completedPairs = <(JourneyEvent<T>, JourneyEvent<T>)>[];
+  final ledger = _ProcessLedger(source);
   final applicationGroups = <(String?, String), List<int>>{};
-  final processSlotCounts = <(String?, String, int), int>{};
   for (var i = 0; i < source.length; i++) {
     final event = source[i];
-    for (final position in event.processPositions.entries) {
-      if (!event.sourceIds.contains(position.key) || position.value <= 0) {
-        continue;
-      }
-      final slot = (event.scopeKey, position.key, position.value);
-      processSlotCounts[slot] = (processSlotCounts[slot] ?? 0) + 1;
-    }
-    final id = _presentText(event.applicationRecordId);
+    ledger.indexSlots(event);
+    final id = journeyText(event.applicationRecordId);
     if (id != null) {
       applicationGroups.putIfAbsent((event.scopeKey, id), () => []).add(i);
     }
@@ -274,7 +341,7 @@ List<JourneyPresentation<T>> projectJourneys<T>(
     final entry = source[entryIndex];
     final exit = source[exitIndex];
     final adjustment = entry.role == JourneyEventRole.fareAdjustment;
-    if (!adjustment) completedPairs.add((entry, exit));
+    if (!adjustment) ledger.completedPairs.add((entry, exit));
     projected.add((
       entryIndex < exitIndex ? entryIndex : exitIndex,
       JourneyPresentation<T>(
@@ -296,15 +363,8 @@ List<JourneyPresentation<T>> projectJourneys<T>(
         fareAdjustmentAmountText: adjustment ? entry.amountText : null,
         balanceAfterText:
             exit.balanceAfterText ??
-            (adjustment
-                ? null
-                : _pairedProcessBalanceText(
-                    entry,
-                    exit,
-                    source,
-                    processSlotCounts,
-                  )),
-        seatLabel: _presentText(exit.seatLabel),
+            (adjustment ? null : ledger.pairedBalanceText(entry, exit)),
+        seatLabel: journeyText(exit.seatLabel),
       ),
     ));
   }
@@ -354,6 +414,14 @@ List<JourneyPresentation<T>> projectJourneys<T>(
         exitSequence == entrySequence + 1;
     // Original 1E slots are a separate evidence type. Their positive physical
     // indexes may run in either direction, but never bridge a hole or wrap.
+    bool uniqueNeighbors(MapEntry<String, int> position, int other) {
+      final batch = position.key;
+      final slot = position.value;
+      return (slot - other).abs() == 1 &&
+          ledger.unique(entry, batch, slot) &&
+          ledger.unique(exit, batch, other);
+    }
+
     final consecutiveProcess =
         (entrySequence == null ||
             exitSequence == null ||
@@ -368,9 +436,7 @@ List<JourneyPresentation<T>> projectJourneys<T>(
               a > 0 &&
               b != null &&
               b > 0 &&
-              (a - b).abs() == 1 &&
-              processSlotCounts[(entry.scopeKey, batch, a)] == 1 &&
-              processSlotCounts[(exit.scopeKey, batch, b)] == 1;
+              uniqueNeighbors(position, b);
         });
     if (!consecutiveTransaction && !consecutiveProcess) {
       continue;
@@ -379,20 +445,12 @@ List<JourneyPresentation<T>> projectJourneys<T>(
         (!_unambiguousAdjustment(entry, source) ||
             entry.processPositions.entries.any((slot) {
               final other = exit.processPositions[slot.key];
-              return other != null &&
-                  ((slot.value - other).abs() != 1 ||
-                      processSlotCounts[(
-                            entry.scopeKey,
-                            slot.key,
-                            slot.value,
-                          )] !=
-                          1 ||
-                      processSlotCounts[(exit.scopeKey, slot.key, other)] != 1);
+              return other != null && !uniqueNeighbors(slot, other);
             }))) {
       continue;
     }
-    final entryApplication = _presentText(entry.applicationRecordId);
-    final exitApplication = _presentText(exit.applicationRecordId);
+    final entryApplication = journeyText(entry.applicationRecordId);
+    final exitApplication = journeyText(exit.applicationRecordId);
     if (entryApplication != null &&
         exitApplication != null &&
         entryApplication != exitApplication) {
@@ -430,14 +488,8 @@ List<JourneyPresentation<T>> projectJourneys<T>(
         amountText: entry ? null : event.amountText,
         balanceAfterText: entry
             ? null
-            : event.balanceAfterText ??
-                  _singleProcessBalanceText(
-                    event,
-                    source,
-                    processSlotCounts,
-                    completedPairs,
-                  ),
-        seatLabel: entry ? null : _presentText(event.seatLabel),
+            : event.balanceAfterText ?? ledger.singleBalanceText(event),
+        seatLabel: entry ? null : journeyText(event.seatLabel),
       ),
     ));
   }
@@ -471,8 +523,8 @@ List<_JourneyOperation<T>> _journeyOperations<T>(List<JourneyEvent<T>> events) {
       <(String, String, JourneyEventRole, DateTime?, String?), List<int>>{};
   for (var i = 0; i < events.length; i++) {
     final event = events[i];
-    final scope = _presentText(event.scopeKey);
-    final identity = _presentText(event.applicationRecordId);
+    final scope = journeyText(event.scopeKey);
+    final identity = journeyText(event.applicationRecordId);
     final single =
         event.role == JourneyEventRole.single &&
         event.mode == TripModeFilter.bus;
@@ -502,7 +554,7 @@ List<_JourneyOperation<T>> _journeyOperations<T>(List<JourneyEvent<T>> events) {
     final sides = [for (final index in indexes) events[index]];
     final first = sides.first;
     final families = sides.map((event) => event.evidenceSource).toSet();
-    final city = _presentText(first.cityCode)?.toUpperCase();
+    final city = _journeyCityCode(first.cityCode);
     final batches = first.sourceIds.where((id) => id.trim().isNotEmpty).toSet();
     for (final side in sides.skip(1)) {
       batches.retainAll(side.sourceIds);
@@ -511,7 +563,6 @@ List<_JourneyOperation<T>> _journeyOperations<T>(List<JourneyEvent<T>> events) {
         families.length != sides.length ||
         batches.isEmpty ||
         city == null ||
-        RegExp(r'^[0F]+$').hasMatch(city) ||
         first.mode == TripModeFilter.other ||
         sides
                 .map((side) => side.railAppTypeCode)
@@ -523,7 +574,7 @@ List<_JourneyOperation<T>> _journeyOperations<T>(List<JourneyEvent<T>> events) {
         sides.any(
           (side) =>
               side.mode != first.mode ||
-              _presentText(side.cityCode)?.toUpperCase() != city ||
+              journeyText(side.cityCode)?.toUpperCase() != city ||
               side.endpoint.time != first.endpoint.time ||
               side.endpoint.time?.isUtc != first.endpoint.time?.isUtc,
         )) {
@@ -613,343 +664,319 @@ JourneyEvent<T> _operationEvent<T>(List<JourneyEvent<T>> sides) {
   );
 }
 
-/// A single-charge bus has no entry half. Close its debit between the preceding
-/// independently balanced pair and an immediately newer zero-debit entry.
-/// Accepting-city changes do not change the wallet. Raw record values survive.
-String? _singleProcessBalanceText<T>(
-  JourneyEvent<T> event,
-  List<JourneyEvent<T>> source,
-  Map<(String?, String, int), int> slotCounts,
-  List<(JourneyEvent<T>, JourneyEvent<T>)> completedPairs,
-) {
-  final evidence = event.processBalance;
-  final time = event.endpoint.time;
-  if (event.role != JourneyEventRole.single ||
-      event.mode != TripModeFilter.bus ||
-      evidence == null ||
-      !_validProcessBalance(evidence) ||
-      evidence.amountFen <= 0 ||
-      _presentText(event.scopeKey) == null ||
-      _journeyCityCode(event.cityCode) == null ||
-      time == null) {
-    return null;
-  }
-  final confirmed = <int>{};
-  for (final slot in evidence.positions.entries) {
-    if (!_validProcessSlot(event, evidence, slot.key, slot.value, slotCounts)) {
-      continue;
-    }
-    for (final anchor in source) {
-      final next = anchor.processBalance;
-      final nextTime = anchor.endpoint.time;
-      if (identical(anchor, event) ||
-          anchor.role != JourneyEventRole.entry ||
-          anchor.mode == TripModeFilter.other ||
-          anchor.scopeKey != event.scopeKey ||
-          _journeyCityCode(anchor.cityCode) == null ||
-          next == null ||
-          !_validProcessBalance(next) ||
-          next.amountFen != 0 ||
-          nextTime == null ||
-          nextTime.isUtc != time.isUtc ||
-          !nextTime.isAfter(time) ||
-          !_validProcessSlot(
-            anchor,
-            next,
-            slot.key,
-            slot.value - 1,
-            slotCounts,
-          ) ||
-          (anchor.confirmedBalanceFen != null &&
-              anchor.confirmedBalanceFen != next.recordedFen) ||
-          (event.confirmedBalanceFen != null &&
-              event.confirmedBalanceFen != next.recordedFen) ||
-          (evidence.recordedFen != next.recordedFen &&
-              evidence.recordedFen - evidence.amountFen != next.recordedFen) ||
-          _balanceIntervalBlocked(source, event, anchor, slot.key) ||
-          !_singleProcessDebitCloses(
-            event,
-            source,
-            slotCounts,
-            completedPairs,
-            slot.key,
-            slot.value,
-            next.recordedFen,
-          )) {
+/// All balance proofs are local to one projection. Keep the full timeline
+/// and accepted pairs together so a later proof cannot skip an intervening
+/// operation or count a rejected pair as a balance anchor.
+class _ProcessLedger<T> {
+  _ProcessLedger(this.source);
+
+  final List<JourneyEvent<T>> source;
+  final completedPairs = <(JourneyEvent<T>, JourneyEvent<T>)>[];
+  final _slotCounts = <(String?, String, int), int>{};
+
+  void indexSlots(JourneyEvent<T> event) {
+    for (final position in event.processPositions.entries) {
+      if (!event.sourceIds.contains(position.key) || position.value <= 0) {
         continue;
       }
-      confirmed.add(next.recordedFen);
+      final slot = (event.scopeKey, position.key, position.value);
+      _slotCounts[slot] = (_slotCounts[slot] ?? 0) + 1;
     }
   }
-  return confirmed.length == 1 ? evidence.format(confirmed.single) : null;
-}
 
-bool _singleProcessDebitCloses<T>(
-  JourneyEvent<T> event,
-  List<JourneyEvent<T>> source,
-  Map<(String?, String, int), int> slotCounts,
-  List<(JourneyEvent<T>, JourneyEvent<T>)> completedPairs,
-  String batch,
-  int singleSlot,
-  int postFen,
-) {
-  final debit = event.processBalance!.amountFen;
-  // Reuse actual accepted pairs, including identity, sequence and ambiguity
-  // guards. Monetary closure alone must not turn rejected sides into a journey.
-  for (final (entry, exit) in completedPairs) {
-    final after = exit.processBalance;
-    final end = exit.endpoint.time;
-    if (entry.role != JourneyEventRole.entry ||
-        exit.role != JourneyEventRole.exit ||
-        exit.scopeKey != event.scopeKey ||
-        after == null ||
-        !_validProcessBalance(after) ||
-        after.amountFen <= 0 ||
-        after.recordedFen - debit != postFen ||
-        (exit.confirmedBalanceFen != null &&
-            exit.confirmedBalanceFen != after.recordedFen) ||
-        end == null ||
-        end.isUtc != event.endpoint.time!.isUtc ||
-        !end.isBefore(event.endpoint.time!) ||
-        !_validProcessSlot(exit, after, batch, singleSlot + 1, slotCounts) ||
-        _balanceIntervalBlocked(source, exit, event, batch)) {
-      continue;
+  bool unique(JourneyEvent<T> event, String batch, int slot) =>
+      _slotCounts[(event.scopeKey, batch, slot)] == 1;
+
+  /// The immediately newer slot must be a verified zero-debit entry. An
+  /// accepting-city check is separate because a bus can cross city boundaries.
+  int? _nextEntryBalance(
+    JourneyEvent<T> anchor,
+    JourneyEvent<T> event,
+    String batch,
+    int currentSlot,
+  ) {
+    if (identical(anchor, event) ||
+        anchor.role != JourneyEventRole.entry ||
+        anchor.mode == TripModeFilter.other ||
+        anchor.scopeKey != event.scopeKey) {
+      return null;
     }
-    final before = entry.processBalance;
-    if (before == null ||
-        !_validProcessBalance(before) ||
-        before.amountFen != 0 ||
-        before.recordedFen - after.amountFen != after.recordedFen ||
-        (entry.confirmedBalanceFen != null &&
-            entry.confirmedBalanceFen != before.recordedFen) ||
-        !_validProcessSlot(entry, before, batch, singleSlot + 2, slotCounts) ||
-        _balanceIntervalBlocked(source, entry, exit, batch)) {
-      continue;
-    }
-    return true;
-  }
-  return false;
-}
-
-bool _validProcessSlot<T>(
-  JourneyEvent<T> event,
-  JourneyProcessBalanceEvidence evidence,
-  String batch,
-  int slot,
-  Map<(String?, String, int), int> slotCounts,
-) =>
-    batch.trim().isNotEmpty &&
-    slot > 0 &&
-    event.sourceIds.contains(batch) &&
-    event.processPositions[batch] == slot &&
-    evidence.positions[batch] == slot &&
-    slotCounts[(event.scopeKey, batch, slot)] == 1;
-
-/// Prove each journey locally, rather than extending the 0x18 wallet ledger
-/// through 1E. Recharges can be absent from an otherwise contiguous 1E file.
-String? _pairedProcessBalanceText<T>(
-  JourneyEvent<T> entry,
-  JourneyEvent<T> exit,
-  List<JourneyEvent<T>> source,
-  Map<(String?, String, int), int> slotCounts,
-) {
-  final before = entry.processBalance;
-  final after = exit.processBalance;
-  if (entry.role != JourneyEventRole.entry ||
-      before == null ||
-      after == null ||
-      !_validProcessBalance(before) ||
-      !_validProcessBalance(after) ||
-      before.amountFen != 0 ||
-      after.amountFen <= 0 ||
-      (entry.confirmedBalanceFen != null &&
-          entry.confirmedBalanceFen != before.recordedFen)) {
-    return null;
-  }
-  final postFen = before.recordedFen - after.amountFen;
-  if (postFen < 0 ||
-      (exit.confirmedBalanceFen != null &&
-          exit.confirmedBalanceFen != postFen) ||
-      (after.recordedFen != postFen &&
-          after.recordedFen != before.recordedFen)) {
-    return null;
-  }
-
-  for (final position in after.positions.entries) {
-    final batch = position.key;
-    final exitSlot = position.value;
-    if (!_validProcessSlot(exit, after, batch, exitSlot, slotCounts) ||
-        !_validProcessSlot(entry, before, batch, exitSlot + 1, slotCounts)) {
-      continue;
-    }
-    if (_balanceIntervalBlocked(source, entry, exit, batch)) continue;
-    // Both halves independently explain the debit: this exit already contains
-    // the post-fare value. Do not subtract the fare from it a second time.
-    if (after.recordedFen == postFen) return after.format(postFen);
-
-    // A recharge need not write 1E. Use its independently confirmed 0x18
-    // balance only when the immediately newer physical 1E operation also has
-    // a confirmed 0x18 debit, and every intervening operation closes exactly.
-    if (_rechargeIntervalCloses(
-      exit,
-      source,
-      slotCounts,
-      batch,
-      exitSlot,
-      postFen,
-    )) {
-      return after.format(postFen);
-    }
-
-    // Equal records alone cannot establish pre-fare semantics. Require the
-    // immediately newer 1E operation to be a zero-debit entry with the expected
-    // balance, and reject any known intervening operation (including recharge).
-    final end = exit.endpoint.time!;
-    for (final anchor in source) {
-      final evidence = anchor.processBalance;
-      final time = anchor.endpoint.time;
-      if (identical(anchor, entry) ||
-          identical(anchor, exit) ||
-          evidence == null ||
-          !_validProcessBalance(evidence) ||
-          anchor.role != JourneyEventRole.entry ||
-          anchor.mode == TripModeFilter.other ||
-          anchor.scopeKey != exit.scopeKey ||
-          _presentText(anchor.cityCode)?.toUpperCase() !=
-              _presentText(exit.cityCode)?.toUpperCase() ||
-          time == null ||
-          time.isUtc != end.isUtc ||
-          !time.isAfter(end) ||
-          evidence.amountFen != 0 ||
-          evidence.recordedFen != postFen ||
-          (anchor.confirmedBalanceFen != null &&
-              anchor.confirmedBalanceFen != evidence.recordedFen) ||
-          !_validProcessSlot(
-            anchor,
-            evidence,
-            batch,
-            exitSlot - 1,
-            slotCounts,
-          )) {
-        continue;
-      }
-      if (!_balanceIntervalBlocked(source, exit, anchor, batch)) {
-        return after.format(postFen);
-      }
-    }
-  }
-  return null;
-}
-
-bool _rechargeIntervalCloses<T>(
-  JourneyEvent<T> exit,
-  List<JourneyEvent<T>> source,
-  Map<(String?, String, int), int> slotCounts,
-  String batch,
-  int exitSlot,
-  int postFen,
-) {
-  final end = exit.endpoint.time!;
-  for (final anchor in source) {
-    final evidence = anchor.processBalance;
+    final next = _balance(anchor);
     final time = anchor.endpoint.time;
-    final confirmed = anchor.confirmedBalanceFen;
-    if (anchor.evidenceSource != JourneyEvidenceSource.transaction ||
-        (anchor.role != JourneyEventRole.single &&
-            anchor.role != JourneyEventRole.exit) ||
-        anchor.scopeKey != exit.scopeKey ||
-        _journeyCityCode(anchor.cityCode) == null ||
-        evidence == null ||
-        !_validProcessBalance(evidence) ||
-        evidence.amountFen <= 0 ||
-        confirmed == null ||
-        confirmed != evidence.recordedFen ||
-        anchor.walletDeltaFen != -evidence.amountFen ||
+    final end = event.endpoint.time!;
+    if (next == null ||
+        next.amountFen != 0 ||
         time == null ||
         time.isUtc != end.isUtc ||
         !time.isAfter(end) ||
-        !_validProcessSlot(anchor, evidence, batch, exitSlot - 1, slotCounts)) {
-      continue;
+        !_validProcessSlot(anchor, batch, currentSlot - 1) ||
+        !_agrees(anchor, next.recordedFen)) {
+      return null;
     }
-    final recharges = <JourneyEvent<T>>[];
-    var blocked = false;
-    for (final other in source) {
-      if (identical(other, exit) || identical(other, anchor)) continue;
-      final otherTime = other.endpoint.time;
-      if (otherTime == null) {
-        if (other.scopeKey == exit.scopeKey &&
-            other.sourceIds.contains(batch)) {
+    return next.recordedFen;
+  }
+
+  /// A single-charge bus has no entry half. Close its debit between the preceding
+  /// independently balanced pair and an immediately newer zero-debit entry.
+  /// Accepting-city changes do not change the wallet. Raw record values survive.
+  String? singleBalanceText(JourneyEvent<T> event) {
+    final evidence = _balance(event);
+    if (event.role != JourneyEventRole.single ||
+        event.mode != TripModeFilter.bus ||
+        evidence == null ||
+        evidence.amountFen <= 0 ||
+        journeyText(event.scopeKey) == null ||
+        _journeyCityCode(event.cityCode) == null ||
+        event.endpoint.time == null) {
+      return null;
+    }
+    final confirmed = <int>{};
+    for (final slot in evidence.positions.entries) {
+      final batch = slot.key;
+      if (!_validProcessSlot(event, batch, slot.value)) continue;
+      for (final anchor in source) {
+        final postFen = _nextEntryBalance(anchor, event, batch, slot.value);
+        if (postFen == null ||
+            _journeyCityCode(anchor.cityCode) == null ||
+            !_agrees(event, postFen) ||
+            (evidence.recordedFen != postFen &&
+                evidence.recordedFen - evidence.amountFen != postFen) ||
+            _balanceIntervalBlocked(event, anchor, batch) ||
+            !_singleProcessDebitCloses(event, batch, slot.value, postFen)) {
+          continue;
+        }
+        confirmed.add(postFen);
+      }
+    }
+    return confirmed.length == 1 ? evidence.format(confirmed.single) : null;
+  }
+
+  bool _singleProcessDebitCloses(
+    JourneyEvent<T> event,
+    String batch,
+    int singleSlot,
+    int postFen,
+  ) {
+    final debit = event.processBalance!.amountFen;
+    // Reuse actual accepted pairs, including identity, sequence and ambiguity
+    // guards. Monetary closure alone must not turn rejected sides into a journey.
+    for (final (entry, exit) in completedPairs) {
+      final after = _balance(exit);
+      final end = exit.endpoint.time;
+      if (entry.role != JourneyEventRole.entry ||
+          exit.role != JourneyEventRole.exit ||
+          exit.scopeKey != event.scopeKey ||
+          after == null ||
+          after.amountFen <= 0 ||
+          after.recordedFen - debit != postFen ||
+          !_agrees(exit, after.recordedFen) ||
+          end == null ||
+          end.isUtc != event.endpoint.time!.isUtc ||
+          !end.isBefore(event.endpoint.time!) ||
+          !_validProcessSlot(exit, batch, singleSlot + 1) ||
+          _balanceIntervalBlocked(exit, event, batch)) {
+        continue;
+      }
+      final before = _balance(entry);
+      if (before == null ||
+          before.amountFen != 0 ||
+          before.recordedFen - after.amountFen != after.recordedFen ||
+          !_agrees(entry, before.recordedFen) ||
+          !_validProcessSlot(entry, batch, singleSlot + 2) ||
+          _balanceIntervalBlocked(entry, exit, batch)) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  bool _validProcessSlot(JourneyEvent<T> event, String batch, int slot) =>
+      batch.trim().isNotEmpty &&
+      slot > 0 &&
+      event.sourceIds.contains(batch) &&
+      event.processPositions[batch] == slot &&
+      event.processBalance?.positions[batch] == slot &&
+      unique(event, batch, slot);
+
+  /// Prove each journey locally, rather than extending the 0x18 wallet ledger
+  /// through 1E. Recharges can be absent from an otherwise contiguous 1E file.
+  String? pairedBalanceText(JourneyEvent<T> entry, JourneyEvent<T> exit) {
+    final before = _balance(entry);
+    final after = _balance(exit);
+    if (entry.role != JourneyEventRole.entry ||
+        before == null ||
+        after == null ||
+        before.amountFen != 0 ||
+        after.amountFen <= 0 ||
+        !_agrees(entry, before.recordedFen)) {
+      return null;
+    }
+    final postFen = before.recordedFen - after.amountFen;
+    if (postFen < 0 ||
+        !_agrees(exit, postFen) ||
+        (after.recordedFen != postFen &&
+            after.recordedFen != before.recordedFen)) {
+      return null;
+    }
+
+    for (final position in after.positions.entries) {
+      final batch = position.key;
+      final exitSlot = position.value;
+      if (!_validProcessSlot(exit, batch, exitSlot) ||
+          !_validProcessSlot(entry, batch, exitSlot + 1)) {
+        continue;
+      }
+      if (_balanceIntervalBlocked(entry, exit, batch)) continue;
+      // Both halves independently explain the debit: this exit already contains
+      // the post-fare value. Do not subtract the fare from it a second time.
+      if (after.recordedFen == postFen) return after.format(postFen);
+
+      // A recharge need not write 1E. Use its independently confirmed 0x18
+      // balance only when the immediately newer physical 1E operation also has
+      // a confirmed 0x18 debit, and every intervening operation closes exactly.
+      if (_rechargeIntervalCloses(exit, batch, exitSlot, postFen)) {
+        return after.format(postFen);
+      }
+
+      // Equal records alone cannot establish pre-fare semantics. Require the
+      // immediately newer 1E operation to be a zero-debit entry with the expected
+      // balance, and reject any known intervening operation (including recharge).
+      for (final anchor in source) {
+        if (identical(anchor, entry) ||
+            _nextEntryBalance(anchor, exit, batch, exitSlot) != postFen ||
+            journeyText(anchor.cityCode)?.toUpperCase() !=
+                journeyText(exit.cityCode)?.toUpperCase()) {
+          continue;
+        }
+        if (!_balanceIntervalBlocked(exit, anchor, batch)) {
+          return after.format(postFen);
+        }
+      }
+    }
+    return null;
+  }
+
+  bool _rechargeIntervalCloses(
+    JourneyEvent<T> exit,
+    String batch,
+    int exitSlot,
+    int postFen,
+  ) {
+    final end = exit.endpoint.time!;
+    for (final anchor in source) {
+      if (anchor.evidenceSource != JourneyEvidenceSource.transaction ||
+          (anchor.role != JourneyEventRole.single &&
+              anchor.role != JourneyEventRole.exit) ||
+          anchor.scopeKey != exit.scopeKey ||
+          _journeyCityCode(anchor.cityCode) == null) {
+        continue;
+      }
+      final evidence = _balance(anchor);
+      final time = anchor.endpoint.time;
+      final confirmed = anchor.confirmedBalanceFen;
+      if (evidence == null ||
+          evidence.amountFen <= 0 ||
+          confirmed == null ||
+          confirmed != evidence.recordedFen ||
+          anchor.walletDeltaFen != -evidence.amountFen ||
+          time == null ||
+          time.isUtc != end.isUtc ||
+          !time.isAfter(end) ||
+          !_validProcessSlot(anchor, batch, exitSlot - 1)) {
+        continue;
+      }
+      final recharges = <JourneyEvent<T>>[];
+      var blocked = false;
+      for (final other in source) {
+        if (identical(other, exit) || identical(other, anchor)) continue;
+        final otherTime = other.endpoint.time;
+        if (otherTime == null) {
+          if (other.scopeKey == exit.scopeKey &&
+              other.sourceIds.contains(batch)) {
+            blocked = true;
+            break;
+          }
+          continue;
+        }
+        if (otherTime.isBefore(end) || otherTime.isAfter(time)) continue;
+        final delta = other.walletDeltaFen;
+        if (otherTime.isUtc != end.isUtc ||
+            !otherTime.isAfter(end) ||
+            !otherTime.isBefore(time) ||
+            other.scopeKey != exit.scopeKey ||
+            !other.sourceIds.contains(batch) ||
+            other.evidenceSource != JourneyEvidenceSource.transaction ||
+            other.role != JourneyEventRole.unknown ||
+            other.processBalance != null ||
+            other.processPositions.isNotEmpty ||
+            delta == null ||
+            delta <= 0 ||
+            other.confirmedBalanceFen == null) {
           blocked = true;
           break;
         }
-        continue;
+        recharges.add(other);
       }
-      if (otherTime.isBefore(end) || otherTime.isAfter(time)) continue;
-      final delta = other.walletDeltaFen;
-      if (otherTime.isUtc != end.isUtc ||
-          !otherTime.isAfter(end) ||
-          !otherTime.isBefore(time) ||
-          other.scopeKey != exit.scopeKey ||
-          !other.sourceIds.contains(batch) ||
-          other.evidenceSource != JourneyEvidenceSource.transaction ||
-          other.role != JourneyEventRole.unknown ||
-          other.processBalance != null ||
-          other.processPositions.isNotEmpty ||
-          delta == null ||
-          delta <= 0 ||
-          other.confirmedBalanceFen == null) {
-        blocked = true;
-        break;
+      if (blocked) continue;
+      recharges.sort((a, b) => a.endpoint.time!.compareTo(b.endpoint.time!));
+      var running = postFen;
+      DateTime? previous;
+      for (final recharge in recharges) {
+        final rechargeTime = recharge.endpoint.time!;
+        if (previous == rechargeTime ||
+            running + recharge.walletDeltaFen! !=
+                recharge.confirmedBalanceFen) {
+          blocked = true;
+          break;
+        }
+        previous = rechargeTime;
+        running = recharge.confirmedBalanceFen!;
       }
-      recharges.add(other);
+      if (!blocked && running + anchor.walletDeltaFen! == confirmed) {
+        return true;
+      }
     }
-    if (blocked) continue;
-    recharges.sort((a, b) => a.endpoint.time!.compareTo(b.endpoint.time!));
-    var running = postFen;
-    DateTime? previous;
-    for (final recharge in recharges) {
-      final rechargeTime = recharge.endpoint.time!;
-      if (previous == rechargeTime ||
-          running + recharge.walletDeltaFen! != recharge.confirmedBalanceFen) {
-        blocked = true;
-        break;
-      }
-      previous = rechargeTime;
-      running = recharge.confirmedBalanceFen!;
-    }
-    if (!blocked && running + anchor.walletDeltaFen! == confirmed) return true;
+    return false;
   }
-  return false;
+
+  bool _balanceIntervalBlocked(
+    JourneyEvent<T> start,
+    JourneyEvent<T> end,
+    String batch,
+  ) => source.any((other) {
+    if (identical(other, start) || identical(other, end)) return false;
+    final time = other.endpoint.time;
+    if (time == null) {
+      return other.scopeKey == start.scopeKey &&
+          other.sourceIds.contains(batch);
+    }
+    return !time.isBefore(start.endpoint.time!) &&
+        !time.isAfter(end.endpoint.time!);
+  });
+
+  bool _agrees(JourneyEvent<T> event, int value) =>
+      event.confirmedBalanceFen == null || event.confirmedBalanceFen == value;
+
+  JourneyProcessBalanceEvidence? _balance(JourneyEvent<T> event) {
+    final evidence = event.processBalance;
+    return evidence != null &&
+            evidence.currencyCode == 'CNY' &&
+            evidence.minorUnitDigits == 2 &&
+            evidence.currencySymbol.trim().isNotEmpty &&
+            evidence.recordedFen >= 0 &&
+            evidence.amountFen >= 0
+        ? evidence
+        : null;
+  }
 }
-
-bool _balanceIntervalBlocked<T>(
-  List<JourneyEvent<T>> source,
-  JourneyEvent<T> start,
-  JourneyEvent<T> end,
-  String batch,
-) => source.any((other) {
-  if (identical(other, start) || identical(other, end)) return false;
-  final time = other.endpoint.time;
-  if (time == null) {
-    return other.scopeKey == start.scopeKey && other.sourceIds.contains(batch);
-  }
-  return !time.isBefore(start.endpoint.time!) &&
-      !time.isAfter(end.endpoint.time!);
-});
-
-bool _validProcessBalance(JourneyProcessBalanceEvidence evidence) =>
-    evidence.currencyCode == 'CNY' &&
-    evidence.minorUnitDigits == 2 &&
-    evidence.currencySymbol.trim().isNotEmpty &&
-    evidence.recordedFen >= 0 &&
-    evidence.amountFen >= 0;
 
 bool _compatible<T>(JourneyEvent<T> entry, JourneyEvent<T> exit) {
   if (!_isJourneyStart(entry.role) ||
       exit.role != JourneyEventRole.exit ||
       (entry.role == JourneyEventRole.fareAdjustment &&
           entry.mode != TripModeFilter.rail) ||
-      _presentText(entry.scopeKey) == null ||
+      journeyText(entry.scopeKey) == null ||
       entry.scopeKey != exit.scopeKey ||
       entry.mode == TripModeFilter.other ||
       entry.mode != exit.mode ||
@@ -975,8 +1002,8 @@ bool _compatible<T>(JourneyEvent<T> entry, JourneyEvent<T> exit) {
     return false;
   }
   if (entry.mode == TripModeFilter.bus) {
-    final line = _presentText(entry.endpoint.line);
-    if (line == null || line != _presentText(exit.endpoint.line)) return false;
+    final line = journeyText(entry.endpoint.line);
+    if (line == null || line != journeyText(exit.endpoint.line)) return false;
   }
   return true;
 }
@@ -1016,22 +1043,12 @@ bool _unambiguousAdjustment<T>(
   return true;
 }
 
-String? _mappedCityCode(String? value) {
-  final city = _presentText(value);
-  return city != null &&
-          RegExp(r'^[0-9]{4}$').hasMatch(city) &&
-          city != '0000' &&
-          city != '9999'
-      ? city
-      : null;
-}
-
 String? _journeyCityCode(String? value) {
-  final city = _presentText(value)?.toUpperCase();
+  final city = journeyText(value)?.toUpperCase();
   return city == null || RegExp(r'^[0F]+$').hasMatch(city) ? null : city;
 }
 
-String? _presentText(String? value) {
+String? journeyText(String? value) {
   final text = value?.trim();
   return text == null || text.isEmpty ? null : text;
 }

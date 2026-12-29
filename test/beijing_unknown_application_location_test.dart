@@ -1,13 +1,10 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
@@ -21,12 +18,14 @@ import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
 import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
-import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 
+import 'support/archive_captures.dart';
+import 'support/hex_fixture.dart';
+import 'support/live_journey_events.dart';
+import 'support/reference_controller.dart';
 import 'support/test_database.dart';
 import 'support/tu_scenario.dart';
 
@@ -42,30 +41,18 @@ const _rechargeHex =
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const paths = MethodChannel('plugins.flutter.io/path_provider');
-  late Directory directory;
   late ReferenceDataController reference;
   late KnowledgeBase knowledge;
 
   setUpAll(() async {
-    directory = Directory.systemTemp.createTempSync('trafarch-beijing-app00-');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(
-      stationScenario(
+    reference = await openTestReference(
+      'trafarch-beijing-app00-',
+      () => stationScenario(
         (data) => data.add('1000', '1000040041', 'M0.i0.a', '4号线', '测试站'),
       ),
     );
-    await reference.initialize();
     knowledge = reference.knowledge!;
     expect(knowledge.loadIssues, isEmpty);
-  });
-
-  tearDownAll(() {
-    reference.dispose();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, null);
-    directory.deleteSync(recursive: true);
   });
 
   test(
@@ -90,7 +77,7 @@ void main() {
   test('live app00 location does not turn the event into a ride or refund', () {
     final record = _parse(_debitHex);
     final entry = ProcessTripEntry(record);
-    final display = _display(reference);
+    final display = journeyDisplay(reference, Currency.cny);
     final info = describeTripEntry(entry, display, remote: false);
     expect(info.title, '单次消费 · 测试站');
     expect(info.line, '4号线');
@@ -136,7 +123,7 @@ void main() {
     expect(trip.typeName, '消费');
     expect(trip.isEntry, isFalse);
     final entry = TransactionTripEntry(trip);
-    final display = _display(reference);
+    final display = journeyDisplay(reference, Currency.cny);
     final info = describeTripEntry(entry, display, remote: false);
     final event = describeJourneyEvent(entry, display, info);
     expect(event.mode, TripModeFilter.other);
@@ -166,11 +153,7 @@ void main() {
     () async {
       final database = testDatabase();
       final repository = CardRepository(database);
-      final archive = ArchiveController(
-        repository,
-        const MethodChannelLogExporter(),
-        (_) {},
-      );
+      final archive = ArchiveController(repository);
       addTearDown(() async {
         archive.dispose();
         await database.close();
@@ -198,9 +181,7 @@ void main() {
       final fields =
           (jsonDecode(restored.encode())['cycle'] as List).first
               as Map<String, dynamic>;
-      final saved = presentArchiveTrips([
-        _history(fields),
-      ], onDiagnostics: (_) {}).entries.single;
+      final saved = presentRecordsOnly([_history(fields)]).entries.single;
       expect(saved.info.title, '单次消费 · 测试站');
       expect(saved.info.line, '4号线');
       expect(saved.info.fields, contains(('应用分类', '未知(0x00)')));
@@ -211,10 +192,7 @@ void main() {
       expect(await archive.accept(archive.pending!.pendingSaveId), isTrue);
       final card = await database.select(database.savedCards).getSingle();
       final history = await ArchiveHistory(repository).load(card.id);
-      final persisted = presentArchiveTrips(
-        history.records,
-        onDiagnostics: (_) {},
-      );
+      final persisted = presentRecordsOnly(history.records);
       final debit = persisted.entries.singleWhere(
         (entry) => entry.info.rawHex == _debitHex,
       );
@@ -229,9 +207,7 @@ void main() {
   test('legacy app00 archive stays unchanged without captured location', () {
     final fields = Map<String, dynamic>.from(_savedCycle);
     final original = jsonEncode(fields);
-    final saved = presentArchiveTrips([
-      _history(fields),
-    ], onDiagnostics: (_) {}).entries.single;
+    final saved = presentRecordsOnly([_history(fields)]).entries.single;
     expect(saved.info.title, '单次消费');
     expect(saved.info.line, isNull);
     expect(saved.mode, TripModeFilter.other);
@@ -308,10 +284,7 @@ void main() {
 }
 
 TUnionTripRecord _parse(String hex) =>
-    const TUnionProcessParser().parseCycleTrip([
-      for (var i = 0; i < hex.length; i += 2)
-        int.parse(hex.substring(i, i + 2), radix: 16),
-    ])!;
+    const TUnionProcessParser().parseCycleTrip(fromHex(hex))!;
 
 ParsedCard _card({bool withTransaction = false, String debitHex = _debitHex}) =>
     ParsedCard(
@@ -340,23 +313,10 @@ ParsedCard _card({bool withTransaction = false, String debitHex = _debitHex}) =>
             sfi: 0x1E,
             recordNumber: slot,
             recordName: '循环记录$slot',
-            raw: [
-              for (var i = 0; i < hex.length; i += 2)
-                int.parse(hex.substring(i, i + 2), radix: 16),
-            ],
+            raw: fromHex(hex),
             trip: _parse(hex),
           ),
       ],
-    );
-
-TripPresentationContext _display(ReferenceDataController reference) =>
-    TripPresentationContext(
-      currency: Currency.cny,
-      cityNameOf: reference.cityNameOf,
-      resolveStationMatch: reference.resolveStationMatch,
-      resolveCycleStationMatch: reference.resolveCycleStationMatch,
-      resolveLineName: reference.resolveLineName,
-      resolveBusLocation: reference.resolveBusLocation,
     );
 
 final _savedCycle = <String, dynamic>{

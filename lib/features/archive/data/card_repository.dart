@@ -9,6 +9,7 @@ import 'archive_identity_index.dart';
 import 'archive_display_index.dart';
 import '../application/tu_reader_card_info.dart';
 import 'app_database.dart';
+import 'src/archive_queries.dart';
 import 'archive_observation_times.dart';
 import 'archive_document_store.dart';
 import '../domain/archive_balance.dart';
@@ -49,14 +50,12 @@ class CardRepository {
   /// Import summaries have no relational rows. Read just this part of the
   /// previous JSON while the capture transaction is updating the indexes.
   Future<List<Map<String, dynamic>>> retainedSummariesForSave(String id) async {
-    final rows = await db
-        .customSelect(
-          "SELECT s.value AS summary FROM archive_documents d, "
-          "json_each(d.payload_json, '\$.retainedSummaries') s "
-          "WHERE d.card_id = ? AND s.type = 'object'",
-          variables: [Variable<String>(id)],
-        )
-        .get();
+    final rows = await db.archiveRows(
+      "SELECT s.value AS summary FROM archive_documents d, "
+      "json_each(d.payload_json, '\$.retainedSummaries') s "
+      "WHERE d.card_id = ? AND s.type = 'object'",
+      [Variable<String>(id)],
+    );
     return [
       for (final row in rows)
         jsonDecode(row.read<String>('summary')) as Map<String, dynamic>,
@@ -130,14 +129,11 @@ class CardRepository {
         identity.issuerName != null ||
         identity.cityName != null;
     final payload = _capturePayload(
+      capture,
       payloadWithRetainedBalance ?? capture.sessionDataJson,
+      hasIdentityObservation: hasIdentityObservation,
       readContext: readContext,
-      cardNumber: cardNumber,
-      balanceFen: balanceFen,
-      currencyCode: currencyCode,
-      transactionCount: transactionCount,
       parseVersion: parseVersion,
-      identity: identity,
     );
 
     final trimmedName = initialCustomName?.trim();
@@ -199,12 +195,7 @@ class CardRepository {
           ) &&
           !isDerivedBalanceSummary(existing, previousBatches);
       if (backfill) await db.backfillLegacySnapshots(cardId: cardId);
-      final retainedTimes = await db
-          .customSelect(
-            'SELECT field_name, observed_at FROM archive_field_observation_times WHERE card_id=?',
-            variables: [Variable<String>(cardId)],
-          )
-          .get();
+      final retainedTimes = await db.archiveObservationRows(cardId);
       final observedAt = archiveObservationTimes(
         existing,
         previousBatches,
@@ -225,7 +216,9 @@ class CardRepository {
       // read is partial. Its attempt ID must remain available for the link.
       refreshReplay = latest || updateBalance;
       matched = _newestEquivalentBatch(
-        backfill ? await _orderedReadBatches(cardId) : previousBatches,
+        backfill
+            ? await db.archiveBatchesFor(cardId, newestFirst: true)
+            : previousBatches,
         payload,
         latePartialAt: !latest && balanceFen == null ? at : null,
       );
@@ -289,14 +282,18 @@ class CardRepository {
           CardSessionSnapshot.decodeResult(payload).snapshot?.parseVersion ??
           1;
       if (matched == null) {
-        await _insertBatch(
-          id: batchId,
-          cardId: cardId,
-          fingerprint: fingerprint,
-          readAt: at,
-          parseVersion: parser,
-          payload: payload,
-        );
+        await db
+            .into(db.cardReadBatches)
+            .insert(
+              CardReadBatchesCompanion.insert(
+                id: batchId,
+                cardId: cardId,
+                cardFingerprint: fingerprint,
+                readAt: at,
+                parseVersion: Value(parser),
+                payloadJson: payload,
+              ),
+            );
       } else if (at > matched.readAt && refreshReplay) {
         // Keep the newest existing ID and its original capture time so
         // retained balance sources and JSON batch extensions continue to
@@ -327,7 +324,10 @@ class CardRepository {
   Future<List<CardReadBatch>> _prepareReadBatches(
     CardArchiveDocument previous,
   ) async {
-    final indexed = await _orderedReadBatches(previous.card.id);
+    final indexed = await db.archiveBatchesFor(
+      previous.card.id,
+      newestFirst: true,
+    );
     final byId = <String, CardReadBatch>{};
     for (final batch in indexed) {
       CardArchiveDocument.checkBatchOwner(previous.card, batch);
@@ -345,7 +345,7 @@ class CardRepository {
     if (missing.isEmpty) return indexed;
     // Plain inserts keep the transaction atomic if another card owns an ID.
     await db.batch((batch) => batch.insertAll(db.cardReadBatches, missing));
-    return _orderedReadBatches(previous.card.id);
+    return db.archiveBatchesFor(previous.card.id, newestFirst: true);
   }
 
   // Resolve before claiming the save so that skip/ask apply to imported
@@ -373,18 +373,16 @@ class CardRepository {
       fingerprints.where(_tuReaderIdentity.hasMatch).toSet(),
     );
     if (ids.isEmpty) return null;
-    final payloads = await db
-        .customSelect(
-          'SELECT d.card_id, d.payload_json, s.card_fingerprint '
-          'FROM saved_cards s JOIN archive_documents d ON d.card_id=s.id '
-          'WHERE s.id IN (SELECT value FROM json_each(?)) AND s.card_type=? '
-          "AND s.card_fingerprint LIKE 'tu-reader-%' AND s.last_read_at IS NULL",
-          variables: [
-            Variable(jsonEncode(ids.toList())),
-            Variable(CardTypes.importedTuReader),
-          ],
-        )
-        .get();
+    final payloads = await db.archiveRows(
+      'SELECT d.card_id, d.payload_json, s.card_fingerprint '
+      'FROM saved_cards s JOIN archive_documents d ON d.card_id=s.id '
+      'WHERE s.id IN (SELECT value FROM json_each(?)) AND s.card_type=? '
+      "AND s.card_fingerprint LIKE 'tu-reader-%' AND s.last_read_at IS NULL",
+      [
+        Variable(jsonEncode(ids.toList())),
+        Variable(CardTypes.importedTuReader),
+      ],
+    );
     CardArchiveDocument? matched;
     for (final row in payloads) {
       final CardArchiveDocument document;
@@ -408,15 +406,6 @@ class CardRepository {
     }
     return matched?.card;
   }
-
-  Future<List<CardReadBatch>> _orderedReadBatches(String cardId) =>
-      (db.select(db.cardReadBatches)
-            ..where((t) => t.cardId.equals(cardId))
-            ..orderBy([
-              (t) => OrderingTerm.desc(t.readAt),
-              (t) => OrderingTerm.desc(t.id),
-            ]))
-          .get();
 
   CardReadBatch? _newestEquivalentBatch(
     List<CardReadBatch> batches,
@@ -456,26 +445,6 @@ class CardRepository {
     }
     return null;
   }
-
-  Future<void> _insertBatch({
-    required String id,
-    required String cardId,
-    required String fingerprint,
-    required int readAt,
-    required int parseVersion,
-    required String payload,
-  }) => db
-      .into(db.cardReadBatches)
-      .insert(
-        CardReadBatchesCompanion.insert(
-          id: id,
-          cardId: cardId,
-          cardFingerprint: fingerprint,
-          readAt: readAt,
-          parseVersion: Value(parseVersion),
-          payloadJson: payload,
-        ),
-      );
 
   Future<void> _rememberObservationTimes(
     String cardId,
@@ -523,9 +492,7 @@ class CardRepository {
   Future<void> setSuicaManualNumber(String cardId, String? value) async {
     final normalized = normalizeSuicaManualNumber(value);
     await db.transaction(() async {
-      final card = await (db.select(
-        db.savedCards,
-      )..where((t) => t.id.equals(cardId))).getSingleOrNull();
+      final card = await db.archiveCardById(cardId).getSingleOrNull();
       if (card == null) throw StateError('卡片档案已不存在，无法保存卡面号码');
       final idm = RegExp(r'^felica:suica:idm:([0-9A-Fa-f]{16})$')
           .firstMatch(card.cardFingerprint)
@@ -597,14 +564,12 @@ class CardRepository {
   // Track both without transferring session JSON to prepare the artwork.
   Future<ArchiveDeletionTarget?> deletionTarget(String id) async {
     final revision = db.deletionRevision(id);
-    final row = await db
-        .customSelect(
-          'SELECT $_walletColumns, balance_fen, currency_code, '
-          '(SELECT COUNT(*) FROM card_read_batches WHERE card_id = s.id) AS batches '
-          'FROM saved_cards s WHERE id = ?',
-          variables: [Variable(id)],
-        )
-        .getSingleOrNull();
+    final row = await db.archiveRow(
+      'SELECT $_walletColumns, balance_fen, currency_code, '
+      '(SELECT COUNT(*) FROM card_read_batches WHERE card_id = s.id) AS batches '
+      'FROM saved_cards s WHERE id = ?',
+      [Variable(id)],
+    );
     if (row == null) {
       db.invalidateDeletion(id);
       return null;
@@ -625,25 +590,14 @@ class CardRepository {
     if (expected != null && await deletionTarget(id) != expected) {
       throw const ArchiveDeletionChanged();
     }
-    final card = await (db.select(
-      db.savedCards,
-    )..where((t) => t.id.equals(id))).getSingleOrNull();
+    final card = await db.archiveCardById(id).getSingleOrNull();
     if (card == null) return null;
-    final batches = await (db.select(
-      db.cardReadBatches,
-    )..where((t) => t.cardId.equals(id))).get();
-    final times = await db
-        .customSelect(
-          'SELECT field_name, observed_at FROM archive_field_observation_times WHERE card_id=?',
-          variables: [Variable<String>(id)],
-        )
-        .get();
-    final document = await db
-        .customSelect(
-          'SELECT payload_json, dirty FROM archive_documents WHERE card_id=?',
-          variables: [Variable<String>(id)],
-        )
-        .getSingleOrNull();
+    final batches = await db.archiveBatchesFor(id);
+    final times = await db.archiveObservationRows(id);
+    final document = await db.archiveRow(
+      'SELECT payload_json, dirty FROM archive_documents WHERE card_id=?',
+      [Variable<String>(id)],
+    );
     if (!await _deleteCardRows(id)) return null;
     return ArchiveCardDeletion._(card, batches, times, document);
   });
@@ -694,39 +648,26 @@ class CardRepository {
     return true;
   });
 
+  Selectable<SavedCard> _orderedCards() => db.select(db.savedCards)
+    ..orderBy([
+      (t) => OrderingTerm(
+        expression: t.lastReadAt,
+        mode: OrderingMode.desc,
+        nulls: NullsOrder.last,
+      ),
+      (t) => OrderingTerm.desc(t.updatedAt),
+      (t) => OrderingTerm.asc(t.id),
+    ]);
+
   /// 卡片档案列表（最近读取优先，其次最近更新）。
-  Stream<List<SavedCard>> watchCards() {
-    return (db.select(db.savedCards)..orderBy([
-          (t) => OrderingTerm(
-            expression: t.lastReadAt,
-            mode: OrderingMode.desc,
-            nulls: NullsOrder.last,
-          ),
-          (t) => OrderingTerm.desc(t.updatedAt),
-          (t) => OrderingTerm.asc(t.id),
-        ]))
-        .watch();
-  }
+  Stream<List<SavedCard>> watchCards() => _orderedCards().watch();
 
   /// 一次性获取全部卡片档案（排序同 [watchCards]），供导出使用。
-  Future<List<SavedCard>> getAllCards() {
-    return (db.select(db.savedCards)..orderBy([
-          (t) => OrderingTerm(
-            expression: t.lastReadAt,
-            mode: OrderingMode.desc,
-            nulls: NullsOrder.last,
-          ),
-          (t) => OrderingTerm.desc(t.updatedAt),
-          (t) => OrderingTerm.asc(t.id),
-        ]))
-        .get();
-  }
+  Future<List<SavedCard>> getAllCards() => _orderedCards().get();
 
   /// 单张档案数据流（卡片详情页监听改名 / 重复读取更新）；不存在时为空。
   Stream<SavedCard?> watchCard(String id) {
-    return (db.select(
-      db.savedCards,
-    )..where((t) => t.id.equals(id))).watchSingleOrNull();
+    return db.archiveCardById(id).watchSingleOrNull();
   }
 
   /// 单张档案的读取批次流（新批次优先）：详情页历史累积与按批重解析入口。
@@ -764,12 +705,10 @@ class CardRepository {
   /// the live wallet subscription or transfer any card contents on this pass.
   Future<List<String>> walletDetailCandidates({required int limit}) async {
     if (limit <= 0) return const [];
-    final rows = await db
-        .customSelect(
-          'SELECT id FROM saved_cards $_walletOrder LIMIT ?',
-          variables: [Variable(limit)],
-        )
-        .get();
+    final rows = await db.archiveRows(
+      'SELECT id FROM saved_cards $_walletOrder LIMIT ?',
+      [Variable(limit)],
+    );
     return [for (final row in rows) row.read<String>('id')];
   }
 
@@ -783,15 +722,10 @@ class CardRepository {
     final filter = ids == null
         ? ''
         : 'WHERE id IN (SELECT value FROM json_each(?))';
-    final rows = await db
-        .customSelect(
-          'SELECT $_walletColumns FROM saved_cards $filter $_walletOrder LIMIT ?',
-          variables: [
-            if (ids != null) Variable(jsonEncode(ids.toList())),
-            Variable(limit),
-          ],
-        )
-        .get();
+    final rows = await db.archiveRows(
+      'SELECT $_walletColumns FROM saved_cards $filter $_walletOrder LIMIT ?',
+      [if (ids != null) Variable(jsonEncode(ids.toList())), Variable(limit)],
+    );
     return [for (final row in rows) db.savedCards.map(row.data)];
   }
 
@@ -817,9 +751,8 @@ class CardRepository {
     // Imported snapshots are appended in import order, not observation order.
     // Keep earlier wallet numbers even when a balance read failed. They
     // can rule out a balance that belongs to a different card.
-    final summary = await db
-        .customSelect(
-          r'''
+    final summary = await db.archiveRow(
+      r'''
       WITH document AS (
         SELECT CASE WHEN instr(payload_json, '"tuReader') OR instr(payload_json, '\u')
                     THEN CASE WHEN json_valid(payload_json) THEN payload_json END END AS doc
@@ -907,9 +840,8 @@ class CardRepository {
       FROM (SELECT *, session_data_json AS j FROM saved_cards WHERE id=?1)
       LEFT JOIN imported ON imported.fingerprint=card_fingerprint
       ''',
-          variables: [Variable(id)],
-        )
-        .getSingleOrNull();
+      [Variable(id)],
+    );
     if (summary == null) return null;
     final card = db.savedCards.map(summary.data);
     final info = summary.readNullable<String>('info');
@@ -943,9 +875,8 @@ class CardRepository {
     // Once a large card has a durable projection, a speculative decode of
     // its original captures would compete with the requested report or tap.
     const smallDocumentBytes = 128 * 1024;
-    final row = await db
-        .customSelect(
-          '''
+    final row = await db.archiveRow(
+      '''
       SELECT s.*, d.payload_json, d.dirty, v.revision AS display_revision
       FROM saved_cards s JOIN archive_documents d ON d.card_id=s.id
       LEFT JOIN archive_display_index v ON v.card_id=s.id
@@ -955,14 +886,13 @@ class CardRepository {
         ${speculative ? 'AND (v.body IS NULL OR octet_length(d.payload_json)<$smallDocumentBytes)' : ''}
         ${excludeImports.isEmpty ? '' : 'AND ${ArchiveIdentityIndex.noMatchingImport}'}
       ''',
-          variables: [
-            Variable(id),
-            Variable(maxInputBytes),
-            if (excludeImports.isNotEmpty)
-              Variable(jsonEncode(excludeImports.toList())),
-          ],
-        )
-        .getSingleOrNull();
+      [
+        Variable(id),
+        Variable(maxInputBytes),
+        if (excludeImports.isNotEmpty)
+          Variable(jsonEncode(excludeImports.toList())),
+      ],
+    );
     return row == null ? null : _listEntry(row, const []);
   }
 
@@ -1187,9 +1117,8 @@ class CardRepository {
         : cardIds != null
         ? 'WHERE s.id IN (SELECT value FROM json_each(?))'
         : '';
-    final rows = await db
-        .customSelect(
-          '''
+    final rows = await db.archiveRows(
+      '''
       SELECT s.*, d.payload_json, d.dirty, v.revision AS display_revision,
         CASE WHEN d.dirty=0 THEN NULL ELSE (
           SELECT observed_at FROM archive_field_observation_times
@@ -1200,28 +1129,25 @@ class CardRepository {
       $filter
       ORDER BY s.last_read_at DESC, s.updated_at DESC, s.id ASC
     ''',
-          variables: [
-            if (cardIds != null) Variable(jsonEncode(cardIds.toList())),
-            if (fingerprint != null) Variable(fingerprint),
-          ],
-        )
-        .get();
+      [
+        if (cardIds != null) Variable(jsonEncode(cardIds.toList())),
+        if (fingerprint != null) Variable(fingerprint),
+      ],
+    );
     final fallbackIds = [
       for (final row in rows)
         if (row.readNullable<int>('dirty') != 0) row.read<String>('id'),
     ];
     final batches = <String, List<CardReadBatch>>{};
     if (fallbackIds.isNotEmpty) {
-      final batchRows = await db
-          .customSelect(
-            '''
+      final batchRows = await db.archiveRows(
+        '''
         SELECT * FROM card_read_batches
         WHERE card_id IN (SELECT value FROM json_each(?))
         ORDER BY card_id, read_at DESC, id DESC
       ''',
-            variables: [Variable(jsonEncode(fallbackIds))],
-          )
-          .get();
+        [Variable(jsonEncode(fallbackIds))],
+      );
       for (final row in batchRows) {
         final batch = db.cardReadBatches.map(row.data);
         (batches[batch.cardId] ??= []).add(batch);
@@ -1429,16 +1355,14 @@ class CardRepository {
     }
     // Read just the source keys. Preserve the complete deletion payload,
     // even when it is from an unknown format or cannot be decoded.
-    final rows = await db
-        .customSelect(
-          r'''
+    final rows = await db.archiveRows(
+      r'''
       SELECT key FROM json_each(
         CASE WHEN json_valid(?1) THEN ?1 END, '$.card.tuReaderDatabase'
       ) WHERE typeof(key)='text'
       ''',
-          variables: [Variable(payload)],
-        )
-        .get();
+      [Variable(payload)],
+    );
     return _hasTuReaderOwner({for (final row in rows) row.read<String>('key')});
   }
 
@@ -1627,14 +1551,11 @@ Value<T> _observed<T>(T? value) =>
 /// Only new, valid v3 captures receive explicit observation context. Legacy,
 /// partial, corrupt and future envelopes are stored byte-for-byte unchanged.
 String _capturePayload(
+  PendingCardSave observed,
   String? raw, {
+  required bool hasIdentityObservation,
   ArchiveContext? readContext,
-  String? cardNumber,
-  int? balanceFen,
-  String? currencyCode,
-  int? transactionCount,
   int? parseVersion,
-  CardArchiveIdentity? identity,
 }) {
   final decoded = raw == null ? null : CardSessionSnapshot.decodeResult(raw);
   if (decoded != null &&
@@ -1645,6 +1566,13 @@ String _capturePayload(
   final capture =
       decoded?.snapshot ?? CardSessionSnapshot(parseVersion: parseVersion ?? 1);
   final context = readContext ?? capture.context;
+  final currencyCode = observed.currencyCode;
+  final observations = {
+    'cardNumber': observed.cardNumber,
+    'balanceFen': observed.balanceFen,
+    'currencyCode': currencyCode,
+    'transactionCount': observed.transactionCount,
+  };
   final json = jsonDecode(capture.encode()) as Map<String, dynamic>;
   json['context'] = {
     ...context.toJson(),
@@ -1655,27 +1583,15 @@ String _capturePayload(
         context.minorUnitDigits ?? (currencyCode == null ? null : 2),
     'observedFields': {
       ...context.observedFields,
-      'cardNumber': cardNumber != null,
-      'balanceFen': balanceFen != null,
-      'currencyCode': currencyCode != null,
-      'transactionCount': transactionCount != null,
+      for (final field in observations.entries) field.key: field.value != null,
     },
   };
   json['observations'] = {
-    'officialName': identity?.officialName,
-    'issuerName': identity?.issuerName,
-    'cityName': identity?.cityName,
-    'identity':
-        identity == null ||
-            (identity.officialName == null &&
-                identity.issuerName == null &&
-                identity.cityName == null)
-        ? null
-        : true,
-    'cardNumber': cardNumber,
-    'balanceFen': balanceFen,
-    'currencyCode': currencyCode,
-    'transactionCount': transactionCount,
+    'officialName': observed.identity.officialName,
+    'issuerName': observed.identity.issuerName,
+    'cityName': observed.identity.cityName,
+    'identity': hasIdentityObservation ? true : null,
+    ...observations,
   };
   return jsonEncode(json);
 }

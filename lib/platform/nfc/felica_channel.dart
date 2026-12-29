@@ -1,6 +1,6 @@
 library;
 
-import 'package:flutter/services.dart';
+import 'nfc_service.dart';
 
 /// NFC-F（FeliCa）原始帧通道：发送完整帧（含 LEN），返回完整响应帧。
 ///
@@ -17,28 +17,13 @@ abstract interface class SessionFelicaChannel implements FelicaChannel {
 
 class MethodChannelFelicaChannel
     implements FelicaChannel, SessionFelicaChannel {
-  static const _channel = MethodChannel('transit_card_analyzer/nfc');
-
   const MethodChannelFelicaChannel();
 
   @override
-  Future<List<int>> exchangeSession(String sessionId, List<int> frame) async {
-    final raw = await _channel.invokeMethod<List<dynamic>>('transceiveFelica', {
-      'sessionId': sessionId,
-      'frame': frame.toList(),
-    });
-    return raw?.map((e) => (e as num).toInt() & 0xFF).toList() ?? const [];
-  }
+  Future<List<int>> exchangeSession(String sessionId, List<int> frame) =>
+      exchangeNfcBytes(frame, sessionId: sessionId, felica: true);
 
   @override
-  Future<List<int>> transceive(List<int> frame) async {
-    // 与既有 transceive 一致：Uint8List 会被编码成 ByteArray，
-    // 统一 toList() 归一化为普通 List 再发送。
-    final raw = await _channel.invokeMethod<List<dynamic>>(
-      'transceiveFelica',
-      frame is Uint8List ? frame.toList() : frame,
-    );
-    // 兼容 ByteArray（Uint8List，0~255）与 List<Byte>（-128~127）。
-    return raw?.map((e) => (e as num).toInt() & 0xFF).toList() ?? const [];
-  }
+  Future<List<int>> transceive(List<int> frame) =>
+      exchangeNfcBytes(frame, felica: true);
 }

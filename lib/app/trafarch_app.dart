@@ -5,7 +5,6 @@ import 'package:flutter/widgets.dart';
 import '../features/settings/presentation/firebase_analytics_tile.dart';
 import '../gallery/gallery_app.dart';
 import '../gallery/gallery_preferences.dart';
-import '../platform/storage/settings_store.dart';
 import 'app_dependencies.dart';
 import 'legal_consent_gate.dart';
 import 'startup_placeholder.dart';
@@ -39,17 +38,7 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
         AppDependencies(
           settingsStore: LegalConsentGate.startupStoreOf(context),
         );
-    final store = _app.settings.store;
-    _preferences = GalleryPreferences(
-      readEnabled: () async =>
-          await store.read(SettingsKeys.galleryPredictiveBackEnabled) !=
-          'false',
-      writeEnabled: (value) =>
-          store.write(SettingsKeys.galleryPredictiveBackEnabled, '$value'),
-      readGlance: () => store.read(SettingsKeys.gallerySidebarGlance),
-      writeGlance: (value) =>
-          store.write(SettingsKeys.gallerySidebarGlance, value),
-    )..load();
+    _preferences = GalleryPreferences.fromStore(_app.settings.store)..load();
     _app.settings
       ..finishUiPreferenceWrites = _preferences.finishPreferenceWrites
       ..retryUiPreferenceWrites = _preferences.retryUnsavedPreferences

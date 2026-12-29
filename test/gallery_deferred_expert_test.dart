@@ -13,8 +13,9 @@ import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'qingdao_cu_wallet_regression_test.dart' show qingdaoMetroReplay;
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
 import 'support/gallery_async.dart';
-import 'support/gallery_scroll.dart';
 import 'support/test_database.dart';
 
 class _Replay implements NfcChannel {
@@ -87,7 +88,6 @@ class _ExpertApp extends AppDependencies {
     String? cityCode,
     int? decodedCarrierType,
     DateTime? transactionTime,
-    bool busLookupEnabled = false,
   }) {
     terminals.add(terminalNumber);
     return '$station $terminalNumber';
@@ -96,15 +96,9 @@ class _ExpertApp extends AppDependencies {
 
 Future<void> _toggle(WidgetTester tester, String title) async {
   final header = find.text(title);
-  await tester.scrollUntilVisible(
-    header,
-    250,
-    scrollable: galleryVerticalScroll(),
-  );
-  await tester.ensureVisible(header);
-  await tester.pumpAndSettle();
-  await tester.tap(header);
-  await tester.pumpAndSettle();
+  await tester.scrollGalleryTo(header, 250);
+  await tester.ensureVisibleAndSettle(header);
+  await tester.tapAndSettle(header);
 }
 
 void main() {
@@ -115,19 +109,13 @@ void main() {
       await app.init();
       await app.scanOnceForGallery();
     });
-    await tester.pumpWidget(GalleryApp(liveApp: app));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('nav-expert')));
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.text('交通数据解析').evaluate().isNotEmpty,
-      '读取后可查看交通数据',
-    );
+    await tester.mountAndSettle(GalleryApp(liveApp: app));
+    await tester.tap(find.byValueKey('nav-expert'));
+    await tester.waitForText('交通数据解析', '读取后可查看交通数据');
     await tester.pumpAndSettle();
     app.terminals.clear();
     app.cycle.reads = 0;
-    await tester.tap(find.text('交通数据解析'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('交通数据解析'));
     expect(find.text('交通应用信息'), findsOneWidget);
     expect((app.terminals.length, app.cycle.reads), (0, 0));
 
@@ -164,8 +152,7 @@ void main() {
       'raw': raw,
     };
     controller.navigate(GalleryPage.qr);
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: controller));
     expect(find.text('乘车码解析成功'), findsOneWidget);
     expect((certificate.reads, raw.reads), (0, 0));
     const title = '二维码原始数据（3 字节）';
@@ -174,9 +161,7 @@ void main() {
     expect(certificate.reads, 0);
     expect(find.text('80 01 A4'), findsOneWidget);
     raw.reads = 0;
-    await tester.tap(find.text(title));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAndPump(find.text(title), advanceMs: 50);
     expect(find.text('80 01 A4'), findsOneWidget);
     await tester.pumpAndSettle();
     expect(find.text('80 01 A4'), findsNothing);

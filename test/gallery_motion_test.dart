@@ -13,27 +13,20 @@ import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/gallery_back_gesture.dart';
+import 'support/gallery_fixture.dart';
 import 'support/gallery_scroll.dart';
 import 'support/gallery_knowledge_fixture.dart';
-
-class _EmptyGalleryFaceStore implements GalleryFaceStore {
-  @override
-  Future<GalleryFaceSnapshot?> read(String cardId) async => null;
-
-  @override
-  Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {}
-
-  @override
-  Future<void> delete(String cardId) async {}
-}
 
 void main() {
   late GalleryController c;
   late GalleryPreferences preferences;
   setUp(() {
     c = GalleryController(GalleryData(galleryKnowledgeFixture()));
-    preferences = GalleryPreferences(faceStore: _EmptyGalleryFaceStore());
+    preferences = GalleryPreferences(faceStore: EmptyGalleryFaceStore());
   });
   tearDown(() {
     c.dispose();
@@ -41,14 +34,10 @@ void main() {
   });
 
   Future<void> mount(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(
+    tester.useGallerySize(const Size(412, 892), dimensionsOnly: true);
+    await tester.mountAndSettle(
       GalleryApp(controller: c, preferences: preferences),
     );
-    await tester.pumpAndSettle();
   }
 
   testWidgets(
@@ -83,15 +72,14 @@ void main() {
       await mount(tester);
       c.navigate(GalleryPage.settings);
       await tester.pump();
-      final settings = find.byKey(const ValueKey(GalleryPage.settings));
+      final settings = find.byValueKey(GalleryPage.settings);
       await tester.pump(const Duration(milliseconds: 70));
       expect(tester.getTopLeft(settings).dx, inExclusiveRange(0, 412));
       expect(find.text('设置'), findsWidgets);
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(settings).dx, 0);
       c.back();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 60));
+      await tester.pumpFromStart(60);
       expect(tester.getTopLeft(settings).dx, inExclusiveRange(0, 412));
       await tester.pump(const Duration(milliseconds: 201));
       await tester.pump();
@@ -111,8 +99,7 @@ void main() {
       expect(theme().data, same(before));
       expect(tester.hasRunningAnimations, isFalse);
       c.navigate(GalleryPage.settings);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pumpFromStart(16);
       expect(theme().data, same(before));
       await tester.pumpAndSettle();
     },
@@ -143,19 +130,16 @@ void main() {
       c.navigate(GalleryPage.settings);
       c.navigate(GalleryPage.feedback);
       await mount(tester);
-      final about = find.byKey(const ValueKey(GalleryPage.feedback));
+      final about = find.byValueKey(GalleryPage.feedback);
       final original = c.navigationStack.map((e) => e.id).toList();
-      await sendBackGesture(tester, 'startBackGesture');
-      await sendBackGesture(tester, 'updateBackGestureProgress', .35);
+      await tester.previewBackSwipe(.35);
       final partial = tester.getTopLeft(about).dx;
       expect(partial, closeTo(412 * .35, .1));
       expect(c.navigationStack.map((e) => e.id), original);
-      await sendBackGesture(tester, 'cancelBackGesture');
-      await tester.pumpAndSettle();
+      await tester.cancelBackSwipeAndSettle();
       expect(c.page, GalleryPage.feedback);
       expect(tester.getTopLeft(about).dx, 0);
-      await sendBackGesture(tester, 'startBackGesture');
-      await sendBackGesture(tester, 'updateBackGestureProgress', .35);
+      await tester.previewBackSwipe(.35);
       await sendBackGesture(tester, 'commitBackGesture');
       expect(c.page, GalleryPage.settings);
       expect(tester.getTopLeft(about).dx, closeTo(partial, .1));
@@ -163,8 +147,7 @@ void main() {
       expect(tester.getTopLeft(about).dx, greaterThan(partial));
       await tester.pumpAndSettle();
       expect(about, findsNothing);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await tester.popAndSettle();
       expect(c.page, GalleryPage.home);
     },
   );
@@ -192,20 +175,17 @@ void main() {
       expect(partialY, greaterThan(restingY));
       // 打开动画只做下方平移，不再向内收缩。
       expect(partialWidth, closeTo(restingWidth, .1));
-      await sendBackGesture(tester, 'startBackGesture');
-      await sendBackGesture(tester, 'updateBackGestureProgress', .3);
+      await tester.previewBackSwipe(.3);
       expect(titleWidth(), closeTo(restingWidth, .1));
       expect(tester.getTopLeft(title).dy, greaterThan(restingY));
       await sendBackGesture(tester, 'updateBackGestureProgress', .8);
       expect(tester.getTopLeft(title).dy, greaterThan(restingY));
-      await sendBackGesture(tester, 'cancelBackGesture');
-      await tester.pumpAndSettle();
+      await tester.cancelBackSwipeAndSettle();
       expect(c.overlay, GalleryOverlay.face);
       expect(tester.getTopLeft(title).dy, closeTo(restingY, .1));
       expect(titleWidth(), closeTo(restingWidth, .1));
       c.back();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpFromStart(50);
       expect(titleWidth(), closeTo(restingWidth, .1));
       expect(tester.getTopLeft(title).dy, greaterThan(restingY));
       expect(title.hitTestable(), findsNothing);
@@ -224,15 +204,11 @@ void main() {
       await mount(tester);
       for (final overlay in [GalleryOverlay.rename, GalleryOverlay.source]) {
         c.showOverlay(overlay, anchor: const Rect.fromLTWH(16, 160, 140, 40));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 35));
-        final route = find.byKey(
-          ValueKey('route-${c.navigationStack.last.id}'),
-        );
+        await tester.pumpFromStart(35);
+        final route = find.byValueKey('route-${c.navigationStack.last.id}');
         final menu = overlay == GalleryOverlay.source;
-        final surface = find.descendant(
-          of: route,
-          matching: find.byKey(
+        final surface = route.descendant(
+          find.byKey(
             ValueKey(menu ? 'gallery-dropdown' : 'gallery-modal-surface'),
           ),
         );
@@ -240,16 +216,13 @@ void main() {
         final popupRoute = ModalRoute.of(tester.element(surface))!;
         double expectSurfaceMotion() {
           if (menu) {
-            final opacity = find
-                .ancestor(of: surface, matching: find.byType(Opacity))
-                .first;
+            final opacity = surface.ancestor(find.byType(Opacity)).first;
             final alpha = tester.renderObject<RenderOpacity>(opacity).opacity;
             expect(alpha, inExclusiveRange(0, 1));
             return alpha;
           }
-          final reveal = find.ancestor(
-            of: surface,
-            matching: find.byKey(const ValueKey('gallery-popup-reveal')),
+          final reveal = surface.ancestor(
+            find.byValueKey('gallery-popup-reveal'),
           );
           expect(reveal, findsOneWidget);
           final transition = tester.renderObject<RenderProxyBox>(reveal);
@@ -300,8 +273,7 @@ void main() {
         expect(entering.width, lessThan(resting.width));
         expect(entering.height, lessThan(resting.height));
         final parentId = c.navigationStack[c.navigationStack.length - 2].id;
-        await sendBackGesture(tester, 'startBackGesture');
-        await sendBackGesture(tester, 'updateBackGestureProgress', .4);
+        await tester.previewBackSwipe(.4);
         expectSurfaceMotion();
         expect(tester.getSize(surface), layoutSize);
         expect(tester.getRect(surface).width, lessThan(resting.width));
@@ -329,15 +301,13 @@ void main() {
     await mount(tester);
     c.qr.acquire('valid');
     await tester.pump();
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .2);
+    await tester.previewBackSwipe(.2);
     expect(c.qr.busy, isTrue);
     await sendBackGesture(tester, 'cancelBackGesture');
     await tester.pump(const Duration(milliseconds: 200));
     expect(c.qr.view, 'camera');
     expect(c.qr.busy, isTrue);
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .2);
+    await tester.previewBackSwipe(.2);
     await sendBackGesture(tester, 'commitBackGesture');
     expect(c.qr.view, 'inspect');
     expect(c.qr.busy, isFalse);
@@ -353,23 +323,18 @@ void main() {
     c.navigate(GalleryPage.settings);
     await preferences.setEnabled(false);
     await mount(tester);
-    final page = find.byKey(const ValueKey(GalleryPage.settings));
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+    final page = find.byValueKey(GalleryPage.settings);
+    await tester.previewBackSwipe(.5);
     expect(tester.getTopLeft(page).dx, 0);
-    await sendBackGesture(tester, 'commitBackGesture');
-    await tester.pumpAndSettle();
+    await tester.commitBackSwipeAndSettle();
     expect(c.page, GalleryPage.home);
     await preferences.setEnabled(true);
-    tester.platformDispatcher.accessibilityFeaturesTestValue =
-        const FakeAccessibilityFeatures(disableAnimations: true);
-    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    tester.disableGalleryAnimations();
     c.navigate(GalleryPage.settings);
     await tester.pump();
     await tester.pump();
     expect(tester.getTopLeft(page).dx, 0);
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+    await tester.previewBackSwipe(.5);
     expect(tester.getTopLeft(page).dx, 0);
     await sendBackGesture(tester, 'cancelBackGesture');
     final reducedPop = tester.binding.handlePopRoute();
@@ -383,12 +348,10 @@ void main() {
     (tester) async {
       c.navigate(GalleryPage.settings);
       await mount(tester);
-      await sendBackGesture(tester, 'startBackGesture');
-      await sendBackGesture(tester, 'updateBackGestureProgress', .4);
+      await tester.previewBackSwipe(.4);
       c.reset();
       await tester.pumpAndSettle();
-      await sendBackGesture(tester, 'commitBackGesture');
-      await tester.pumpAndSettle();
+      await tester.commitBackSwipeAndSettle();
       expect(c.page, GalleryPage.home);
       expect(c.navigationStack, hasLength(1));
       expect(tester.takeException(), isNull);
@@ -402,19 +365,14 @@ void main() {
       c.navigate(GalleryPage.knowledge);
       await mount(tester);
       expect(find.text('资料来源'), findsNothing);
-      await tester.tap(find.text('数据来源与版本'));
-      await tester.pump();
-      final clipped = find
-          .ancestor(of: find.text('资料来源'), matching: find.byType(ClipRect))
-          .first;
+      await tester.tapAndPump(find.text('数据来源与版本'));
+      final clipped = find.text('资料来源').ancestor(find.byType(ClipRect)).first;
       await tester.pump(const Duration(milliseconds: 45));
       final growing = tester.getSize(clipped).height;
       await tester.pumpAndSettle();
       final full = tester.getSize(clipped).height;
       expect(growing, inExclusiveRange(0, full));
-      await tester.tap(find.text('数据来源与版本'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 45));
+      await tester.tapAndPump(find.text('数据来源与版本'), advanceMs: 45);
       expect(tester.getSize(clipped).height, inExclusiveRange(0, full));
       expect(find.text('资料来源').hitTestable(), findsNothing);
       await tester.pumpAndSettle();
@@ -430,14 +388,12 @@ void main() {
       await mount(tester);
       c.qr.acquire('valid');
       await tester.pump();
-      await sendBackGesture(tester, 'startBackGesture');
-      await sendBackGesture(tester, 'updateBackGestureProgress', .4);
+      await tester.previewBackSwipe(.4);
       await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
       expect(c.qr.result, isNotNull);
       expect(c.qr.view, 'inspect');
-      await sendBackGesture(tester, 'commitBackGesture');
-      await tester.pumpAndSettle();
+      await tester.commitBackSwipeAndSettle();
       expect(c.page, GalleryPage.qr);
       expect(c.qr.result, isNotNull);
       expect(tester.takeException(), isNull);
@@ -448,15 +404,10 @@ void main() {
     tester,
   ) async {
     await mount(tester);
-    final nav = find.byKey(const ValueKey('nav-cards'));
-    final focusable = find.descendant(
-      of: nav,
-      matching: find.byType(FocusableActionDetector),
-    );
+    final nav = find.byValueKey('nav-cards');
+    final focusable = nav.descendant(find.byType(FocusableActionDetector));
     final focus = Focus.of(
-      tester.element(
-        find.descendant(of: focusable, matching: find.byType(GestureDetector)),
-      ),
+      tester.element(focusable.descendant(find.byType(GestureDetector))),
     );
     focus.requestFocus();
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
@@ -465,7 +416,7 @@ void main() {
     focus.requestFocus();
     await tester.pumpAndSettle();
     final containers = tester.widgetList<Container>(
-      find.descendant(of: nav, matching: find.byType(Container)),
+      nav.descendant(find.byType(Container)),
     );
     expect(
       containers.any(
@@ -485,25 +436,19 @@ void main() {
     'main tabs slide horizontally and reverse from their current positions',
     (tester) async {
       await mount(tester);
-      final cards = find.byKey(PageStorageKey('gallery-${c.generation}-cards'));
-      await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 60));
+      final cards = find.byStorageKey('gallery-${c.generation}-cards');
+      await tester.tapAndPump(find.byValueKey('nav-cards'), advanceMs: 60);
       final cardsPartial = tester.getTopLeft(cards).dx;
       expect(cardsPartial, greaterThan(0));
       expect(c.page, GalleryPage.cards);
       expect(c.navigationStack, hasLength(1));
 
-      await tester.tap(find.byKey(const ValueKey('nav-home')));
-      await tester.pump();
+      await tester.tapAndPump(find.byValueKey('nav-home'));
       expect(tester.getTopLeft(cards).dx, closeTo(cardsPartial, .1));
       await tester.pump(const Duration(milliseconds: 40));
       expect(tester.getTopLeft(cards).dx, greaterThan(cardsPartial));
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(PageStorageKey('gallery-${c.generation}-cards')),
-        findsNothing,
-      );
+      expect(find.byStorageKey('gallery-${c.generation}-cards'), findsNothing);
       expect(c.page, GalleryPage.home);
       expect(c.navigationStack, hasLength(1));
       expect(tester.takeException(), isNull);
@@ -513,15 +458,12 @@ void main() {
   testWidgets('卡包切换到行程途中立即切回，仍可见的卡片不会闪空一帧', (tester) async {
     c.navigate(GalleryPage.cards);
     await mount(tester);
-    final wallet = find.byKey(const ValueKey(GalleryPage.cards));
+    final wallet = find.byValueKey(GalleryPage.cards);
     double opacity() => tester.widget<Opacity>(wallet).opacity;
-    await tester.tap(find.byKey(const ValueKey('nav-trips')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 24));
+    await tester.tapAndPump(find.byValueKey('nav-trips'), advanceMs: 24);
     final partial = opacity();
     expect(partial, inExclusiveRange(.5, 1));
-    await tester.tap(find.byKey(const ValueKey('nav-cards')));
-    await tester.pump();
+    await tester.tapAndPump(find.byValueKey('nav-cards'));
     expect(opacity(), closeTo(partial, .001));
     await tester.pump(const Duration(milliseconds: 60));
     expect(opacity(), greaterThan(partial));
@@ -539,38 +481,32 @@ void main() {
     c.hasRead = true;
     c.navigate(GalleryPage.trips);
     await mount(tester);
-    final trips = find.byKey(const ValueKey(GalleryPage.trips));
+    final trips = find.byValueKey(GalleryPage.trips);
     ScrollPosition position() => tester
         .state<ScrollableState>(galleryVerticalScroll(within: trips))
         .position;
     await tester.fling(trips, const Offset(0, -320), 2000);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 40));
+    await tester.pumpFromStart(40);
     final before = position().pixels;
     expect(before, greaterThan(300));
     expect(position().isScrollingNotifier.value, isTrue);
-    await tester.tap(find.byKey(const ValueKey('nav-cards')));
-    await tester.pump();
+    await tester.tapAndPump(find.byValueKey('nav-cards'));
     await tester.pumpAndSettle();
     expect(trips, findsNothing);
-    await tester.tap(find.byKey(const ValueKey('nav-trips')));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byValueKey('nav-trips'));
     expect(position().pixels, closeTo(before, .1));
   });
 
   testWidgets('连续切换三页再点回卡包，仍可见的卡片从当前位置返回', (tester) async {
     c.navigate(GalleryPage.cards);
     await mount(tester);
-    final wallet = find.byKey(PageStorageKey('gallery-${c.generation}-cards'));
+    final wallet = find.byStorageKey('gallery-${c.generation}-cards');
     for (final page in ['expert', 'trips']) {
-      await tester.tap(find.byKey(ValueKey('nav-$page')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 24));
+      await tester.tapAndPump(find.byValueKey('nav-$page'), advanceMs: 24);
     }
     final before = tester.getTopLeft(wallet).dx;
     expect(before, inExclusiveRange(0, 412));
-    await tester.tap(find.byKey(const ValueKey('nav-cards')));
-    await tester.pump();
+    await tester.tapAndPump(find.byValueKey('nav-cards'));
     expect(tester.getTopLeft(wallet).dx, closeTo(before, .1));
     await tester.pump(const Duration(milliseconds: 32));
     expect(tester.getTopLeft(wallet).dx, inExclusiveRange(0, before));
@@ -584,15 +520,10 @@ void main() {
     'main tabs switch without translation when reduced motion is enabled',
     (tester) async {
       await mount(tester);
-      tester.platformDispatcher.accessibilityFeaturesTestValue =
-          const FakeAccessibilityFeatures(disableAnimations: true);
-      addTearDown(
-        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
-      );
+      tester.disableGalleryAnimations();
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      await tester.pump();
-      final cards = find.byKey(PageStorageKey('gallery-${c.generation}-cards'));
+      await tester.tapAndPump(find.byValueKey('nav-cards'));
+      final cards = find.byStorageKey('gallery-${c.generation}-cards');
       expect(tester.getTopLeft(cards).dx, closeTo(0, .1));
       expect(c.page, GalleryPage.cards);
       expect(c.navigationStack, hasLength(1));
@@ -607,12 +538,13 @@ void main() {
       void expectCovered() {
         final rectangles = <Rect>[];
         for (final page in GalleryController.visibleMainPages) {
-          final lists = find.descendant(
-            of: find.byKey(ValueKey(page)),
-            matching: find.byWidgetPredicate(
-              (widget) => widget is ListView || widget is CustomScrollView,
-            ),
-          );
+          final lists = find
+              .byKey(ValueKey(page))
+              .descendant(
+                find.byWidgetPredicate(
+                  (widget) => widget is ListView || widget is CustomScrollView,
+                ),
+              );
           if (lists.evaluate().isNotEmpty) {
             rectangles.add(tester.getRect(lists.first));
           }
@@ -632,8 +564,7 @@ void main() {
       }
 
       c.navigate(GalleryPage.cards);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 60));
+      await tester.pumpFromStart(60);
       for (final page in [
         GalleryPage.trips,
         GalleryPage.cards,
@@ -649,8 +580,8 @@ void main() {
       }
       await tester.pumpAndSettle();
       expect(c.page, GalleryPage.expert);
-      expect(find.byKey(const ValueKey(GalleryPage.expert)), findsOneWidget);
-      expect(find.byKey(const ValueKey(GalleryPage.home)), findsNothing);
+      expect(find.byValueKey(GalleryPage.expert), findsOneWidget);
+      expect(find.byValueKey(GalleryPage.home), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
@@ -661,19 +592,16 @@ void main() {
       c.navigate(GalleryPage.settings);
       c.navigate(GalleryPage.knowledge);
       await mount(tester);
-      final list = find.byKey(
-        PageStorageKey('gallery-${c.generation}-knowledge'),
-      );
+      final list = find.byStorageKey('gallery-${c.generation}-knowledge');
       final tu = find.text('交通联合参考数据');
       final cu = find.text('城市一卡通参考数据');
       final scroll = tester.state<ScrollableState>(
         galleryVerticalScroll(within: list),
       );
       final selector = tester.element(
-        find.byKey(const ValueKey('segments-knowledge-tabs-indicator')),
+        find.byValueKey('segments-knowledge-tabs-indicator'),
       );
-      await tester.drag(list, const Offset(0, -240));
-      await tester.pumpAndSettle();
+      await tester.dragAndSettle(list, const Offset(0, -240));
       double offset() => tester
           .state<ScrollableState>(galleryVerticalScroll(within: list))
           .position
@@ -681,18 +609,12 @@ void main() {
       final savedOffset = offset();
       expect(savedOffset, greaterThan(0));
       c.update(() => c.knowledgeTab = 'cu');
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pumpFromStart(40);
       expect(tu, findsNothing);
       expect(cu, findsOneWidget);
+      expect(list.descendant(find.byType(FadeTransition)), findsNothing);
       expect(
-        find.descendant(of: list, matching: find.byType(FadeTransition)),
-        findsNothing,
-      );
-      expect(
-        tester.element(
-          find.byKey(const ValueKey('segments-knowledge-tabs-indicator')),
-        ),
+        tester.element(find.byValueKey('segments-knowledge-tabs-indicator')),
         same(selector),
       );
       expect(
@@ -715,26 +637,19 @@ void main() {
       c.navigate(GalleryPage.settings);
       await tester.pumpAndSettle();
       c.navigate(GalleryPage.knowledge);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 70));
+      await tester.pumpFromStart(70);
       final system =
           (c.data.knowledge['systems'] as Map)['tu'] as GalleryRecord;
       final regions = (system['regions'] as List).cast<GalleryRecord>();
       final last = find.text(regions.last['name'] as String);
       expect(last, findsNothing);
       expect(
-        tester.getTopLeft(find.byKey(const ValueKey(GalleryPage.knowledge))).dx,
+        tester.getTopLeft(find.byValueKey(GalleryPage.knowledge)).dx,
         inExclusiveRange(0, 412),
       );
       await tester.pumpAndSettle();
-      final list = find.byKey(
-        PageStorageKey('gallery-${c.generation}-knowledge'),
-      );
-      await tester.scrollUntilVisible(
-        last,
-        500,
-        scrollable: galleryVerticalScroll(within: list),
-      );
+      final list = find.byStorageKey('gallery-${c.generation}-knowledge');
+      await tester.scrollGalleryTo(last, 500, within: list);
       expect(last, findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -746,28 +661,20 @@ void main() {
       c.navigate(GalleryPage.settings);
       c.navigate(GalleryPage.knowledge);
       await mount(tester);
-      final list = find.byKey(
-        PageStorageKey('gallery-${c.generation}-knowledge'),
-      );
-      final card = find.byKey(const ValueKey('knowledge-city-tu:12'));
-      await tester.scrollUntilVisible(
-        card,
-        220,
-        scrollable: galleryVerticalScroll(within: list),
-      );
+      final list = find.byStorageKey('gallery-${c.generation}-knowledge');
+      final card = find.byValueKey('knowledge-city-tu:12');
+      await tester.scrollGalleryTo(card, 220, within: list);
       await tester.pumpAndSettle();
       final offset = tester
           .state<ScrollableState>(galleryVerticalScroll(within: list))
           .position
           .pixels;
       expect(offset, greaterThan(0));
-      await tester.tap(card);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(card);
       expect(c.page, GalleryPage.knowledgeCity);
       expect(find.text('城市编码'), findsOneWidget);
       expect(c.selectedKnowledgeCity?.name, isNotEmpty);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await tester.popAndSettle();
       expect(c.page, GalleryPage.knowledge);
       expect(
         tester
@@ -785,19 +692,16 @@ void main() {
     (tester) async {
       c.navigate(GalleryPage.settings);
       await mount(tester);
-      final indicator = find.byKey(const ValueKey('segments-跟随系统-indicator'));
-      await tester.ensureVisible(indicator);
-      await tester.pumpAndSettle();
+      final indicator = find.byValueKey('segments-跟随系统-indicator');
+      await tester.ensureVisibleAndSettle(indicator);
       final start = tester.getCenter(indicator).dx;
-      await tester.tap(find.text('深色'));
-      await tester.pump();
+      await tester.tapAndPump(find.text('深色'));
       expect(tester.getCenter(indicator).dx, closeTo(start, .1));
       await tester.pump(const Duration(milliseconds: 60));
       final partial = tester.getCenter(indicator).dx;
       final destination = tester.getCenter(find.text('深色')).dx;
       expect(partial, inExclusiveRange(start, destination));
-      await tester.tap(find.text('跟随系统'));
-      await tester.pump();
+      await tester.tapAndPump(find.text('跟随系统'));
       expect(tester.getCenter(indicator).dx, closeTo(partial, .1));
       await tester.pump(const Duration(milliseconds: 45));
       expect(tester.getCenter(indicator).dx, inExclusiveRange(start, partial));
@@ -818,32 +722,21 @@ void main() {
         }
         await mount(tester);
         if (reduced) {
-          tester.platformDispatcher.accessibilityFeaturesTestValue =
-              const FakeAccessibilityFeatures(disableAnimations: true);
-          addTearDown(
-            tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
-          );
+          tester.disableGalleryAnimations();
           await tester.pumpAndSettle();
         }
         final detail = page == GalleryPage.detail;
-        final indicator = find.byKey(
-          ValueKey(
-            'segments-${detail ? 'detail' : 'knowledge'}-tabs-indicator',
-          ),
+        final indicator = find.byValueKey(
+          'segments-${detail ? 'detail' : 'knowledge'}-tabs-indicator',
         );
         final first = find.text(detail ? '最近交易' : '交通联合 TU');
         final last = find.text(detail ? '卡片信息' : '城市一卡通 CU');
-        await tester.ensureVisible(indicator);
-        await tester.pumpAndSettle();
+        await tester.ensureVisibleAndSettle(indicator);
         final start = tester.getCenter(indicator).dx;
         final state = tester.state(
-          find.ancestor(
-            of: indicator,
-            matching: find.byType(AnimatedPositionedDirectional),
-          ),
+          indicator.ancestor(find.byType(AnimatedPositionedDirectional)),
         );
-        await tester.tap(last);
-        await tester.pump();
+        await tester.tapAndPump(last);
         if (reduced) {
           await tester.pump();
           expect(
@@ -857,15 +750,11 @@ void main() {
           expect(partial, inExclusiveRange(start, tester.getCenter(last).dx));
           expect(
             tester.state(
-              find.ancestor(
-                of: indicator,
-                matching: find.byType(AnimatedPositionedDirectional),
-              ),
+              indicator.ancestor(find.byType(AnimatedPositionedDirectional)),
             ),
             same(state),
           );
-          await tester.tap(first);
-          await tester.pump();
+          await tester.tapAndPump(first);
           expect(tester.getCenter(indicator).dx, closeTo(partial, .1));
           await tester.pump(const Duration(milliseconds: 40));
           expect(
@@ -885,21 +774,19 @@ void main() {
     (tester) async {
       c.openCard(c.current);
       await mount(tester);
-      final list = find.byKey(
-        PageStorageKey('gallery-${c.generation}-detail-${c.current.id}'),
+      final list = find.byStorageKey(
+        'gallery-${c.generation}-detail-${c.current.id}',
       );
       final scroll = tester.state<ScrollableState>(
         galleryVerticalScroll(within: list),
       );
-      final tabs = find.byKey(const ValueKey('segments-detail-tabs-indicator'));
-      await tester.ensureVisible(tabs);
-      await tester.pumpAndSettle();
+      final tabs = find.byValueKey('segments-detail-tabs-indicator');
+      await tester.ensureVisibleAndSettle(tabs);
       final selectorElement = tester.element(tabs);
       scroll.position.jumpTo(math.min(120, scroll.position.maxScrollExtent));
       await tester.pump();
       final originalOffset = scroll.position.pixels;
-      await tester.tap(find.text('卡片信息'));
-      await tester.pump();
+      await tester.tapAndPump(find.text('卡片信息'));
       final content = find.text('完整卡号');
       expect(content, findsOneWidget);
       expect(find.text('仅展示样例中保留的记录，可能不代表完整历史。'), findsNothing);
@@ -921,8 +808,7 @@ void main() {
       expect(find.text('完整卡号'), findsNothing);
       for (final index in [1, 2, 0, 2, 1, 0]) {
         c.update(() => c.detailTab = index);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 20));
+        await tester.pumpFromStart(20);
         expect(tester.element(tabs), same(selectorElement));
         expect(scroll.position.pixels, 0);
       }
@@ -954,8 +840,8 @@ void main() {
       c.openCard(c.current);
       await mount(tester);
       expect(find.text('测试站点 0'), findsOneWidget);
-      final detail = find.byKey(
-        PageStorageKey('gallery-${c.generation}-detail-${c.current.id}'),
+      final detail = find.byStorageKey(
+        'gallery-${c.generation}-detail-${c.current.id}',
       );
       expect(detail, findsOneWidget);
       expect(
@@ -970,8 +856,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(c.detailTab, 0);
       expect(find.text('测试站点 0'), findsOneWidget);
-      await tester.tap(find.text('消费统计'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('消费统计'));
       expect(c.detailTab, 1);
       expect(find.text('测试站点 0'), findsNothing);
       expect(tester.takeException(), isNull);
@@ -983,9 +868,7 @@ void main() {
   ) async {
     await mount(tester);
     ShapeBorder shape(Finder label) => tester
-        .widget<Material>(
-          find.ancestor(of: label, matching: find.byType(Material)).first,
-        )
+        .widget<Material>(label.ancestor(find.byType(Material)).first)
         .shape!;
     final mainCorners =
         (shape(find.text('开始读取')) as RoundedRectangleBorder).borderRadius;
@@ -1024,21 +907,12 @@ void main() {
       c.navigate(GalleryPage.settings);
       await mount(tester);
       final logs = find.widgetWithText(SwitchListTile, '启用运行日志');
-      await tester.scrollUntilVisible(
-        logs,
-        300,
-        scrollable: galleryVerticalScroll(),
-      );
-      await tester.ensureVisible(logs);
-      await tester.pumpAndSettle();
+      await tester.scrollGalleryTo(logs, 300);
+      await tester.ensureVisibleAndSettle(logs);
       final tile = tester.getRect(logs);
-      final panel = find
-          .ancestor(of: logs, matching: find.byType(Material))
-          .first;
+      final panel = logs.ancestor(find.byType(Material)).first;
       final collapsedHeight = tester.getSize(panel).height;
-      await tester.tap(logs);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAndPump(logs, advanceMs: 60);
       final partialHeight = tester.getSize(panel).height;
       expect(partialHeight, greaterThan(collapsedHeight));
       await tester.pumpAndSettle();
@@ -1065,9 +939,7 @@ void main() {
             c.docked = docked;
           });
           await tester.pumpAndSettle();
-          final boundaryFinder = find.byKey(
-            const ValueKey('gallery-navigation'),
-          );
+          final boundaryFinder = find.byValueKey('gallery-navigation');
           final tokens = Theme.of(tester.element(boundaryFinder))
               .extension<GalleryTokens>()!;
           final colors = [
@@ -1087,8 +959,7 @@ void main() {
           final minB = colors
               .map((v) => (v.b * 255).round())
               .reduce((a, b) => a < b ? a : b);
-          await tester.tap(find.byKey(const ValueKey('nav-cards')));
-          await tester.pump();
+          await tester.tapAndPump(find.byValueKey('nav-cards'));
           for (final elapsed in [0, 45, 45, 90]) {
             await tester.pump(Duration(milliseconds: elapsed));
             final boundary = tester.renderObject<RenderRepaintBoundary>(
@@ -1118,8 +989,7 @@ void main() {
             );
           }
           await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const ValueKey('nav-home')));
-          await tester.pumpAndSettle();
+          await tester.tapAndSettle(find.byValueKey('nav-home'));
         }
       }
     },

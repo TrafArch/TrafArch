@@ -406,12 +406,7 @@ class _GalleryKnowledgeResultTile extends StatelessWidget {
 extension _GalleryKnowledgeDetails on _GalleryViewState {
   List<Widget> _matchedCodeSource() => [
     if (_entry.knowledge?.source case final source? when source.isNotEmpty)
-      _text(
-        '来源字段 $source',
-        role: GalleryTypography.caption,
-        color: t.muted,
-        mono: true,
-      ),
+      _caption('来源字段 $source', mono: true),
   ];
 
   /// 二级城市详情页（spec §5、§3.2）：顶部是与首页同一个吸顶搜索头，其下
@@ -560,10 +555,8 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
     };
     final stationCount = city.stationCount;
     final header = <Widget>[
-      _text(
+      _mutedLabel(
         [system, if (city.province.isNotEmpty) city.province].join(' · '),
-        role: GalleryTypography.label,
-        color: t.muted,
       ),
       _gap(14),
       _panel(
@@ -627,108 +620,92 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
         side: BorderSide(color: target ? t.action : t.line),
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Semantics(
-            expanded: open,
-            child: InkWell(
-              key: ValueKey('knowledge-line-toggle-${city.system}:$index'),
-              // 整张卡片的头部区域都可点击（spec §6.1），不是只有箭头。
-              onTap: () => c.update(() {
-                if (open) {
-                  c.knowledgeExpanded.remove(id);
-                } else {
-                  c.knowledgeExpanded.add(id);
-                  _entry.knowledge?.station = null;
-                  _entry.knowledge?.code = null;
-                }
-              }),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _GalleryRailLineBadge(
-                            line: line.name,
-                            cityCode: city.code,
-                            cityName: city.name,
-                            citySystem: city.system,
-                            labelFallback: _text(
-                              line.name,
-                              role: GalleryTypography.body,
-                              weight: FontWeight.w600,
-                            ),
-                          ),
-                          _gap(2),
-                          _text(
-                            line.codes.isEmpty
-                                ? '线路编号未知'
-                                : '线路编码 ${line.codes.join('、')}',
-                            role: GalleryTypography.caption,
-                            color: t.muted,
-                            mono: line.codes.isNotEmpty,
-                          ),
-                          if (lineCodeMatch) ...[
-                            _gap(2),
-                            _text(
-                              '匹配编码 $codeTarget',
-                              role: GalleryTypography.caption,
-                              color: t.action,
-                              mono: true,
-                            ),
-                            ..._matchedCodeSource(),
-                          ],
-                        ],
+      child: _stretchColumn([
+        Semantics(
+          expanded: open,
+          child: InkWell(
+            key: ValueKey('knowledge-line-toggle-${city.system}:$index'),
+            // 整张卡片的头部区域都可点击（spec §6.1），不是只有箭头。
+            onTap: () => c.update(() {
+              if (open) {
+                c.knowledgeExpanded.remove(id);
+              } else {
+                c.knowledgeExpanded.add(id);
+                _entry.knowledge?.station = null;
+                _entry.knowledge?.code = null;
+              }
+            }),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _leadingColumn([
+                      _GalleryRailLineBadge(
+                        line: line.name,
+                        cityCode: city.code,
+                        cityName: city.name,
+                        citySystem: city.system,
+                        labelFallback: _text(
+                          line.name,
+                          role: GalleryTypography.body,
+                          weight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    _text(
-                      stationsKnown
-                          ? _knowledgeStationCountLabel(line.stationCount)
-                          : '站点未知',
-                      role: GalleryTypography.caption,
-                      color: t.muted,
-                    ),
-                    const SizedBox(width: 4),
-                    _expandArrow(open),
-                  ],
-                ),
+                      _gap(2),
+                      _caption(
+                        line.codes.isEmpty
+                            ? '线路编号未知'
+                            : '线路编码 ${line.codes.join('、')}',
+                        mono: line.codes.isNotEmpty,
+                      ),
+                      if (lineCodeMatch) ...[
+                        _gap(2),
+                        _caption(
+                          '匹配编码 $codeTarget',
+                          color: t.action,
+                          mono: true,
+                        ),
+                        ..._matchedCodeSource(),
+                      ],
+                    ]),
+                  ),
+                  const SizedBox(width: 10),
+                  _caption(
+                    stationsKnown
+                        ? _knowledgeStationCountLabel(line.stationCount)
+                        : '站点未知',
+                  ),
+                  const SizedBox(width: 4),
+                  _expandArrow(open),
+                ],
               ),
             ),
           ),
-          _collapse(
-            open,
-            (_) => Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Container(height: 1, color: t.line),
-                if (line.stations.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-                    child: _text(
-                      stationsKnown ? '该线路暂无站点数据。' : '当前数据源只提供线路，未包含站点。',
-                      role: GalleryTypography.caption,
-                      color: t.muted,
-                    ),
-                  )
-                else
-                  for (final (stationIndex, station) in line.stations.indexed)
-                    _knowledgeStationRow(
-                      city,
-                      index,
-                      stationIndex,
-                      station,
-                      highlighted: target && station.name == stationTarget,
-                    ),
-              ],
-            ),
-          ),
-        ],
-      ),
+        ),
+        _collapse(
+          open,
+          (_) => _stretchColumn([
+            Container(height: 1, color: t.line),
+            if (line.stations.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                child: _caption(
+                  stationsKnown ? '该线路暂无站点数据。' : '当前数据源只提供线路，未包含站点。',
+                ),
+              )
+            else
+              for (final (stationIndex, station) in line.stations.indexed)
+                _knowledgeStationRow(
+                  city,
+                  index,
+                  stationIndex,
+                  station,
+                  highlighted: target && station.name == stationTarget,
+                ),
+          ]),
+        ),
+      ]),
     );
     return Padding(
       key: ValueKey('knowledge-city-line-${city.system}:$index'),
@@ -764,33 +741,23 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _text(
-                  station.name,
-                  role: GalleryTypography.body,
-                  weight: highlighted ? FontWeight.w600 : null,
-                ),
-                if (matchedCode != null) ...[
-                  _gap(2),
-                  _text(
-                    '匹配编码 $matchedCode',
-                    role: GalleryTypography.caption,
-                    color: t.muted,
-                    mono: true,
-                  ),
-                  ..._matchedCodeSource(),
-                ],
+            child: _leadingColumn([
+              _text(
+                station.name,
+                role: GalleryTypography.body,
+                weight: highlighted ? FontWeight.w600 : null,
+              ),
+              if (matchedCode != null) ...[
+                _gap(2),
+                _caption('匹配编码 $matchedCode', mono: true),
+                ..._matchedCodeSource(),
               ],
-            ),
+            ]),
           ),
           const SizedBox(width: 12),
           Flexible(
-            child: _text(
+            child: _caption(
               station.codes.isEmpty ? '编码未知' : station.codes.join('、'),
-              role: GalleryTypography.caption,
-              color: t.muted,
               mono: station.codes.isNotEmpty,
               align: TextAlign.right,
             ),

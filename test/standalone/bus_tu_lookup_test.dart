@@ -8,9 +8,9 @@ void main() {
   late BusTuDatabase bus;
   final current = DateTime.utc(2025, 1, 1);
 
-  BusLookupResult? tu({
-    required int city,
-    required String line,
+  BusLookupResult? tu(
+    int city,
+    String line, {
     String terminal = '0000000000000000',
     int classification = 1,
     int carrier = 1,
@@ -35,6 +35,20 @@ void main() {
     uiLanguage: uiLanguage,
   );
 
+  BusLookupResult? lookupRecord(
+    List<int> bytes, {
+    int carrier = 1,
+    int? classification,
+    bool showStop = false,
+  }) => bus.lookupTuRecord(
+    bytes,
+    carrier: carrier,
+    classification: classification,
+    amountCents: -200,
+    date: current,
+    showBeijingBusStop: showStop,
+  );
+
   setUp(() {
     final db = sqlite3.openInMemory();
     populateBusFixture(db);
@@ -50,9 +64,9 @@ void main() {
     'exact terminal wins over a bus prefix without mixing key namespaces',
     () {
       final exact = tu(
-        city: 1000,
+        1000,
+        '0443000A0001',
         terminal: '000000000000ABCD',
-        line: '0443000A0001',
         carrier: 13,
       );
       expect(exact?.display, '终端站');
@@ -71,12 +85,12 @@ void main() {
             ?.display,
         'CU终端',
       );
-      expect(tu(city: 5810, line: field)?.display, 'TU位置');
+      expect(tu(5810, field)?.display, 'TU位置');
     },
   );
 
   test('an empty prefix remains a match and masks fallback', () {
-    final result = tu(city: 2900, line: '260FFFFFFFFF');
+    final result = tu(2900, '260FFFFFFFFF');
     expect(result?.staticEntry?.key, '2900260');
     expect(result?.staticEntry?.triplet?.station, '');
     expect(result?.display, isNull);
@@ -86,76 +100,54 @@ void main() {
     final boundary = DateTime.utc(2019, 10, 25, 20);
     expect(
       tu(
-        city: 2900,
-        line: '083500000000',
+        2900,
+        '083500000000',
         date: boundary.subtract(const Duration(milliseconds: 1)),
       )?.display,
       '835',
     );
-    expect(
-      tu(city: 2900, line: '083500000000', date: boundary)?.display,
-      '71 T2',
-    );
-    expect(
-      tu(city: 2900, line: '000100000000', classification: 2, carrier: 2),
-      isNull,
-    );
-    expect(tu(city: 2900, line: '000100000000', showBusNo: false), isNull);
+    expect(tu(2900, '083500000000', date: boundary)?.display, '71 T2');
+    expect(tu(2900, '000100000000', classification: 2, carrier: 2), isNull);
+    expect(tu(2900, '000100000000', showBusNo: false), isNull);
   });
 
   test('Shanghai names only come from the installed package', () {
-    expect(tu(city: 2900, line: '311400000000')?.display, '示例支线');
-    expect(tu(city: 2900, line: '311400000000', language: 3)?.display, isNull);
+    expect(tu(2900, '311400000000')?.display, '示例支线');
+    expect(tu(2900, '311400000000', language: 3)?.display, isNull);
   });
 
   test('ordinary fallback respects rail lookup misses and hits', () {
+    expect(tu(2900, '083500000000', classification: 2)?.display, '71 T2');
+    expect(tu(2900, '000100000000', classification: 2), isNull);
     expect(
-      tu(city: 2900, line: '083500000000', classification: 2)?.display,
-      '71 T2',
-    );
-    expect(tu(city: 2900, line: '000100000000', classification: 2), isNull);
-    expect(
-      tu(
-        city: 2900,
-        line: '083500000000',
-        classification: 1,
-        carrier: 8,
-      )?.display,
+      tu(2900, '083500000000', classification: 1, carrier: 8)?.display,
       '71 T2',
     );
   });
 
   test('accepts the explicitly assigned generic fallback city', () {
-    expect(tu(city: -2, line: '004200000000')?.display, '42');
-    expect(tu(city: -2, line: '004200000000', carrier: 13), isNull);
-    expect(tu(city: 0, line: '004200000000'), isNull);
+    expect(tu(-2, '004200000000')?.display, '42');
+    expect(tu(-2, '004200000000', carrier: 13), isNull);
+    expect(tu(0, '004200000000'), isNull);
   });
 
   test('Beijing numbered stop is optional and uses the UI language', () {
     final result = tu(
-      city: 1000,
-      line: '002A000A0001',
+      1000,
+      '002A000A0001',
       showBeijingBusStop: true,
       uiLanguage: 3,
     );
     expect(result?.display, '42');
     expect(result?.numberedStop, 10);
     expect(result?.secondaryDisplay, 'Stop 10');
-    expect(tu(city: 1000, line: '002A000A0001')?.numberedStop, isNull);
+    expect(tu(1000, '002A000A0001')?.numberedStop, isNull);
     expect(
-      tu(
-        city: 1000,
-        line: '002A010A0001',
-        showBeijingBusStop: true,
-      )?.numberedStop,
+      tu(1000, '002A010A0001', showBeijingBusStop: true)?.numberedStop,
       isNull,
     );
     expect(
-      tu(
-        city: 1000,
-        line: '0443000A0001',
-        showBeijingBusStop: true,
-      )?.numberedStop,
+      tu(1000, '0443000A0001', showBeijingBusStop: true)?.numberedStop,
       isNull,
     );
   });
@@ -166,14 +158,7 @@ void main() {
       ..[13] = 0x0a
       ..[15] = 0x01
       ..[32] = 0x10;
-    final result = bus.lookupTuRecord(
-      bytes,
-      carrier: 1,
-      classification: 1,
-      amountCents: -200,
-      date: current,
-      showBeijingBusStop: true,
-    );
+    final result = lookupRecord(bytes, classification: 1, showStop: true);
     expect(result?.display, '42');
     expect(result?.numberedStop, 10);
     expect(result?.secondaryDisplay, '站点10');
@@ -181,8 +166,8 @@ void main() {
 
   test('深圳历史线路名只补充完整匹配的数字线路号', () {
     BusLookupResult? lookup(String head) => tu(
-      city: 5840,
-      line: '${head}00000000',
+      5840,
+      '${head}00000000',
       terminal: '0000000224ABCD12',
       date: DateTime.utc(2024, 1, 1),
     );
@@ -194,8 +179,8 @@ void main() {
     expect(lookup('0000')?.display, 'M12路');
     expect(
       tu(
-        city: 5840,
-        line: '001500000000',
+        5840,
+        '001500000000',
         terminal: '0000000224ABCD02',
         date: DateTime.utc(2024, 1, 1),
       )?.display,
@@ -225,28 +210,8 @@ void main() {
       ..[11] = 0x35
       ..[32] = 0x29
       ..[33] = 0x00;
-    expect(
-      bus
-          .lookupTuRecord(
-            bytes,
-            carrier: 1,
-            classification: 1,
-            amountCents: -200,
-            date: current,
-          )
-          ?.display,
-      '71 T2',
-    );
-    expect(
-      bus.lookupTuRecord(
-        bytes.sublist(0, 47),
-        carrier: 1,
-        classification: 1,
-        amountCents: -200,
-        date: current,
-      ),
-      isNull,
-    );
+    expect(lookupRecord(bytes, classification: 1)?.display, '71 T2');
+    expect(lookupRecord(bytes.sublist(0, 47), classification: 1), isNull);
   });
 
   test(
@@ -258,21 +223,8 @@ void main() {
         ..[10] = 0x08
         ..[11] = 0x35
         ..[32] = 0x29;
-      expect(
-        bus
-            .lookupTuRecord(bytes, carrier: 1, amountCents: -200, date: current)
-            ?.display,
-        '71 T2',
-      );
-      expect(
-        bus.lookupTuRecord(
-          bytes,
-          carrier: 13,
-          amountCents: -200,
-          date: current,
-        ),
-        isNull,
-      );
+      expect(lookupRecord(bytes)?.display, '71 T2');
+      expect(lookupRecord(bytes, carrier: 13), isNull);
     },
   );
 }

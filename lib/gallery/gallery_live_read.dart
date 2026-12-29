@@ -166,12 +166,10 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _guideRetried = false;
   Object? _guideErrorToken;
   Timer? _reconnectWindow;
-  bool _away = false;
   bool _deciding = false;
   int _holds = 0;
   bool _presentingUpdate = false;
   Timer? _retry;
-  VoidCallback? _restorePrevious;
   Completer<bool>? _conflict;
   Object? _attempt;
   String? _attemptStartedWith;
@@ -391,7 +389,7 @@ class _GalleryLiveRead extends ChangeNotifier
   /// unchanged while [busy], so the prompt repaints without a card reprojection.
   int? get readProgress => app.readProgress;
   bool get hasFreshCurrent =>
-      !_away && _freshCurrent && _current != null && !app.nfcReleaseFailed;
+      _freshCurrent && _current != null && !app.nfcReleaseFailed;
   bool get _hasCompletedCurrentRead =>
       app.hasCompletedRead &&
       app.lastResult != null &&
@@ -409,9 +407,7 @@ class _GalleryLiveRead extends ChangeNotifier
     if (app.nfcUnavailableMessage != null || app.nfcReleaseFailed) {
       _endGuide();
     }
-    if (!_away &&
-        !continuous &&
-        _attempt != null &&
+    if (_attempt != null &&
         app.nfcUnavailableMessage != null &&
         !app.finishingReadLocally &&
         !_hasCompletedCurrentRead) {
@@ -1023,24 +1019,10 @@ class _GalleryLiveRead extends ChangeNotifier
     return true;
   }
 
-  // Settings stay interactive while an off-home read is still provisional.
-  bool _syncReadSettings() {
-    if (navigation.autoSaveEnabled == app.autoSaveEnabled) {
-      return false;
-    }
-    navigation.autoSaveEnabled = app.autoSaveEnabled;
-    return true;
-  }
-
   /// [publish] forces a controller notification for callers that mutated the
   /// controller directly (dismissing an overlay) without changing live data.
   void _syncController({bool publish = false}) {
     if (_disposed) return;
-    // Off-home results are provisional until saved or explicitly skipped.
-    if (_away && _attempt != null) {
-      if (_syncReadSettings()) navigation.notifyListeners();
-      return;
-    }
     // A failed or cancelled attempt keeps its last caption while fading out.
     promptStage = switch (app.scan.phase) {
       _ when _hasCompletedCurrentRead => _ReadPromptStage.waiting,
@@ -1145,7 +1127,10 @@ class _GalleryLiveRead extends ChangeNotifier
         }
       }
     }
-    if (_syncReadSettings()) changed = true;
+    if (navigation.autoSaveEnabled != app.autoSaveEnabled) {
+      navigation.autoSaveEnabled = app.autoSaveEnabled;
+      changed = true;
+    }
     if (navigation.includeOverdraft != app.includeShanghaiOverdraft) {
       navigation.includeOverdraft = app.includeShanghaiOverdraft;
       changed = true;
@@ -1255,7 +1240,7 @@ class _GalleryLiveRead extends ChangeNotifier
       _syncController();
     }
     if (_needsNfcSession &&
-        (_sensitive || navigation.page != GalleryPage.home && !continuous)) {
+        (_sensitive || navigation.page != GalleryPage.home)) {
       unawaited(cancel());
     }
     _scheduleListening();
@@ -1347,7 +1332,8 @@ class _GalleryLiveRead extends ChangeNotifier
   _LiveReadCard? _fromCompletedRead() {
     final result = app.lastResult;
     if (result == null) return _current;
-    final summary = _LiveCardSummary.fromRead(app, readAt: result.timestamp);
+    final readAt = result.timestamp;
+    final summary = _LiveCardSummary.fromRead(app);
     final fingerprint =
         app.lastCardFingerprint ?? app.pendingCardSave?.fingerprint;
     final saved = _archive
@@ -1389,7 +1375,7 @@ class _GalleryLiveRead extends ChangeNotifier
       final ledger = _ledgerFor((
         json: json,
         id: capture!.pendingSaveId,
-        readAt: capture.readAt ?? summary.readAt,
+        readAt: capture.readAt ?? readAt,
         overdraft: overdraft,
         imported: imported?.history,
       ));
@@ -1400,10 +1386,7 @@ class _GalleryLiveRead extends ChangeNotifier
       history = ledger.history;
       records = ledger.records;
     } else {
-      final current = _currentApplicationHistory(
-        app.applications,
-        summary.readAt,
-      );
+      final current = _currentApplicationHistory(app.applications, readAt);
       history = imported == null
           ? current
           : _includeTuReaderHistory(current, imported.history);
@@ -1448,7 +1431,7 @@ class _GalleryLiveRead extends ChangeNotifier
       valid: sameSavedRead && summary.valid == '未知'
           ? saved.card.valid
           : summary.valid,
-      readAt: summary.readAt,
+      readAt: readAt,
       count: records.length,
       applications: {
         ...summary.applications,
@@ -1468,9 +1451,7 @@ class _GalleryLiveRead extends ChangeNotifier
       history: history,
       records: records,
       applications: app.applications,
-      newerArchiveCard: sameSavedRead
-          ? saved.newerHeader(summary.readAt)
-          : null,
+      newerArchiveCard: sameSavedRead ? saved.newerHeader(readAt) : null,
       relatedArchiveId: imported?.saved.lastReadAt == null
           ? imported?.saved.id
           : null,
@@ -2019,9 +2000,6 @@ class _GalleryLiveRead extends ChangeNotifier
     } finally {
       _closing = false;
       if (!_disposed) {
-        _restorePrevious?.call();
-        _restorePrevious = null;
-        _away = false;
         _deciding = false;
         _scheduleListening();
         _syncController();
@@ -2188,20 +2166,15 @@ class _LiveCardSummary {
   const _LiveCardSummary({
     required this.name,
     required this.balance,
-    required this.readAt,
-    this.cardNumber,
-    this.city = '未知',
-    this.type = '交通卡',
-    this.currencyCode,
-    this.fingerprint,
-    this.applications = const [],
-    this.valid = '未知',
+    required this.cardNumber,
+    required this.city,
+    required this.type,
+    required this.currencyCode,
+    required this.applications,
+    required this.valid,
   });
 
-  factory _LiveCardSummary.fromRead(
-    AppDependencies app, {
-    required DateTime readAt,
-  }) {
+  factory _LiveCardSummary.fromRead(AppDependencies app) {
     final parsed = app.parsedCard;
     final felica = app.felicaResult;
     final name = felica != null && parsed == null
@@ -2310,13 +2283,11 @@ class _LiveCardSummary {
     return _LiveCardSummary(
       name: name,
       balance: balance,
-      readAt: readAt,
       cardNumber:
           identified?.cardNumber ?? parsed?.localCard?.info.displayCardNumber,
       city: city,
       type: type,
       currencyCode: currencyCode,
-      fingerprint: app.lastCardFingerprint ?? app.pendingCardSave?.fingerprint,
       applications: applications,
       valid: expertDate(parsed?.expiryDate),
     );
@@ -2324,12 +2295,10 @@ class _LiveCardSummary {
 
   final String name;
   final String? balance;
-  final DateTime readAt;
   final String? cardNumber;
   final String city;
   final String type;
   final String? currencyCode;
-  final String? fingerprint;
   final List<String> applications;
   final String valid;
 }
@@ -2933,7 +2902,7 @@ String _faceFor(String type, List<String> applications) {
 
 List<String> _regionalApplications(
   ParsedCard? parsed, {
-  Set<String> confirmedApplications = const {},
+  required Set<String> confirmedApplications,
 }) {
   final local = parsed?.localCard?.info;
   return [
@@ -3628,15 +3597,13 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
         if (item.payload.info.sourceLabel != '0x1A 轨道记录')
           ?_capturedTripTerminal(item.payload.info, item.role, item.mode),
   };
-  final processEvidence = _capturedProcessEvidence(
-    events: [
-      if (events.isEmpty)
-        (info: info, role: event?.role, mode: event?.mode ?? entry.mode)
-      else
-        for (final item in events)
-          (info: item.payload.info, role: item.role, mode: item.mode),
-    ],
-  );
+  final processEvidence = <_GalleryTripProcessSide>[
+    if (events.isEmpty)
+      ?_capturedProcessSide(info, event?.role, event?.mode ?? entry.mode)
+    else
+      for (final item in events)
+        ?_capturedProcessSide(item.payload.info, item.role, item.mode),
+  ];
   final applicationEvidence = _capturedRailApplicationEvidence(
     events: [
       if (events.isEmpty && event != null)
@@ -3789,12 +3756,6 @@ String? _tripSideOperation(JourneyEventRole? role, TripModeFilter mode) =>
       _ => null,
     };
 
-typedef _GalleryTripSideView = ({
-  TripEntryInfo info,
-  JourneyEventRole? role,
-  TripModeFilter mode,
-});
-
 typedef _GalleryRailSideView = ({
   TripEntryInfo info,
   JourneyEventRole? role,
@@ -3802,27 +3763,24 @@ typedef _GalleryRailSideView = ({
   String? line,
 });
 
-String? _processEvidenceCode(TripEntryInfo info, {required bool station}) {
+_GalleryTripProcessSide? _capturedProcessSide(
+  TripEntryInfo info,
+  JourneyEventRole? role,
+  TripModeFilter mode,
+) {
+  if (info.sourceLabel != '0x1E 过程记录') return null;
   final raw = _tripInfoField(info, '线路站点字段（原始）');
   // Follow TUnionTripRecord's fixed-width fields without resolving names or
   // converting to integers, which would discard leading zeroes.
-  if (raw == null || raw.length < 12) return null;
-  return station ? raw.substring(4, 8) : raw.substring(0, 4);
+  final complete = raw != null && raw.length >= 12;
+  return (
+    info.sourceLabel,
+    _tripSideOperation(role, mode),
+    _tripInfoField(info, '过程类型') ?? info.title.split(' · ').first,
+    complete ? raw.substring(0, 4) : null,
+    complete ? raw.substring(4, 8) : null,
+  );
 }
-
-List<_GalleryTripProcessSide> _capturedProcessEvidence({
-  required List<_GalleryTripSideView> events,
-}) => [
-  for (final side in events)
-    if (side.info.sourceLabel == '0x1E 过程记录')
-      (
-        side.info.sourceLabel,
-        _tripSideOperation(side.role, side.mode),
-        _tripInfoField(side.info, '过程类型') ?? side.info.title.split(' · ').first,
-        _processEvidenceCode(side.info, station: false),
-        _processEvidenceCode(side.info, station: true),
-      ),
-];
 
 List<(String, String)> _capturedRailApplicationEvidence({
   required List<_GalleryRailSideView> events,
@@ -3833,63 +3791,40 @@ List<(String, String)> _capturedRailApplicationEvidence({
   ];
   if (rails.isEmpty) return const [];
 
-  String? field(_GalleryRailSideView item, List<String> labels) {
-    for (final label in labels) {
-      final value = _tripInfoField(item.info, label);
-      if (value != null) return value;
-    }
-    return null;
-  }
-
+  // Prefer a side's own records. An opposite-side record may repeat its
+  // explicit 0x1A fields, but its inferred endpoint belongs to the other side.
   String? pick(
     JourneyEventRole role,
-    String? Function(_GalleryRailSideView item) read,
-  ) {
-    for (final item in rails) {
-      if (item.role != role) continue;
-      final value = read(item)?.trim();
-      if (value != null && value.isNotEmpty) return value;
-    }
-    for (final item in rails) {
-      final value = read(item)?.trim();
-      if (value != null && value.isNotEmpty) return value;
+    List<String> labels, {
+    bool line = false,
+  }) {
+    for (final sameSide in const [true, false]) {
+      for (final item in rails) {
+        if ((item.role == role) != sameSide) continue;
+        for (final label in labels) {
+          final value = _tripInfoField(item.info, label);
+          if (value != null) return value;
+        }
+        if (sameSide) {
+          final fallback = (line ? item.line : item.station)?.trim();
+          if (fallback != null && fallback.isNotEmpty) return fallback;
+        }
+      }
     }
     return null;
   }
 
+  const entry = JourneyEventRole.entry;
+  const exit = JourneyEventRole.exit;
   return [
-    if (pick(
-          JourneyEventRole.entry,
-          (item) =>
-              field(item, const ['进入站点', '进闸站点（原始）']) ??
-              (item.role == JourneyEventRole.entry ? item.station : null),
-        )
-        case final station?)
-      ('进闸站点', station),
-    if (pick(
-          JourneyEventRole.exit,
-          (item) =>
-              field(item, const ['离开站点', '出闸站点（原始）']) ??
-              (item.role == JourneyEventRole.exit ? item.station : null),
-        )
-        case final station?)
-      ('出闸站点', station),
-    if (pick(
-          JourneyEventRole.entry,
-          (item) =>
-              field(item, const ['进入线路（原始）']) ??
-              (item.role == JourneyEventRole.entry ? item.line : null),
-        )
-        case final line?)
-      ('入站线路号', line),
-    if (pick(
-          JourneyEventRole.exit,
-          (item) =>
-              field(item, const ['离开线路（原始）']) ??
-              (item.role == JourneyEventRole.exit ? item.line : null),
-        )
-        case final line?)
-      ('出站线路号', line),
+    if (pick(entry, const ['进入站点', '进闸站点（原始）']) case final value?)
+      ('进闸站点', value),
+    if (pick(exit, const ['离开站点', '出闸站点（原始）']) case final value?)
+      ('出闸站点', value),
+    if (pick(entry, const ['进入线路（原始）'], line: true) case final value?)
+      ('入站线路号', value),
+    if (pick(exit, const ['离开线路（原始）'], line: true) case final value?)
+      ('出站线路号', value),
   ];
 }
 
@@ -3913,13 +3848,7 @@ _GalleryTripTerminal? _capturedTripTerminal(
       continue;
     }
     if (!_isRecordedTripTerminal(value)) continue;
-    final operation = switch (role) {
-      JourneyEventRole.entry => mode == TripModeFilter.bus ? '上车' : '进站',
-      JourneyEventRole.exit => mode == TripModeFilter.bus ? '下车' : '出站',
-      JourneyEventRole.fareAdjustment => '补票',
-      _ => null,
-    };
-    return (info.sourceLabel, operation, value);
+    return (info.sourceLabel, _tripSideOperation(role, mode), value);
   }
   return null;
 }
@@ -4051,22 +3980,15 @@ typedef _ExpertCuSection = ({
 });
 
 extension _GalleryLivePages on _GalleryViewState {
-  Widget _liveReadHint(_GalleryLiveRead live, String subtitle, IconData icon) =>
-      _empty(
-        live.busy ? '正在读取卡片' : '暂无本次读取结果',
-        subtitle,
-        icon: icon,
-        action: _button(
-          '前往首页',
-          () => c.navigate(GalleryPage.home),
-          primary: true,
-        ),
-      );
-
   Widget _liveExpert(_GalleryLiveRead live) {
     if (!live.hasFreshCurrent) {
       return _list([
-        _liveReadHint(live, '读取卡片后展示解析字段与原始数据', Icons.science_outlined),
+        _empty(
+          live.busy ? '正在读取卡片' : '暂无本次读取结果',
+          '读取卡片后展示解析字段与原始数据',
+          icon: Icons.science_outlined,
+          action: _goHomeButton(),
+        ),
       ]);
     }
     final tabs = [
@@ -4088,61 +4010,45 @@ extension _GalleryLivePages on _GalleryViewState {
       _gap(16),
       _fade(
         tab,
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: switch (tab) {
-            ExpertReadTab.information || ExpertReadTab.transit => [
-              for (final section in _liveExpertSections(live, tab))
-                _expandLazy(
-                  'live-expert:${tab.name}:${section['title']}',
-                  section['title'] as String,
-                  () => _liveExpertSectionChildren(section),
-                  initiallyOpen: section['open'] == true,
-                  collapsible: section['fixedOpen'] != true,
-                ),
-              if (tab == ExpertReadTab.information) ...[
-                ApplicationEvidencePanel(
-                  applications: live.currentApplications,
-                ),
-                ..._felicaSystemPanels(
-                  live.currentFelicaSystems,
-                  live.app.recoveredCapture == null
-                      ? live.app.currentOctopusResult?.idmHex
-                      : switch (live
-                            .recoveredSnapshot
-                            ?.extensions['octopusPurse']) {
-                          {'idm': final String idm} => idm,
-                          _ => null,
-                        },
-                ),
-              ],
-              _gap(),
-              _text(
-                '以上为本次读取保存在内存中的字段，未捕获内容保持未知。',
-                role: GalleryTypography.caption,
-                color: t.muted,
+        _stretchColumn(switch (tab) {
+          ExpertReadTab.information || ExpertReadTab.transit => [
+            for (final section in _liveExpertSections(live, tab))
+              _expandLazy(
+                'live-expert:${tab.name}:${section['title']}',
+                section['title'] as String,
+                () => _liveExpertSectionChildren(section),
+                initiallyOpen: section['open'] == true,
+                collapsible: section['fixedOpen'] != true,
+              ),
+            if (tab == ExpertReadTab.information) ...[
+              ApplicationEvidencePanel(applications: live.currentApplications),
+              ..._felicaSystemPanels(
+                live.currentFelicaSystems,
+                live.app.recoveredCapture == null
+                    ? live.app.currentOctopusResult?.idmHex
+                    : switch (live
+                          .recoveredSnapshot
+                          ?.extensions['octopusPurse']) {
+                        {'idm': final String idm} => idm,
+                        _ => null,
+                      },
               ),
             ],
-            ExpertReadTab.compliance => [
-              _panel(
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final row in _liveComplianceRows(live.app))
-                      _kv(row.$1, row.$2),
-                  ],
-                ),
-              ),
-              _gap(),
-              _text(
-                '此处仅汇总本次已读取文件；未读取项不推断为通过。',
-                role: GalleryTypography.caption,
-                color: t.muted,
-              ),
-            ],
-            ExpertReadTab.raw => _liveRawSections(live),
-          },
-        ),
+            _gap(),
+            _caption('以上为本次读取保存在内存中的字段，未捕获内容保持未知。'),
+          ],
+          ExpertReadTab.compliance => [
+            _panel(
+              _stretchColumn([
+                for (final row in _liveComplianceRows(live.app))
+                  _kv(row.$1, row.$2),
+              ]),
+            ),
+            _gap(),
+            _caption('此处仅汇总本次已读取文件；未读取项不推断为通过。'),
+          ],
+          ExpertReadTab.raw => _liveRawSections(live),
+        }),
       ),
     ], positionId: tab.storageKey);
   }
@@ -4173,14 +4079,11 @@ extension _GalleryLivePages on _GalleryViewState {
 
   Widget _liveExpertGroupHeader(String title, {required bool first}) => Padding(
     padding: EdgeInsets.only(top: first ? 0 : 18, bottom: 6),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _text(title, role: GalleryTypography.label, weight: FontWeight.w600),
-        _gap(6),
-        Divider(height: 1, color: t.line),
-      ],
-    ),
+    child: _stretchColumn([
+      _text(title, role: GalleryTypography.label, weight: FontWeight.w600),
+      _gap(6),
+      Divider(height: 1, color: t.line),
+    ]),
   );
 
   String _expertCurrency(AppDependencies app) =>
@@ -4567,6 +4470,22 @@ extension _GalleryLivePages on _GalleryViewState {
     return sections;
   }
 
+  List<List<String>> _unparsedApplicationRows(
+    TUnionProcessRecord? record,
+    int number,
+  ) {
+    if (record != null) {
+      return [
+        ['数据长度', '${record.raw.length} 字节'],
+        ['原始数据', record.rawHex],
+        ['说明', '记录长度不足或字段布局不符，未做推测解析，按原始数据展示'],
+      ];
+    }
+    return [
+      ['说明', '本次未读取到该记录（0x1A 记录 $number）'],
+    ];
+  }
+
   List<List<String>> _liveRailRows(
     TUnionProcessRecord? record,
     TransitRecord? transit,
@@ -4613,16 +4532,7 @@ extension _GalleryLivePages on _GalleryViewState {
           ['发卡机构自定义', hexLower(transit.issuerCustom)],
       ];
     }
-    if (record != null) {
-      return [
-        ['数据长度', '${record.raw.length} 字节'],
-        ['原始数据', record.rawHex],
-        ['说明', '记录长度不足或字段布局不符，未做推测解析，按原始数据展示'],
-      ];
-    }
-    return [
-      ['说明', '本次未读取到该记录（0x1A 记录 1）'],
-    ];
+    return _unparsedApplicationRows(record, 1);
   }
 
   List<List<String>> _liveBusRows(
@@ -4673,16 +4583,7 @@ extension _GalleryLivePages on _GalleryViewState {
           ['发卡机构自定义', hexLower(transit.issuerCustomHex)],
       ];
     }
-    if (record != null) {
-      return [
-        ['数据长度', '${record.raw.length} 字节'],
-        ['原始数据', record.rawHex],
-        ['说明', '记录长度不足或字段布局不符，未做推测解析，按原始数据展示'],
-      ];
-    }
-    return [
-      ['说明', '本次未读取到该记录（0x1A 记录 2）'],
-    ];
+    return _unparsedApplicationRows(record, 2);
   }
 
   List<List<String>> _liveCycleRows(
@@ -4784,7 +4685,6 @@ extension _GalleryLivePages on _GalleryViewState {
         record.transactionDate,
         record.transactionTime,
       ),
-      busLookupEnabled: true,
     );
   }
 
@@ -4832,11 +4732,7 @@ extension _GalleryLivePages on _GalleryViewState {
           ),
         );
     return [
-      _text(
-        '以下为本次会话保留的原始命令、响应和应用记录。',
-        role: GalleryTypography.caption,
-        color: t.muted,
-      ),
+      _caption('以下为本次会话保留的原始命令、响应和应用记录。'),
       _gap(12),
       _expandLazy(
         'live-expert:raw:apdu',

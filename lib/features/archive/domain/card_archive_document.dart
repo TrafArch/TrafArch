@@ -94,13 +94,10 @@ class CardArchiveDocument {
     }
     final fields = _object(json['card'], 'card');
     final card = _readCard(fields);
-    final rawBatches = json['batches'];
-    if (rawBatches is! List) throw const FormatException('batches 应为数组');
     final batches = <CardReadBatch>[];
     final batchExtras = <String, Map<String, dynamic>>{};
     final ids = <String>{};
-    for (final raw in rawBatches) {
-      final fields = _object(raw, 'batch');
+    for (final fields in _rows(json, 'batches', item: 'batch')) {
       for (final name in ['id', 'cardId', 'cardFingerprint']) {
         _string(fields, name, required: true, nonempty: true);
       }
@@ -115,11 +112,8 @@ class CardArchiveDocument {
       if (extra.isNotEmpty) batchExtras[batch.id] = extra;
     }
     final times = _readObservationTimes(json['fieldObservationTimes']);
-    final rawRows = json['importedRecords'] ?? const [];
-    if (rawRows is! List) throw const FormatException('importedRecords 应为数组');
     final rows = <Map<String, dynamic>>[];
-    for (final row in rawRows) {
-      final fields = _object(row, 'importedRecords');
+    for (final fields in _rows(json, 'importedRecords', optional: true)) {
       for (final value in fields.values) {
         if (value != null &&
             value is! String &&
@@ -133,13 +127,8 @@ class CardArchiveDocument {
       }
       rows.add(fields);
     }
-    final rawSummaries = json['retainedSummaries'] ?? const [];
-    if (rawSummaries is! List) {
-      throw const FormatException('retainedSummaries 应为数组');
-    }
     final summaries = <Map<String, dynamic>>[];
-    for (final raw in rawSummaries) {
-      final summary = _object(raw, 'retainedSummaries');
+    for (final summary in _rows(json, 'retainedSummaries', optional: true)) {
       if (summary['format'] != 'trafarch.card-summary' ||
           summary['version'] != 1) {
         throw const FormatException('不支持的保留摘要格式或版本');
@@ -211,14 +200,12 @@ class CardArchiveBundle {
     if (exportedAt == null) {
       throw const FormatException('exportedAt 应为带时区的 ISO 8601 时间');
     }
-    final rows = json['cards'];
-    if (rows is! List) throw const FormatException('cards 应为数组');
     final cards = <CardArchiveDocument>[];
     final ids = <String>{};
     final fingerprints = <String>{};
     final batches = <String>{};
-    for (final value in rows) {
-      final document = CardArchiveDocument.fromJson(_object(value, 'cards'));
+    for (final fields in _rows(json, 'cards')) {
+      final document = CardArchiveDocument.fromJson(fields);
       if (!ids.add(document.card.id) ||
           !fingerprints.add(document.card.cardFingerprint)) {
         throw const FormatException('备份存在重复的卡片 ID 或指纹');
@@ -311,6 +298,20 @@ Map<String, int> _readObservationTimes(Object? value) {
   return times;
 }
 
+Iterable<Map<String, dynamic>> _rows(
+  Map<String, dynamic> json,
+  String key, {
+  String? item,
+  bool optional = false,
+}) sync* {
+  final rows = json[key];
+  if (rows == null && optional) return;
+  if (rows is! List) throw FormatException('$key 应为数组');
+  for (final row in rows) {
+    yield _object(row, item ?? key);
+  }
+}
+
 Map<String, dynamic> _object(Object? value, String name) {
   if (value is! Map || value.keys.any((key) => key is! String)) {
     throw FormatException('$name 应为对象');
@@ -318,18 +319,15 @@ Map<String, dynamic> _object(Object? value, String name) {
   return Map<String, dynamic>.from(value);
 }
 
-Map<String, dynamic> _freezeMap(Map<String, dynamic> value) =>
-    Map.unmodifiable(_freezeJson(value) as Map<String, dynamic>);
+Map<String, dynamic> _freezeMap(Map<String, dynamic> value) => Map.unmodifiable(
+  {for (final entry in value.entries) entry.key: _freezeJson(entry.value)},
+);
 
-Object? _freezeJson(Object? value) {
-  if (value is Map<String, dynamic>) {
-    return Map<String, dynamic>.unmodifiable({
-      for (final entry in value.entries) entry.key: _freezeJson(entry.value),
-    });
-  }
-  if (value is List) return List<Object?>.unmodifiable(value.map(_freezeJson));
-  return value;
-}
+Object? _freezeJson(Object? value) => switch (value) {
+  Map<String, dynamic> map => _freezeMap(map),
+  List list => List<Object?>.unmodifiable(list.map(_freezeJson)),
+  _ => value,
+};
 
 Map<String, dynamic> _extras(Map<String, dynamic> values, Set<String> known) =>
     {

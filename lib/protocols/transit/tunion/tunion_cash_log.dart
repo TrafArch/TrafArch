@@ -1,3 +1,4 @@
+import '../../bytes.dart';
 import '../../iso7816/ber_tlv.dart';
 import '../../transport/transport_failure.dart';
 import '../local/apdu_exchange.dart';
@@ -112,6 +113,7 @@ class TUnionCashLogReader {
     var confirmed = false;
     String? formatHex;
     String? issue;
+    TransportFailure? failure;
     final records = <TUnionCashLogRecord>[];
     try {
       final command = TUnionApdu.select(CommonUnitTu.cashAid);
@@ -131,9 +133,7 @@ class TUnionCashLogReader {
       }
       final fci = _single(_tlvs(selection.data), '6F');
       final aid = _single(fci?.children ?? const [], '84');
-      if (aid == null ||
-          TUnionCodec.hexBytes(aid.value) !=
-              TUnionCodec.hexBytes(CommonUnitTu.cashAid)) {
+      if (aid == null || !bytesEqual(aid.value, CommonUnitTu.cashAid)) {
         return const TUnionCashLog(issue: '电子现金选择响应缺少匹配的 AID');
       }
       confirmed = true;
@@ -176,7 +176,7 @@ class TUnionCashLogReader {
           break;
         }
         final body = response.data;
-        if (body.every((byte) => byte == 0 || byte == 0xFF)) continue;
+        if (isPaddingOnly(body)) continue;
         records.add(
           layout?.decode(number, body) ??
               TUnionCashLogRecord(
@@ -185,21 +185,17 @@ class TUnionCashLogReader {
               ),
         );
       }
-      return TUnionCashLog(
-        confirmed: true,
-        formatHex: formatHex,
-        records: List.unmodifiable(records),
-        issue: issue,
-      );
     } on ApduTransportException catch (error) {
-      return TUnionCashLog(
-        confirmed: confirmed,
-        formatHex: formatHex,
-        records: List.unmodifiable(records),
-        issue: '电子现金消费日志读取中断',
-        transportFailure: error.result.failure,
-      );
+      issue = '电子现金消费日志读取中断';
+      failure = error.result.failure;
     }
+    return TUnionCashLog(
+      confirmed: confirmed,
+      formatHex: formatHex,
+      records: List.unmodifiable(records),
+      issue: issue,
+      transportFailure: failure,
+    );
   }
 
   Future<ApduExchangeResult> _select(List<int> command) =>
@@ -218,10 +214,8 @@ class TUnionCashLogReader {
     return response;
   }
 
-  static RawBerTlv? _single(List<RawBerTlv> nodes, String tag) {
-    final matches = nodes.where((node) => node.tagHex == tag).toList();
-    return matches.length == 1 ? matches.single : null;
-  }
+  static RawBerTlv? _single(List<RawBerTlv> nodes, String tag) =>
+      nodes.where((node) => node.tagHex == tag).singleOrNull;
 
   static List<RawBerTlv> _tlvs(List<int> data) {
     final result = BerTlvParser.parse(data);

@@ -6,6 +6,9 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/gallery_wallpaper.dart';
 import 'support/gallery_knowledge_fixture.dart';
 
@@ -52,43 +55,41 @@ void main() {
     WidgetTester tester,
     Future<GalleryKnowledgeIndex> Function() load,
   ) async {
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(const Size(412, 892));
     final controller = GalleryController(GalleryData(galleryKnowledgeFixture()))
       ..navigate(GalleryPage.knowledge);
     addTearDown(controller.dispose);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(controller: controller, loadKnowledgeIndex: load),
     );
-    await tester.pumpAndSettle();
     return controller;
   }
 
-  final entry = find.byKey(const ValueKey('knowledge-search-entry'));
-  final input = find.byKey(const ValueKey('knowledge-search-input'));
+  final entry = find.byValueKey('knowledge-search-entry');
+  final input = find.byValueKey('knowledge-search-input');
+
+  Future<void> submitQuery(WidgetTester tester, String query) async {
+    await tester.enterText(input, query);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+  }
 
   testWidgets('同一查询的四组标题和结果按顺序衔接，最后一条编码仍可打开', (tester) async {
     final controller = await openKnowledge(tester, () async => index);
-    await tester.tap(entry);
-    await tester.pumpAndSettle();
-    await tester.enterText(input, '1');
-    await tester.testTextInput.receiveAction(TextInputAction.search);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(entry);
+    await submitQuery(tester, '1');
 
     final groups = index.search('1');
     expect(groups.keys, GalleryKnowledgeKind.values);
-    final results = find.byKey(const ValueKey('knowledge-search-results'));
+    final results = find.byValueKey('knowledge-search-results');
     final list = tester.widget<ListView>(results);
     expect(
       list.childrenDelegate.estimatedChildCount,
       groups.values.fold<int>(0, (total, hits) => total + hits.length + 1),
     );
-    final scroll = find
-        .descendant(of: results, matching: find.byType(Scrollable))
-        .first;
+    final scroll = results.descendant(find.byType(Scrollable)).first;
     for (final heading in ['城市', '线路', '站点', '编码']) {
-      final label = find.descendant(of: results, matching: find.text(heading));
+      final label = results.descendant(find.text(heading));
       await tester.scrollUntilVisible(label, 300, scrollable: scroll);
       expect(label, findsOneWidget);
     }
@@ -96,30 +97,22 @@ void main() {
     final tile = find.widgetWithText(ListTile, last.code!);
     await tester.scrollUntilVisible(tile, 300, scrollable: scroll);
     await tester.pumpAndSettle();
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(tile);
     expect(controller.knowledgeCityCode, last.code);
     expect(controller.selectedKnowledgeCity!.system, last.city.system);
     expect(controller.selectedKnowledgeCity!.code, last.city.code);
   });
 
   testWidgets('开启减少动态效果后，搜索远处站点直接定位且返回保留查询', (tester) async {
-    tester.platformDispatcher.accessibilityFeaturesTestValue =
-        const FakeAccessibilityFeatures(disableAnimations: true);
-    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    tester.disableGalleryAnimations();
     final controller = await openKnowledge(tester, () async => index);
-    await tester.tap(entry);
-    await tester.pumpAndSettle();
-    await tester.enterText(input, '站24');
-    await tester.testTextInput.receiveAction(TextInputAction.search);
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ListTile, '站24'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(entry);
+    await submitQuery(tester, '站24');
+    await tester.tapAndSettle(find.widgetWithText(ListTile, '站24'));
     expect(tester.takeException(), isNull);
     expect(controller.knowledgeCityStation, '站24');
     expect(find.text('站24').hitTestable(), findsOneWidget);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.popAndSettle();
     expect(controller.page, GalleryPage.knowledgeSearch);
     expect(tester.widget<TextField>(input).controller!.text, '站24');
   });
@@ -127,14 +120,10 @@ void main() {
   testWidgets('搜索长线路末端的站名或编码时，命中站点直接可见', (tester) async {
     final longLine = gallerySearchFixture(stationsBeforeTerminus: 32);
     final controller = await openKnowledge(tester, () async => longLine);
-    await tester.tap(entry);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(entry);
     for (final query in ['示例终点', '290000100018']) {
-      await tester.enterText(input, query);
-      await tester.testTextInput.receiveAction(TextInputAction.search);
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ListTile, query).first);
-      await tester.pumpAndSettle();
+      await submitQuery(tester, query);
+      await tester.tapAndSettle(find.widgetWithText(ListTile, query).first);
       expect(controller.knowledgeCityStation, '示例终点');
       final station = find.text('示例终点');
       expect(station.hitTestable(), findsOneWidget);
@@ -146,8 +135,7 @@ void main() {
         expect(find.text('匹配编码 $query').hitTestable(), findsOneWidget);
         expect(find.text('来源字段 M0.i0.a').hitTestable(), findsOneWidget);
       }
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await tester.popAndSettle();
       expect(tester.widget<TextField>(input).controller!.text, query);
     }
     expect(tester.takeException(), isNull);
@@ -165,15 +153,12 @@ void main() {
     );
     controller.openKnowledgeResult(shanghai);
     await tester.pumpAndSettle();
-    await tester.tap(entry);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(entry);
     controller.openKnowledgeCity(GalleryKnowledgeCityView.fromCity(beijing));
     await tester.pumpAndSettle();
     expect(controller.selectedKnowledgeCity?.code, '1000');
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.popAndSettle();
+    await tester.popAndSettle();
     expect(controller.selectedKnowledgeCity?.code, '2900');
     expect(controller.knowledgeCityCode, '290000100018');
     expect(find.text('匹配编码 290000100018'), findsOneWidget);
@@ -183,8 +168,7 @@ void main() {
     tester,
   ) async {
     await openKnowledge(tester, () async => index);
-    await tester.tap(entry);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(entry);
     await tester.enterText(input, '290000100018');
     await tester.pump(const Duration(milliseconds: 280));
     await tester.pumpAndSettle();
@@ -202,15 +186,11 @@ void main() {
     tester,
   ) async {
     await openKnowledge(tester, () async => index);
-    await tester.tap(entry);
-    await tester.pumpAndSettle();
-    await tester.enterText(input, '100030010');
-    await tester.testTextInput.receiveAction(TextInputAction.search);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(entry);
+    await submitQuery(tester, '100030010');
     final line = find.text('线路 · CU\n北京市 · 站点未知');
     expect(line, findsOneWidget);
-    await tester.tap(line);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(line);
     expect(find.text('站点未知').hitTestable(), findsWidgets);
   });
 
@@ -218,19 +198,14 @@ void main() {
     'a code without a line opens its city and shows the matched code',
     (tester) async {
       final controller = await openKnowledge(tester, () async => index);
-      await tester.tap(entry);
-      await tester.pumpAndSettle();
-      await tester.enterText(input, '51802');
-      await tester.testTextInput.receiveAction(TextInputAction.search);
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ListTile, '51802'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(entry);
+      await submitQuery(tester, '51802');
+      await tester.tapAndSettle(find.widgetWithText(ListTile, '51802'));
       expect(controller.page, GalleryPage.knowledgeCity);
       expect(controller.selectedKnowledgeCity?.code, '5840');
       expect(controller.knowledgeCityLine, isNull);
       expect(find.text('51802').hitTestable(), findsOneWidget);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await tester.popAndSettle();
       expect(tester.widget<TextField>(input).controller!.text, '51802');
     },
   );
@@ -253,8 +228,7 @@ void main() {
         lessThan(tester.getTopLeft(find.text('交通联合 TU')).dy),
       );
       expect(tester.getSize(entry).height, 52);
-      await tester.tap(entry);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(entry);
       expect(find.text('查找知识库'), findsOneWidget);
       final field = tester.widget<TextField>(input);
       expect(field.focusNode!.hasFocus, isTrue);
@@ -306,8 +280,9 @@ void main() {
       );
       expect(field.focusNode!.hasFocus, isTrue);
       expect(loads, 1);
-      await tester.tap(find.widgetWithText(ListTile, '290000100018').first);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(
+        find.widgetWithText(ListTile, '290000100018').first,
+      );
       // US-008：编码结果并入二级城市页，不再有站点详情页（spec §2.1/§12）。
       expect(controller.page, GalleryPage.knowledgeCity);
       expect(controller.knowledgeCityLine, '10号线');
@@ -324,10 +299,8 @@ void main() {
         (station) => station.name == '示例终点',
       );
       expect(stationIndex, greaterThanOrEqualTo(0));
-      final row = find.byKey(
-        ValueKey(
-          'knowledge-city-station-${city.system}:$lineIndex:$stationIndex',
-        ),
+      final row = find.byValueKey(
+        'knowledge-city-station-${city.system}:$lineIndex:$stationIndex',
       );
       expect(row, findsOneWidget);
       final tokens = Theme.of(tester.element(row)).extension<GalleryTokens>()!;
@@ -335,16 +308,13 @@ void main() {
         (tester.widget<Container>(row).decoration! as BoxDecoration).color,
         tokens.tone,
       );
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await tester.popAndSettle();
       expect(controller.page, GalleryPage.knowledgeSearch);
       expect(tester.widget<TextField>(input).controller!.text, '290000100018');
-      await tester.tap(find.byTooltip('清除搜索'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byTooltip('清除搜索'));
       expect(find.text('查找知识库'), findsOneWidget);
       expect(find.byTooltip('清除搜索'), findsNothing);
-      await tester.tap(find.byTooltip('返回'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byTooltip('返回'));
       expect(controller.page, GalleryPage.knowledge);
       expect(entry, findsOneWidget);
     },
@@ -354,40 +324,33 @@ void main() {
     'city and line results keep the search query and scroll when popping',
     (tester) async {
       final controller = await openKnowledge(tester, () async => index);
-      await tester.tap(entry);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(entry);
       await tester.enterText(input, '上海');
       await tester.pump(const Duration(milliseconds: 280));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ListTile, '上海').first);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.widgetWithText(ListTile, '上海').first);
       expect(controller.page, GalleryPage.knowledgeCity);
       expect(controller.selectedKnowledgeCity?.name, '上海');
       expect(controller.knowledgeCityLine, isNull);
       expect(find.text('城市编码'), findsOneWidget);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await tester.popAndSettle();
       expect(controller.page, GalleryPage.knowledgeSearch);
       await tester.enterText(input, '号线');
       await tester.pump(const Duration(milliseconds: 280));
       await tester.pumpAndSettle();
-      final results = find.byKey(const ValueKey('knowledge-search-results'));
+      final results = find.byValueKey('knowledge-search-results');
       final scroll = tester.widget<ListView>(results).controller!;
-      await tester.drag(results, const Offset(0, -420));
-      await tester.pumpAndSettle();
+      await tester.dragAndSettle(results, const Offset(0, -420));
       final saved = scroll.offset;
       expect(saved, greaterThan(0));
-      final visible = find
-          .descendant(of: results, matching: find.byType(ListTile))
-          .hitTestable();
+      final visible = results.descendant(find.byType(ListTile)).hitTestable();
       // 线路结果定位到城市详情页，并预先展开目标线路（US-008）。
       final lineTitle = tester
           .getSemantics(visible.first)
           .label
           .split('\n')
           .first;
-      await tester.tap(visible.first);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(visible.first);
       expect(controller.page, GalleryPage.knowledgeCity);
       expect(controller.knowledgeCityLine, lineTitle);
       final city = controller.selectedKnowledgeCity!;
@@ -397,8 +360,7 @@ void main() {
           GalleryKnowledgeLineView.idFor(city.system, city.code, lineTitle),
         ),
       );
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await tester.popAndSettle();
       expect(controller.page, GalleryPage.knowledgeSearch);
       expect(scroll.offset, closeTo(saved, .1));
       expect(tester.widget<TextField>(input).controller!.text, '号线');
@@ -413,15 +375,11 @@ void main() {
         if (++attempts == 1) throw const FormatException('package unavailable');
         return index;
       });
-      await tester.tap(entry);
-      await tester.pumpAndSettle();
-      await tester.enterText(input, '不存在的站点编号码');
-      await tester.testTextInput.receiveAction(TextInputAction.search);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(entry);
+      await submitQuery(tester, '不存在的站点编号码');
       expect(find.text('知识库暂时无法搜索'), findsOneWidget);
       expect(tester.widget<TextField>(input).controller!.text, '不存在的站点编号码');
-      await tester.tap(find.text('重试'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('重试'));
       expect(find.text('没有找到相关内容'), findsOneWidget);
       expect(attempts, 2);
     },

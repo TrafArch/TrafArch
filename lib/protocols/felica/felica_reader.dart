@@ -35,7 +35,7 @@ class FelicaReader {
   Future<FelicaScanResult> read({int? preferredSystemCode}) async {
     final protocol = FelicaProtocol(_transceive);
     final statuses = <FelicaReadStatus>[];
-    String? idmHex;
+    FelicaPollingResult? polling;
     var systemCodes = <int>[];
 
     try {
@@ -43,13 +43,7 @@ class FelicaReader {
       onProgress?.call(5);
       final octopusSelected =
           preferredSystemCode == FelicaKnownSystemCodes.octopus;
-      var polling = octopusSelected
-          ? await OctopusBalanceReader.poll(protocol)
-          : await protocol.polling(
-              systemCode:
-                  preferredSystemCode ?? FelicaCommand.systemCodeWildcard,
-            );
-      idmHex = polling.idmHex;
+      polling = await _poll(protocol, preferredSystemCode);
       onProgress?.call(20);
 
       // Lite/Lite-S only support Polling and block access. Request System Code
@@ -62,7 +56,6 @@ class FelicaReader {
         polling = await protocol.polling(
           systemCode: FelicaKnownSystemCodes.lite,
         );
-        idmHex = polling.idmHex;
         liteSelected = true;
       }
       if (liteSelected) {
@@ -88,14 +81,11 @@ class FelicaReader {
           if (preferredSystemCode == null || e.stopsSession) rethrow;
           systemCodes = [preferredSystemCode];
           statuses.add(
-            FelicaReadStatus(
-              stage: 'FeliCa 系统码',
-              state: FelicaReadState.partial,
-              message:
-                  'Request System Code 失败（${e.message}），'
-                  '回退 Android 探测到的系统码',
-              rawResponse: e.raw,
-              transportFailure: e.transportFailure,
+            statusWithEvidence(
+              'FeliCa 系统码',
+              FelicaReadState.partial,
+              'Request System Code 失败（${e.message}），回退 Android 探测到的系统码',
+              e,
             ),
           );
         }
@@ -135,16 +125,8 @@ class FelicaReader {
       if (!octopusSelected &&
           systemCodes.contains(FelicaKnownSystemCodes.octopus)) {
         polling = await OctopusBalanceReader.poll(protocol);
-        idmHex = polling.idmHex;
       }
-      var context = FelicaCardContext(
-        idm: idmHex,
-        idmBytes: polling.idm,
-        pmm: polling.pmm,
-        systemCodes: systemCodes,
-        protocol: protocol,
-        serviceProbes: {},
-      );
+      var context = _context(protocol, polling, systemCodes);
       final adapter = await _registry.select(context);
       if (adapter.cardType == 'amusement_ic' && !liteSelected) {
         // Discovery can list other systems than the one currently selected.
@@ -152,15 +134,7 @@ class FelicaReader {
         polling = await protocol.polling(
           systemCode: FelicaKnownSystemCodes.lite,
         );
-        idmHex = polling.idmHex;
-        context = FelicaCardContext(
-          idm: idmHex,
-          idmBytes: polling.idm,
-          pmm: polling.pmm,
-          systemCodes: systemCodes,
-          protocol: protocol,
-          serviceProbes: {},
-        );
+        context = _context(protocol, polling, systemCodes);
       }
       onStage?.call('FeliCa 卡型匹配：${adapter.cardType}');
       onProgress?.call(45);
@@ -171,29 +145,37 @@ class FelicaReader {
         statuses: [...statuses, ...result.statuses],
         frames: protocol.frames,
       );
-    } on FelicaProtocolException catch (e) {
+    } catch (error) {
       return _failure(
-        e.readState,
-        e.stage,
-        e.message,
-        idmHex,
-        statuses,
+        error,
+        polling?.idmHex,
         systemCodes,
-        frames: protocol.frames,
-        failure: e,
-      );
-    } catch (e) {
-      return _failure(
-        FelicaReadState.failed,
-        'FeliCa 识读',
-        '$e',
-        idmHex,
-        statuses,
-        systemCodes,
+        statuses: statuses,
         frames: protocol.frames,
       );
     }
   }
+
+  static Future<FelicaPollingResult> _poll(
+    FelicaProtocol protocol,
+    int? code,
+  ) => code == FelicaKnownSystemCodes.octopus
+      ? OctopusBalanceReader.poll(protocol)
+      : protocol.polling(systemCode: code ?? FelicaCommand.systemCodeWildcard);
+
+  // Service discovery belongs to the selected IDm, not just the advertised list.
+  static FelicaCardContext _context(
+    FelicaProtocol protocol,
+    FelicaPollingResult polling,
+    List<int> systemCodes,
+  ) => FelicaCardContext(
+    idm: polling.idmHex,
+    idmBytes: polling.idm,
+    pmm: polling.pmm,
+    systemCodes: systemCodes,
+    protocol: protocol,
+    serviceProbes: {},
+  );
 
   Future<FelicaScanResult> _readSystems(
     FelicaProtocol protocol,
@@ -207,41 +189,22 @@ class FelicaReader {
     FelicaScanResult? primary;
     for (final code in knownSystems) {
       final start = protocol.frames.length;
-      String? selectedIdm;
+      FelicaPollingResult? polling;
       FelicaScanResult result;
       var stopAfterSystem = false;
       try {
         onStage?.call(
           'FeliCa 系统 ${code.toRadixString(16).padLeft(4, '0').toUpperCase()}',
         );
-        final octopus = code == FelicaKnownSystemCodes.octopus;
-        final polling = octopus
-            ? await OctopusBalanceReader.poll(protocol)
-            : await protocol.polling(systemCode: code);
-        selectedIdm = polling.idmHex;
-        final context = FelicaCardContext(
-          idm: selectedIdm,
-          idmBytes: polling.idm,
-          pmm: polling.pmm,
-          systemCodes: [code],
-          protocol: protocol,
-          serviceProbes: {},
-        );
+        polling = await _poll(protocol, code);
+        final context = _context(protocol, polling, [code]);
         final adapter = await _registry.select(context);
         result = await adapter.read(context);
       } on FelicaProtocolException catch (error) {
         // A system can reject a mismatched Polling response after the wire
         // exchange has completed, outside protocol.terminalFailure.
         stopAfterSystem = error.stopsSession;
-        result = _failure(
-          error.readState,
-          error.stage,
-          error.message,
-          selectedIdm,
-          const [],
-          [code],
-          failure: error,
-        );
+        result = _failure(error, polling?.idmHex, [code]);
       }
       result = result.copyWith(
         frames: List.unmodifiable(protocol.frames.skip(start)),
@@ -278,30 +241,29 @@ class FelicaReader {
   }
 
   static FelicaScanResult _failure(
-    FelicaReadState state,
-    String stage,
-    String message,
+    Object error,
     String? idmHex,
-    List<FelicaReadStatus> statuses,
     List<int> systemCodes, {
+    List<FelicaReadStatus> statuses = const [],
     List<FelicaFrameEvidence> frames = const [],
-    FelicaProtocolException? failure,
-  }) => FelicaScanResult(
-    cardType: FelicaCardProfiles.generic.cardType,
-    displayName: 'FeliCa 卡',
-    idm: idmHex,
-    systemCodes: systemCodes,
-    frames: frames,
-    statuses: [
-      ...statuses,
-      FelicaReadStatus(
-        stage: stage,
-        state: state,
-        message: message,
-        rawResponse: failure?.raw,
-        transportFailure: failure?.transportFailure,
-      ),
-    ],
-    scannedAt: DateTime.now(),
-  );
+  }) {
+    final failure = error is FelicaProtocolException ? error : null;
+    return FelicaScanResult(
+      cardType: FelicaCardProfiles.generic.cardType,
+      displayName: 'FeliCa 卡',
+      idm: idmHex,
+      systemCodes: systemCodes,
+      frames: frames,
+      statuses: [
+        ...statuses,
+        statusWithEvidence(
+          failure?.stage ?? 'FeliCa 识读',
+          failure?.readState ?? FelicaReadState.failed,
+          failure?.message ?? '$error',
+          failure,
+        ),
+      ],
+      scannedAt: DateTime.now(),
+    );
+  }
 }

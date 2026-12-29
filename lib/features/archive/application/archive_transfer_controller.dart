@@ -103,7 +103,7 @@ class ArchiveTransferController extends OwnedNotifier {
   String? _tuReaderName;
   final CardRepository repository;
   final ArchiveDocumentStore documents;
-  static const maxFileBytes = 32 * 1024 * 1024;
+  static const maxFileBytes = ArchiveRecordsDocument.maximumBytes;
   final Set<Future<void>> _operations = {};
   ArchiveImportPreview? _pending;
   bool get hasPendingImport => _pending != null || tuReaderSelection != null;
@@ -253,73 +253,65 @@ class ArchiveTransferController extends OwnedNotifier {
       rethrow;
     }
     _ensureAlive();
-    return _pending = ArchiveImportPreview._(
-      name: _tuReaderName!,
-      isPartial: true,
-      recordCount: plan.locations.values.fold(
-        0,
-        (total, count) => total + count,
-      ),
-      result: plan.result,
-      documents: plan.documents,
-      tuReaderPlan: plan,
-    );
+    return _stageReader(_tuReaderName!, plan);
   }
 
-  Future<ArchiveImportPreview> previewTuReaderRematch(String id) =>
-      _run(() async {
-        _clearImport();
-        final documents = await repository.exportDocuments(cardIds: {id});
-        final original = documents.singleOrNull;
-        if (original == null) throw StateError('卡片档案已不存在');
-        final reference = knowledge?.call();
-        if (reference == null) throw StateError('本地参考库尚未加载，请稍后重试');
-        final rows = <Map<String, dynamic>>[];
-        final locations = <String, int>{};
-        var changed = 0;
-        for (final row in original.importedRecords) {
-          if (tuReaderOriginals(row).isEmpty) {
-            rows.add(row);
-            continue;
-          }
-          final matched = matchTuReaderLocation(row, reference);
-          final next = matched['tu_reader_status'] == 'unavailable'
-              ? row
-              : matched;
-          rows.add(next);
-          final status = tuReaderText(next['tu_reader_status']) ?? 'unavailable';
-          locations.update(status, (count) => count + 1, ifAbsent: () => 1);
-          if ([
-            'city',
-            'line',
-            'station',
-          ].any((field) => next[field] != row[field])) {
-            changed++;
-          }
-        }
-        final updated = matchTuReaderCardInfo(
-          original.copyWith(importedRecords: rows),
-          reference,
-        );
-        final cardInfoChanged =
-            jsonEncode(tuReaderMatchedApplications(updated.cardExtensions)) !=
-            jsonEncode(tuReaderMatchedApplications(original.cardExtensions));
-        final plan = TuReaderImportPlan(
-          [updated],
-          {id: original.encode()},
-          const ArchiveImportResult(),
-          locations,
-        );
-        _ensureAlive();
-        return _pending = ArchiveImportPreview._(
-          name: '卡片资料${cardInfoChanged ? '有更新' : '无变化'} · 地点发生变化 $changed 条',
-          isPartial: true,
-          recordCount: locations.values.fold(0, (sum, count) => sum + count),
-          documents: plan.documents,
-          result: plan.result,
-          tuReaderPlan: plan,
-        );
-      });
+  ArchiveImportPreview _stageReader(String name, TuReaderImportPlan plan) =>
+      _pending = ArchiveImportPreview._(
+        name: name,
+        isPartial: true,
+        recordCount: plan.locations.values.fold(0, (sum, count) => sum + count),
+        result: plan.result,
+        documents: plan.documents,
+        tuReaderPlan: plan,
+      );
+
+  Future<ArchiveImportPreview> previewTuReaderRematch(
+    String id,
+  ) => _run(() async {
+    _clearImport();
+    final documents = await repository.exportDocuments(cardIds: {id});
+    final original = documents.singleOrNull;
+    if (original == null) throw StateError('卡片档案已不存在');
+    final reference = knowledge?.call();
+    if (reference == null) throw StateError('本地参考库尚未加载，请稍后重试');
+    final rows = <Map<String, dynamic>>[];
+    final locations = <String, int>{};
+    var changed = 0;
+    for (final row in original.importedRecords) {
+      if (tuReaderOriginals(row).isEmpty) {
+        rows.add(row);
+        continue;
+      }
+      final matched = matchTuReaderLocation(row, reference);
+      final next = matched['tu_reader_status'] == 'unavailable' ? row : matched;
+      rows.add(next);
+      final status = tuReaderText(next['tu_reader_status']) ?? 'unavailable';
+      locations.update(status, (count) => count + 1, ifAbsent: () => 1);
+      const labels = ['city', 'line', 'station'];
+      if (labels.any((field) => next[field] != row[field])) {
+        changed++;
+      }
+    }
+    final updated = matchTuReaderCardInfo(
+      original.copyWith(importedRecords: rows),
+      reference,
+    );
+    final cardInfoChanged =
+        jsonEncode(tuReaderMatchedApplications(updated.cardExtensions)) !=
+        jsonEncode(tuReaderMatchedApplications(original.cardExtensions));
+    final plan = TuReaderImportPlan(
+      [updated],
+      {id: original.encode()},
+      const ArchiveImportResult(),
+      locations,
+    );
+    _ensureAlive();
+    return _stageReader(
+      '卡片资料${cardInfoChanged ? '有更新' : '无变化'} · 地点发生变化 $changed 条',
+      plan,
+    );
+  });
 
   Future<ArchiveImportResult> confirmImport(
     ArchiveImportPreview preview, {

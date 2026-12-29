@@ -19,6 +19,40 @@ const ok = [0x90, 0];
 const common = '0123456789ABCDEF00009876543210112233445520200101202911300000';
 const sale = '0001000000000001230911223344556620261124173859';
 
+LocalCardReader _wallet(
+  String aid,
+  List<int> Function(String command, List<int> bytes) respond, {
+  List<int>? fci,
+  bool retainMf = false,
+}) {
+  var selected = false;
+  return LocalCardReader((bytes) async {
+    final cmd = LocalHex.bytesToHex(bytes);
+    if (bytes[1] == 0xA4) {
+      if (selected && retainMf && cmd == mf) return ok;
+      selected = cmd == aid;
+      if (!selected) return missing;
+      return fci == null ? ok : [...fci, ...ok];
+    }
+    return selected ? respond(cmd, bytes) : missing;
+  });
+}
+
+Future<List<ApplicationEvidence>> _registered(
+  List<int> Function(String cmd) respond, {
+  List<String>? commands,
+}) => readRegisteredLocalWallets((bytes) async {
+  final cmd = LocalHex.bytesToHex(bytes);
+  commands?.add(cmd);
+  return respond(cmd);
+});
+
+List<int> _stats(List<int> clock, {int count = 40}) => List<int>.filled(50, 0)
+  ..setRange(8, 12, clock)
+  ..[38] = count;
+
+List<int> _file(String hex) => [...LocalHex.hexToBytes(hex), ...ok];
+
 void main() {
   for (final aid in [suxin, tft]) {
     test('$aid 空白应用号不能合档，独立展示号、余额和原始数据仍保留', () async {
@@ -26,23 +60,19 @@ void main() {
       for (final serial in ['FF' * 10, '00' * 10, '00FF' * 5]) {
         final valid = serial == '00FF' * 5;
         final display = valid ? 'FF' * 8 : '0123456789ABCDEF';
-        final body = LocalHex.hexToBytes('${display}0000${serial}20200101202911300000');
-        var selected = false;
-        final result = (await LocalCardReader((bytes) async {
-          final cmd = LocalHex.bytesToHex(bytes);
-          if (bytes[1] == 0xA4) {
-            selected = cmd == aid;
-            return selected ? ok : missing;
-          }
-          if (!selected) return missing;
-          return switch (cmd) {
+        final body = LocalHex.hexToBytes(
+          '${display}0000${serial}20200101202911300000',
+        );
+        final result = (await _wallet(
+          aid,
+          (cmd, _) => switch (cmd) {
             suzhouPinVerify => ok,
             '00B095001E' => [...body, ...ok],
             '805C000104' || '805C000204' => [0, 0, 0, 56, ...ok],
-            '00B201C417' => [...LocalHex.hexToBytes(sale), ...ok],
+            '00B201C417' => _file(sale),
             _ => missing,
-          };
-        }).read())!;
+          },
+        ).read())!;
         final app = result.applications.singleWhere((a) => a.confirmed);
         final restored = ApplicationEvidence.tryParse(app.toJson())!;
         final info = (restored.payload as ReadResult).info;
@@ -65,22 +95,14 @@ void main() {
 
   for (final aid in [suxin, cika, tft]) {
     test('$aid 单槽短读保留原文并继续读取后续有效流水', () async {
-      var selected = false;
       final rows = <int>[];
       final short = [...LocalHex.hexToBytes(sale).take(22), ...ok];
-      final scan = await LocalCardReader((bytes) async {
-        final cmd = LocalHex.bytesToHex(bytes);
-        if (bytes[1] == 0xA4) {
-          if (selected && aid == cika && cmd == mf) return ok;
-          selected = cmd == aid;
-          return selected ? ok : missing;
-        }
-        if (!selected) return missing;
+      final scan = await _wallet(aid, (cmd, bytes) {
         if (bytes[1] == 0xB2 && bytes[3] == 0xC4) {
           rows.add(bytes[2]);
           return switch (bytes[2]) {
             1 => short,
-            2 => [...LocalHex.hexToBytes(sale), ...ok],
+            2 => _file(sale),
             3 => ok,
             _ => fail('空响应后不再尝试下一槽'),
           };
@@ -88,16 +110,19 @@ void main() {
         return switch (cmd) {
           suzhouPinVerify => ok,
           '00B086001A' => [...(List.filled(26, 0)..[6] = 2), ...ok],
-          '00B095001E' => [...LocalHex.hexToBytes(common), ...ok],
+          '00B095001E' => _file(common),
           '805C000104' || '805C000204' => [0, 0, 0, 1, ...ok],
           _ => missing,
         };
-      }).scan();
+      }, retainMf: aid == cika).scan();
       final app = scan.applications.singleWhere((app) => app.confirmed);
       expect(rows, [1, 2, 3]);
       expect(app.state, ApplicationProbeState.partial);
       expect(app.notes.first, contains('0x18 #1 · 长度 22，预期 23'));
-      expect(app.records.singleWhere((r) => r.label == '0x18 #1').response, short);
+      expect(
+        app.records.singleWhere((r) => r.label == '0x18 #1').response,
+        short,
+      );
       final trip = app.trips.single;
       expect(trip.recordNumber, 2);
       expect(trip.rawBody, LocalHex.hexToBytes(sale));
@@ -110,9 +135,7 @@ void main() {
     'SUXIN keeps public fields when balance and transactions return 6982',
     () async {
       final publicInfo = LocalHex.hexToBytes(common);
-      final stats = List<int>.filled(50, 0)
-        ..setRange(8, 12, [0x6A, 0xEF, 0x48, 0x72])
-        ..[38] = 40;
+      final stats = _stats([0x6A, 0xEF, 0x48, 0x72]);
       const denied = [0x69, 0x82];
       final fci = [
         0x6F,
@@ -127,15 +150,8 @@ void main() {
         30,
         ...publicInfo,
       ];
-      var selected = false;
       final commands = <String>[];
-      final scan = await LocalCardReader((bytes) async {
-        final cmd = LocalHex.bytesToHex(bytes);
-        if (bytes[1] == 0xA4) {
-          selected = cmd == suxin;
-          return selected ? [...fci, ...ok] : missing;
-        }
-        if (!selected) return missing;
+      final scan = await _wallet(suxin, (cmd, _) {
         if (cmd == suzhouPinVerify) return ok;
         commands.add(cmd);
         return switch (cmd) {
@@ -144,7 +160,7 @@ void main() {
           '00B201CC32' => [...stats, ...ok],
           _ => fail('Unexpected command in SUXIN: $cmd'),
         };
-      }).scan();
+      }, fci: fci).scan();
       expect(commands, [
         '00B095001E',
         '805C000104',
@@ -182,19 +198,18 @@ void main() {
   test(
     'SUXIN preserves a successful purse read and dated statistics',
     () async {
-      final stats = List<int>.filled(50, 0)
-        ..setRange(8, 12, [0x6A, 0xC2, 0x00, 0x00]);
-      final apps = await readRegisteredLocalWallets((bytes) async {
-        return switch (LocalHex.bytesToHex(bytes)) {
+      final stats = _stats([0x6A, 0xC2, 0x00, 0x00], count: 0);
+      final apps = await _registered(
+        (cmd) => switch (cmd) {
           suxin => ok,
           suzhouPinVerify => ok,
-          '00B095001E' => [...LocalHex.hexToBytes(common), ...ok],
+          '00B095001E' => _file(common),
           '805C000104' => [0, 0, 0x07, 0xD0, ...ok],
           '00B201CC32' => [...stats, ...ok],
-          '00B201C417' => [...LocalHex.hexToBytes(sale), ...ok],
+          '00B201C417' => _file(sale),
           _ => missing,
-        };
-      });
+        },
+      );
       final wallet = apps.first;
       expect(wallet.state, ApplicationProbeState.readSucceeded);
       expect(wallet.balanceFen, 2000);
@@ -207,15 +222,13 @@ void main() {
 
   test('SUXIN rejected PIN stops before protected reads', () async {
     final sent = <String>[];
-    final apps = await readRegisteredLocalWallets((bytes) async {
-      final cmd = LocalHex.bytesToHex(bytes);
-      sent.add(cmd);
+    final apps = await _registered((cmd) {
       return switch (cmd) {
         suxin => ok,
         suzhouPinVerify => [0x63, 0xC2],
         _ => missing,
       };
-    });
+    }, commands: sent);
     final wallet = apps.first;
     expect(wallet.confirmed, isFalse);
     expect(wallet.state, ApplicationProbeState.selectRejected);
@@ -235,17 +248,15 @@ void main() {
         [0x6A, 0xEF, 0x48, 0x7C], // second 60
         [0x20, 0x26, 0x11, 0x01], // valid BCD date, invalid packed month
       ]) {
-        final stats = List<int>.filled(50, 0)
-          ..setRange(8, 12, clock)
-          ..[38] = 40;
-        final apps = await readRegisteredLocalWallets((bytes) async {
-          return switch (LocalHex.bytesToHex(bytes)) {
+        final stats = _stats(clock);
+        final apps = await _registered(
+          (cmd) => switch (cmd) {
             suxin => ok,
             suzhouPinVerify => ok,
             '00B201CC32' => [...stats, ...ok],
             _ => missing,
-          };
-        });
+          },
+        );
         final wallet = apps.first.payload as ReadResult;
         expect(wallet.extras.slots, isEmpty, reason: 'clock $clock');
         expect(
@@ -258,28 +269,25 @@ void main() {
 
   test('two Suzhou applications keep independent identities, expiry, balances and access failures', () async {
     var directory = '';
-    final apps = await readRegisteredLocalWallets((bytes) async {
-      final cmd = LocalHex.bytesToHex(bytes);
+    final apps = await _registered((cmd) {
       if (cmd == suzhouPinVerify) return ok;
       if ([suxin, cika, mf].contains(cmd)) {
         directory = cmd;
         return ok;
       }
-      if (directory == suxin && cmd == '00B095001E') {
-        return [...LocalHex.hexToBytes(common), ...ok];
-      }
-      if (directory == suxin && cmd == '805C000104') return [0x69, 0x82];
-      if (directory == suxin && cmd == '00B201C417') {
-        return [...LocalHex.hexToBytes(sale), ...ok];
-      }
-      if (directory == mf && cmd == '00B086001A') {
-        final body = List.filled(26, 0)
-          ..[6] = 2
-          ..[9] = 0x50;
-        return [...body, ...ok];
-      }
-      if (directory == cika && cmd == '805C000204') return [0, 0, 0, 0, ...ok];
-      return missing;
+      return switch ((directory, cmd)) {
+        (suxin, '00B095001E') => _file(common),
+        (suxin, '805C000104') => [0x69, 0x82],
+        (suxin, '00B201C417') => _file(sale),
+        (mf, '00B086001A') => [
+          ...(List.filled(26, 0)
+            ..[6] = 2
+            ..[9] = 0x50),
+          ...ok,
+        ],
+        (cika, '805C000204') => [0, 0, 0, 0, ...ok],
+        _ => missing,
+      };
     });
     expect(apps.map((a) => a.appId), ['suzhou_suxin', 'suzhou_cika', 'tft']);
     final wallet = apps[0];
@@ -344,14 +352,13 @@ void main() {
     'TFT monthly statistics and the 1002 directory retain their own evidence',
     () async {
       var directory = '';
-      final apps = await readRegisteredLocalWallets((bytes) async {
-        final cmd = LocalHex.bytesToHex(bytes);
+      final apps = await _registered((cmd) {
         if (cmd == tft || cmd == folder1002) {
           directory = cmd;
           return ok;
         }
         if (directory == tft && cmd == '00B095001E') {
-          return [...LocalHex.hexToBytes(common), ...ok];
+          return _file(common);
         }
         if (directory == tft && cmd == '805C000204') {
           return [0, 0, 0x05, 0xDC, ...ok];
@@ -373,7 +380,7 @@ void main() {
         }
         if ((directory == tft || directory == folder1002) &&
             cmd == '00B201C417') {
-          return [...LocalHex.hexToBytes(sale), ...ok];
+          return _file(sale);
         }
         return missing;
       });
@@ -408,11 +415,10 @@ void main() {
     'CIKA failed MF selection never reads 0x06 in the old directory',
     () async {
       final sent = <String>[];
-      final apps = await readRegisteredLocalWallets((bytes) async {
-        final cmd = LocalHex.bytesToHex(bytes);
-        sent.add(cmd);
-        return cmd == cika ? ok : missing;
-      });
+      final apps = await _registered(
+        (cmd) => cmd == cika ? ok : missing,
+        commands: sent,
+      );
       expect(apps[1].confirmed, isTrue);
       expect(apps[1].state, ApplicationProbeState.partial);
       expect(
@@ -428,17 +434,15 @@ void main() {
     'tag loss stops all later APDUs and preserves successfully read fields',
     () async {
       final sent = <String>[];
-      final apps = await readRegisteredLocalWallets((bytes) async {
-        final cmd = LocalHex.bytesToHex(bytes);
-        sent.add(cmd);
+      final apps = await _registered((cmd) {
         if (cmd == suxin) return ok;
         if (cmd == suzhouPinVerify) return ok;
-        if (cmd == '00B095001E') return [...LocalHex.hexToBytes(common), ...ok];
+        if (cmd == '00B095001E') return _file(common);
         throw const TransportFailure(
           kind: TransportFailureKind.tagLost,
           message: 'removed',
         );
-      });
+      }, commands: sent);
       expect(apps.single.state, ApplicationProbeState.partial);
       expect(apps.single.cardNumber, '0123456789ABCDEF');
       expect(apps.single.transportFailure?.kind, TransportFailureKind.tagLost);
@@ -463,14 +467,14 @@ void main() {
   test(
     'missing optional TFT folder keeps purse success and raw rejection',
     () async {
-      final apps = await readRegisteredLocalWallets((bytes) async {
-        return switch (LocalHex.bytesToHex(bytes)) {
+      final apps = await _registered(
+        (cmd) => switch (cmd) {
           tft => ok,
-          '00B095001E' => [...LocalHex.hexToBytes(common), ...ok],
+          '00B095001E' => _file(common),
           '805C000204' => [0xFF, 0xFF, 0xFF, 0x88, ...ok],
           _ => missing,
-        };
-      });
+        },
+      );
       final wallet = apps.last;
       expect(wallet.state, ApplicationProbeState.readSucceeded);
       expect(wallet.balanceFen, -120);

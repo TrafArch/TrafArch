@@ -10,11 +10,12 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
+import 'support/app_log_fixture.dart';
+
 void main() {
   test('大日志在后台解析，读取期间界面事件仍能执行', () async {
     final store = _ReadTurnStore();
-    final logger = AppLogger(store: store)..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger(store);
     final sink = logger.startSession('large-log');
     for (var i = 0; i < 200; i++) {
       sink.event(
@@ -33,8 +34,7 @@ void main() {
   });
 
   test('command、response和raw数组单行写入，空响应和失败保持区分且不改原文', () async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     final sink = logger.startSession('inline');
     for (final response in [List<int>.generate(256, (i) => i), <int>[], null]) {
       sink.event(
@@ -69,8 +69,7 @@ void main() {
 
   test('停止应用日志采集，管理和导出排除旧应用会话但保留文件', () async {
     final store = MemoryLogStore();
-    final logger = AppLogger(store: store)..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger(store);
     logger
         .startSession('application', kind: DiagnosticSessionKind.application)
         .event('message');
@@ -80,9 +79,7 @@ void main() {
     await logger.flush();
     store.sessions['old-application'] = store.sessions['old-application']!
         .replaceFirst('"kind":"scan"', '"kind":"application"');
-    final exporter = _Exporter();
-    final controller = DiagnosticsController(logger, exporter);
-    addTearDown(controller.dispose);
+    final (exporter, controller) = _manager(logger);
     expect((await controller.sessions()).map((s) => s.id), ['scan']);
     await controller.exportLog();
     expect(jsonDecode(exporter.content!)['kind'], 'full');
@@ -92,8 +89,7 @@ void main() {
 
   test('开头的类型字段损坏时按读卡事件恢复管理和导出，明确的旧应用会话仍排除', () async {
     final store = MemoryLogStore();
-    final logger = AppLogger(store: store)..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger(store);
     const kinds = {
       'missing': null,
       'damaged': 'sc\uFFFDn',
@@ -111,9 +107,7 @@ void main() {
         '"kind":${jsonEncode(entry.value)}',
       );
     }
-    final exporter = _Exporter();
-    final controller = DiagnosticsController(logger, exporter);
-    addTearDown(controller.dispose);
+    final (exporter, controller) = _manager(logger);
     final visible = await controller.sessions();
     expect(visible.map((s) => s.id), unorderedEquals(['missing', 'damaged']));
     expect(visible.every((s) => s.isScan && s.incomplete), isTrue);
@@ -130,8 +124,7 @@ void main() {
 
   test('损坏结束字段标记不完整，不阻断其他会话读取', () async {
     final store = MemoryLogStore();
-    final logger = AppLogger(store: store)..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger(store);
     logger.startSession('bad-end').end(DiagnosticOutcome.success);
     logger.startSession('good-end').end(DiagnosticOutcome.success);
     await logger.flush();
@@ -149,8 +142,7 @@ void main() {
   });
 
   test('关闭后不续写旧会话，重新开启从新会话开始', () async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     final first = logger.startSession('first');
     first.event(
       'physical_frame',
@@ -223,8 +215,7 @@ void main() {
 
   test('重启识别异常中断，坏尾行不吞掉完整前缀及后续分段', () async {
     final store = MemoryLogStore();
-    final logger = AppLogger(store: store)..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger(store);
     logger.startSession('interrupted').event('good');
     await logger.flush();
     store.sessions['interrupted'] = '${store.sessions['interrupted']}{"torn":';
@@ -252,8 +243,7 @@ void main() {
       final dir = await Directory.systemTemp.createTemp('trafarch-log-parts-');
       addTearDown(() => dir.delete(recursive: true));
       final store = FileLogStore(directory: () async => dir, segmentBytes: 1);
-      final logger = AppLogger(store: store)..enabled = true;
-      addTearDown(logger.close);
+      final logger = recordingLogger(store);
       final sink = logger.startSession('parts');
       await logger.flush();
       sink.event('note', data: {'text': '合法替代字符\uFFFD~'});
@@ -290,8 +280,7 @@ void main() {
 
   test('写入失败可见，恢复后继续，丢失序号持久标记不完整', () async {
     final store = _FailingStore();
-    final logger = AppLogger(store: store)..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger(store);
     final session = logger.startSession('disk');
     await logger.flush();
     expect(logger.storageIssue, contains('写入失败'));
@@ -308,13 +297,10 @@ void main() {
   });
 
   test('整次会话都未能写入时仍可清理且不会导出空白会话', () async {
-    final logger = AppLogger(store: _FailingStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger(_FailingStore());
     logger.startSession('disk').end(DiagnosticOutcome.failed);
     await logger.flush();
-    final exporter = _Exporter();
-    final controller = DiagnosticsController(logger, exporter);
-    addTearDown(controller.dispose);
+    final (exporter, controller) = _manager(logger);
     expect((await controller.sessions()).single.incomplete, isTrue);
     await controller.exportLog(sessionIds: {'disk'});
     expect(controller.logExportFailed, isTrue);
@@ -326,9 +312,7 @@ void main() {
   test('读取失败明确抛出，不能导出为暂无日志或报告成功', () async {
     final logger = AppLogger(store: _FailingStore()..readFails = true);
     addTearDown(logger.close);
-    final exporter = _Exporter();
-    final controller = DiagnosticsController(logger, exporter);
-    addTearDown(controller.dispose);
+    final (exporter, controller) = _manager(logger);
     await controller.exportLog();
     expect(controller.logExportFailed, isTrue);
     expect(exporter.content, isNull);
@@ -339,12 +323,9 @@ void main() {
 
   test('日志导出仅展示对应的处理提示，异常原文不进入界面', () async {
     const private = '/storage/private-session/CARD-123456789';
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     logger.startSession('example').end(DiagnosticOutcome.success);
-    final exporter = _Exporter();
-    final controller = DiagnosticsController(logger, exporter);
-    addTearDown(controller.dispose);
+    final (exporter, controller) = _manager(logger);
     for (final (error, hint) in [
       (
         PlatformException(code: 'PERMISSION_DENIED', message: private),
@@ -377,8 +358,7 @@ void main() {
 
   test('日志首批丢失后仍可从管理器查看并导出剩余的读卡事件', () async {
     final store = _FailingStore();
-    final logger = AppLogger(store: store)..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger(store);
     final sink = logger.startSession('lost-start');
     await logger.flush();
     store.fail = false;
@@ -388,9 +368,7 @@ void main() {
 
     final reopened = AppLogger(store: store);
     addTearDown(reopened.close);
-    final exporter = _Exporter();
-    final controller = DiagnosticsController(reopened, exporter);
-    addTearDown(controller.dispose);
+    final (exporter, controller) = _manager(reopened);
     final sessions = await controller.sessions();
     expect(sessions.map((s) => s.id), ['lost-start']);
     expect(sessions.single.incomplete, isTrue);
@@ -473,8 +451,7 @@ void main() {
 
   test('导出冻结前缀，新帧不会穿过读取屏障', () async {
     final store = _BlockedStore();
-    final logger = AppLogger(store: store)..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger(store);
     final sink = logger.startSession('race');
     sink.event('first');
     final snapshotFuture = logger.readSessions();
@@ -490,8 +467,7 @@ void main() {
 
   test('大日志经后台编码导出时保留完整事件和原始文本', () async {
     final store = MemoryLogStore();
-    final logger = AppLogger(store: store)..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger(store);
     final sink = logger.startSession('large');
     final raw = List.filled(512, 37);
     for (var i = 0; i < 64; i++) {
@@ -499,9 +475,7 @@ void main() {
     }
     sink.end(DiagnosticOutcome.success);
     await logger.flush();
-    final exporter = _Exporter();
-    final controller = DiagnosticsController(logger, exporter);
-    addTearDown(controller.dispose);
+    final (exporter, controller) = _manager(logger);
     expect(store.sessions['large']!.length, greaterThan(64 * 1024));
     await controller.exportLog(sessionIds: {'large'});
     expect(controller.logExportFailed, isFalse);
@@ -549,9 +523,7 @@ void main() {
     expect(frame['data']['raw'], isNull);
     expect(frame['data']['response']['state'], 'no_response');
     expect(frame['data']['error'], private);
-    final exporter = _Exporter();
-    final controller = DiagnosticsController(logger, exporter);
-    addTearDown(controller.dispose);
+    final (exporter, controller) = _manager(logger);
     await controller.exportLog(sessionIds: {'sensitive-id'});
     expect(exporter.name, endsWith('.json'));
     expect(exporter.content, contains(private));
@@ -561,8 +533,7 @@ void main() {
   test('多会话 JSON 保留旧文本、未知字段及原时区', () async {
     const legacy = 'old "card"\nline 2\\path\n';
     final store = MemoryLogStore()..legacy = legacy;
-    final logger = AppLogger(store: store)..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger(store);
     logger.startSession('one').end(DiagnosticOutcome.success);
     logger.startSession('two').end(DiagnosticOutcome.failed);
     await logger.flush();
@@ -588,6 +559,13 @@ void main() {
       legacy,
     );
   });
+}
+
+(_Exporter, DiagnosticsController) _manager(AppLogger logger) {
+  final exporter = _Exporter();
+  final controller = DiagnosticsController(logger, exporter);
+  addTearDown(controller.dispose);
+  return (exporter, controller);
 }
 
 class _RetentionStore extends MemoryLogStore {

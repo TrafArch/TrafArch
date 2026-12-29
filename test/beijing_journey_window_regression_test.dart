@@ -24,12 +24,12 @@ import 'package:transit_card_analyzer/features/trips/trip_journey_evidence.dart'
 import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 
+import 'support/hex_fixture.dart';
 import 'support/tu_scenario.dart';
 
 // Exact transaction/process payloads from the final Beijing read in the
@@ -82,11 +82,7 @@ void main() {
     final file = File('${dir.path}/archive.sqlite');
     final writer = AppDatabase(NativeDatabase(file));
     final repository = CardRepository(writer);
-    final archive = ArchiveController(
-      repository,
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
+    final archive = ArchiveController(repository);
     late String id;
     try {
       archive.stage(
@@ -434,7 +430,7 @@ Future<ParsedCard> _readSample({
           };
           final number = command[2];
           if (number > 0 && number <= rows.length) {
-            return [..._hex(rows[number - 1]), 0x90, 0];
+            return [...fromHex(rows[number - 1]), 0x90, 0];
           }
         }
         return [0x6A, 0x83];
@@ -446,11 +442,6 @@ Future<ParsedCard> _readSample({
   expect(await unit.select(info, records), isTrue);
   return (await unit.read(info, records))!;
 }
-
-List<int> _hex(String value) => [
-  for (var offset = 0; offset < value.length; offset += 2)
-    int.parse(value.substring(offset, offset + 2), radix: 16),
-];
 
 const _transactions = [
   '0029000000000002BC0930094900021020261026113749',

@@ -5,7 +5,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/scan/application/response_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/settings/application/diagnostic_export.dart';
-import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_file_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
@@ -17,12 +16,11 @@ import 'package:transit_card_analyzer/protocols/felica/models/felica_models.dart
 import 'package:transit_card_analyzer/protocols/felica/models/felica_card_type.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
+import 'support/app_log_fixture.dart';
+import 'support/hex_fixture.dart';
+
 const _tu = 'A000000632010105';
 const _cu = 'A00000000386980701';
-List<int> _bytes(String hex) => [
-  for (var i = 0; i < hex.length; i += 2)
-    int.parse(hex.substring(i, i + 2), radix: 16),
-];
 Map<String, Object?> _frame(
   int index,
   String aid,
@@ -76,8 +74,7 @@ void main() {
   });
 
   test('完整导出response为冻结解析字段，raw与原始日志不变', () async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     final source = _frame(0, _tu, [0x80, 0x5C, 0, 2, 4], [0, 0, 0x27, 0x10]);
     const result = TransitReadOutcome(
       ParsedCard(
@@ -189,7 +186,7 @@ void main() {
   });
 
   test('同一0x15按当次TU/CU应用输出各自字段且不能借用最终解析器', () {
-    final body = _bytes(
+    final body = fromHex(
       '112229000000000001010031047700000000000120240101202912310000',
     );
     final cuFile = CityUnionFileParser.parse(0x15, body);
@@ -261,7 +258,7 @@ void main() {
   });
 
   test('沈阳1E金额直接消费已解析的小端结果，不在日志重算', () {
-    final raw = _bytes(
+    final raw = fromHex(
       '0322104131000000010101000200000000E8030000D00700002026103012300022101217221000000000000000000000',
     );
     final trip = const TUnionProcessParser().parseCycleTrip(raw)!;
@@ -315,8 +312,7 @@ void main() {
       'status_only',
       'empty_response',
     ]);
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     final sink = logger.startSession('captured');
     for (var i = 0; i < frames.length; i++) {
       sink.event('physical_frame', data: frames[i]);

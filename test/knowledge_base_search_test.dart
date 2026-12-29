@@ -3,33 +3,16 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_region_live_source.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 
+import 'support/reference_stations.dart';
+
 void main() {
   late Database db;
   late TuRegionLiveSource source;
 
   setUp(() {
     db = sqlite3.openInMemory();
-    db.execute('''CREATE TABLE regions(
-      region_id INTEGER PRIMARY KEY,
-      region_code TEXT NOT NULL,
-      region_name TEXT NOT NULL,
-      province TEXT,
-      table_name TEXT NOT NULL,
-      code_source TEXT
-    )''');
-    db.execute('''CREATE TABLE "region_北京_1000"(
-      station_id INTEGER PRIMARY KEY,
-      transport_type TEXT,
-      line_name TEXT,
-      station_name TEXT,
-      system_name TEXT,
-      source_field TEXT,
-      source_key TEXT,
-      source_region_code TEXT,
-      source_region_name TEXT,
-      raw_value_json TEXT,
-      confidence TEXT
-    )''');
+    createTestRegions(db);
+    createTestStations(db, 'region_北京_1000');
     db.execute(
       "INSERT INTO regions VALUES(1,'1000','北京','北京','region_北京_1000','tu')",
     );

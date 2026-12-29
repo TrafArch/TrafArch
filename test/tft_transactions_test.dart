@@ -12,8 +12,15 @@ import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evi
 import 'package:transit_card_analyzer/protocols/transit/multiapp/local_application_capture.dart';
 
 import 'support/archive_field_round_trip.dart';
+import 'support/local_wallet_fixture.dart';
+import 'support/local_wallet_history.dart';
 
 const _sale = '0001000000000001230911223344556620261124173859';
+const _secondSale = '0002000000000001230911223344556620261124173859';
+const _mirror = '0003000000000001230911223344556620261124173859';
+const _number = '0123456789ABCDEF00009876543210112233445520200101202911300000';
+const _otherNumber =
+    '0123456789ABCDEF00009876543210112233445620200101202911300000';
 
 Future<ApplicationEvidence> _scan(Map<(String, String), String> files) async {
   var directory = '';
@@ -28,40 +35,43 @@ Future<ApplicationEvidence> _scan(Map<(String, String), String> files) async {
       return directory.isEmpty ? [0x6A, 0x82] : [0x90, 0];
     }
     final body = files[(directory, command)];
-    return body == null
-        ? [0x6A, 0x83]
-        : [...LocalHex.hexToBytes(body), 0x90, 0];
+    return body == null ? [0x6A, 0x83] : sw9000(LocalHex.hexToBytes(body));
   }).scan();
-  return scan.applications.singleWhere((app) => app.appId == 'tft');
+  return scan.applications.singleApp('tft');
 }
 
-ArchiveBatchEvidence _batch(String id, CardSessionSnapshot snapshot) =>
-    ArchiveBatchEvidence(
-      id: id,
-      readAt: 0,
-      storedParseVersion: 1,
-      origin: 'nfc',
-      timeSource: 'captured',
-      issues: const [],
-      decoded: CardSessionSnapshot.decodeResult(snapshot.encode()),
-    );
+ArchiveBatchEvidence _capture(String id, ApplicationEvidence app) => localBatch(
+  id,
+  CardSessionSnapshot(
+    extensions: {
+      'applicationEvidence': [app.toJson()],
+    },
+  ),
+);
 
-ArchiveHistoryResult _history(List<ArchiveBatchEvidence> batches) =>
-    ArchiveHistoryResult(
-      card: null,
-      batches: batches,
-      localCardRecords: ArchiveHistory.projectLocalCardRecords(batches),
-    );
+ArchiveBatchEvidence _legacy(
+  List<Map<String, dynamic>> rows, {
+  ArchiveContext context = const ArchiveContext(),
+}) => localBatch(
+  'legacy',
+  CardSessionSnapshot(
+    context: context,
+    extensions: {
+      'localCardTrips': {'cardKindLabel': '天府通', 'records': rows},
+    },
+  ),
+);
+
+int _spent(List<ArchiveBatchEvidence> batches) =>
+    projectGalleryArchiveSpending(localHistory(batches)).total;
 
 void main() {
   test('天府通同批确认的镜像在重读只剩副文件时不重复计费', () async {
-    const card = '0123456789ABCDEF00009876543210112233445520200101202911300000';
-    const mirror = '0003000000000001230911223344556620261124173859';
     Future<ArchiveBatchEvidence> read(
       String id, {
       bool primary = true,
       bool auxiliary = true,
-      String number = card,
+      String number = _number,
       String? next,
       String? counter,
       bool twoAuxiliary = false,
@@ -70,28 +80,21 @@ void main() {
         ('TFT', '00B095001E'): number,
         if (primary) ('TFT', '00B201C417'): _sale,
         ('TFT', '00B202C417'): ?next,
-        if (auxiliary) ('TFT', '00B2018417'): mirror,
+        if (auxiliary) ('TFT', '00B2018417'): _mirror,
         if (twoAuxiliary) ('TFT', '00B2028417'): _sale,
         ('1002', '00B201C417'): ?counter,
       });
-      return _batch(
-        id,
-        CardSessionSnapshot(
-          extensions: {
-            'applicationEvidence': [app.toJson()],
-          },
-        ),
-      );
+      return _capture(id, app);
     }
 
     final full = await read('full', counter: _sale);
-    final onlyMirror = await read('short', primary: false, counter: mirror);
+    final onlyMirror = await read('short', primary: false, counter: _mirror);
     final onlyMain = await read('main', auxiliary: false);
     for (final pair in [
       [full, onlyMirror],
       [onlyMirror, full],
     ]) {
-      final history = _history(pair);
+      final history = localHistory(pair);
       expect(projectGalleryArchiveSpending(history).total, 291);
       expect(
         history.localCardRecords.where((r) => r.fields['directory'] == 'TFT'),
@@ -108,53 +111,31 @@ void main() {
       expect(projectGalleryArchiveSpending(fields).total, 291);
     }
     // No capture witnessed the two file bodies together.
-    expect(
-      projectGalleryArchiveSpending(_history([onlyMain, onlyMirror])).total,
-      582,
-    );
-    final other = await read(
-      'other',
-      primary: false,
-      number: '0123456789ABCDEF00009876543210112233445620200101202911300000',
-    );
-    expect(projectGalleryArchiveSpending(_history([full, other])).total, 582);
-    final independent = await read('second', next: mirror, auxiliary: false);
+    expect(_spent([onlyMain, onlyMirror]), 582);
+    final other = await read('other', primary: false, number: _otherNumber);
+    expect(_spent([full, other]), 582);
+    final independent = await read('second', next: _mirror, auxiliary: false);
     final distinct = await read('aux', primary: false, twoAuxiliary: true);
-    expect(
-      projectGalleryArchiveSpending(_history([full, distinct])).total,
-      582,
-    );
-    expect(
-      projectGalleryArchiveSpending(_history([full, independent])).total,
-      582,
-    );
-    const third = '0002000000000001230911223344556620261124173859';
-    final two = await read('two', next: third);
-    expect(
-      projectGalleryArchiveSpending(_history([two, onlyMirror])).total,
-      582,
-    );
+    expect(_spent([full, distinct]), 582);
+    expect(_spent([full, independent]), 582);
+    final two = await read('two', next: _secondSale);
+    expect(_spent([two, onlyMirror]), 582);
   });
 
   test('TFT history recognizes rotated slots by wallet, directory and complete body', () async {
-    const firstNumber =
-        '0123456789ABCDEF00009876543210112233445520200101202911300000';
-    const otherNumber =
-        '0123456789ABCDEF00009876543210112233445620200101202911300000';
-    const otherSale = '0002000000000001230911223344556620261124173859';
     final first = await _scan({
-      ('TFT', '00B095001E'): firstNumber,
+      ('TFT', '00B095001E'): _number,
       ('TFT', '00B201C417'): _sale,
       ('1002', '00B201C417'): _sale,
     });
     final rotated = await _scan({
-      ('TFT', '00B095001E'): firstNumber,
-      ('TFT', '00B201C417'): otherSale,
+      ('TFT', '00B095001E'): _number,
+      ('TFT', '00B201C417'): _secondSale,
       ('TFT', '00B202C417'): _sale,
       ('1002', '00B201C417'): _sale,
     });
     final otherWallet = await _scan({
-      ('TFT', '00B095001E'): otherNumber,
+      ('TFT', '00B095001E'): _otherNumber,
       ('TFT', '00B201C417'): _sale,
     });
     final batches = [
@@ -163,16 +144,9 @@ void main() {
         ('old', first),
         ('other', otherWallet),
       ])
-        _batch(
-          id,
-          CardSessionSnapshot(
-            extensions: {
-              'applicationEvidence': [app.toJson()],
-            },
-          ),
-        ),
+        _capture(id, app),
     ];
-    final history = _history(batches);
+    final history = localHistory(batches);
     expect(
       history.localCardRecords.map(
         (r) => (r.batchId, r.fields['directory'], r.fields['statusCode']),
@@ -200,7 +174,7 @@ void main() {
     final captured = app.toJson();
     final payload = Map<String, dynamic>.from(captured['payload'] as Map)
       ..remove('currencyCode');
-    ArchiveBatchEvidence capture(String? code) => _batch(
+    ArchiveBatchEvidence capture(String? code) => localBatch(
       code ?? 'unknown',
       CardSessionSnapshot(
         context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
@@ -215,7 +189,9 @@ void main() {
       ),
     );
     for (final code in ['CNY', null, 'HKD']) {
-      final spending = projectGalleryArchiveSpending(_history([capture(code)]));
+      final spending = projectGalleryArchiveSpending(
+        localHistory([capture(code)]),
+      );
       if (code == 'CNY') {
         expect(spending.daily, {DateTime.utc(2026, 11, 25): 200});
         expect(spending.total, 200);
@@ -223,14 +199,11 @@ void main() {
         expect(spending.entries, isEmpty);
       }
     }
+    expect(_spent([capture(null), capture('CNY')]), 200);
     expect(
-      projectGalleryArchiveSpending(_history([capture(null), capture('CNY')]))
-          .total,
-      200,
-    );
-    expect(
-      projectGalleryArchiveSpending(_history([capture('CNY'), capture('HKD')]))
-          .entries,
+      projectGalleryArchiveSpending(
+        localHistory([capture('CNY'), capture('HKD')]),
+      ).entries,
       isEmpty,
     );
   });
@@ -241,33 +214,25 @@ void main() {
       ('1002', '00B201C417'): _sale,
     });
     expect(app.trips.map((r) => r.tripDelta), [null, -291]);
-    final batch = _batch(
-      'legacy',
-      CardSessionSnapshot(
-        context: const ArchiveContext(
-          systemId: 'local_card',
-          currencyCode: 'CNY',
-          minorUnitDigits: 2,
-        ),
-        extensions: {
-          'localCardTrips': {
-            'cardKindLabel': '天府通',
-            'records': [
-              for (final row in app.trips.reversed)
-                {
-                  'recordNumber': row.recordNumber,
-                  'fileSelector': row.fileSelector,
-                  'timestamp': row.timestamp.millisecondsSinceEpoch,
-                  'label': row.label,
-                  'balanceDelta': row.balanceDelta,
-                  'rawBody': row.rawBody,
-                },
-            ],
+    final batch = _legacy(
+      [
+        for (final row in app.trips.reversed)
+          {
+            'recordNumber': row.recordNumber,
+            'fileSelector': row.fileSelector,
+            'timestamp': row.timestamp.millisecondsSinceEpoch,
+            'label': row.label,
+            'balanceDelta': row.balanceDelta,
+            'rawBody': row.rawBody,
           },
-        },
+      ],
+      context: const ArchiveContext(
+        systemId: 'local_card',
+        currencyCode: 'CNY',
+        minorUnitDigits: 2,
       ),
     );
-    final history = _history([batch, batch]);
+    final history = localHistory([batch, batch]);
     expect(
       history.localCardRecords.map((row) => row.fields['label']),
       unorderedEquals(['TFT / 0x18 #1', '1002 / 0x18 #1']),
@@ -284,23 +249,13 @@ void main() {
       ('1002', '00B2014C17'): '00020000000000000A0211223344556620261124173900',
     });
     expect(app.trips.map((r) => r.tripDelta), [-291, 10]);
-    final batch = _batch(
-      'legacy',
-      CardSessionSnapshot(
-        extensions: {
-          'localCardTrips': {
-            'cardKindLabel': '天府通',
-            'records': [
-              for (final r in app.trips)
-                captureLocalRecord(r)
-                  ..remove('tripDelta')
-                  ..removeWhere((key, _) => key == 'directory' && r.posType == 9)
-                  ..['balanceDelta'] = r.tripDelta,
-            ],
-          },
-        },
-      ),
-    );
+    final batch = _legacy([
+      for (final r in app.trips)
+        captureLocalRecord(r)
+          ..remove('tripDelta')
+          ..removeWhere((key, _) => key == 'directory' && r.posType == 9)
+          ..['balanceDelta'] = r.tripDelta,
+    ]);
     final history = ArchiveHistoryResult(
       card: const SavedCard(
         id: 'tft',
@@ -338,36 +293,28 @@ void main() {
 
   test('旧天府通独立档案用原目录标签和同钱包币种识别人民币流水', () {
     for (final system in ['local_card', 'tunion']) {
-      final batch = _batch(
-        'legacy',
-        CardSessionSnapshot(
-          context: ArchiveContext(
-            systemId: system,
-            currencyCode: 'CNY',
-            minorUnitDigits: 2,
-          ),
-          extensions: {
-            'localCardTrips': {
-              'cardKindLabel': '天府通',
-              'records': [
-                for (final (slot, label) in [
-                  (1, 'TFT / 0x18 #1'),
-                  (2, '1002 / 0x18 #2'),
-                  (3, '0x18 #3'),
-                ])
-                  {
-                    'recordNumber': slot,
-                    'fileSelector': 0xC4,
-                    'label': label,
-                    'balanceDelta': -300,
-                    'timestamp': 0,
-                  },
-              ],
+      final batch = _legacy(
+        [
+          for (final (slot, label) in [
+            (1, 'TFT / 0x18 #1'),
+            (2, '1002 / 0x18 #2'),
+            (3, '0x18 #3'),
+          ])
+            {
+              'recordNumber': slot,
+              'fileSelector': 0xC4,
+              'label': label,
+              'balanceDelta': -300,
+              'timestamp': 0,
             },
-          },
+        ],
+        context: ArchiveContext(
+          systemId: system,
+          currencyCode: 'CNY',
+          minorUnitDigits: 2,
         ),
       );
-      final spending = projectGalleryArchiveSpending(_history([batch]));
+      final spending = projectGalleryArchiveSpending(localHistory([batch]));
       expect(spending.total, system == 'local_card' ? 300 : 0);
     }
   });
@@ -375,16 +322,14 @@ void main() {
   test(
     'TFT counts mirrored slots once in each ledger, retaining raw reads',
     () async {
-      const laterSale = '0002000000000001230911223344556620261124173859';
-      const mirror = '0003000000000001230911223344556620261124173859';
       final wallet = await _scan({
         ('TFT', '00B201C417'): _sale,
         ('TFT', '00B202C417'): _sale,
-        ('TFT', '00B203C417'): laterSale,
-        ('TFT', '00B2018417'): mirror,
-        ('TFT', '00B2014C17'): mirror,
+        ('TFT', '00B203C417'): _secondSale,
+        ('TFT', '00B2018417'): _mirror,
+        ('TFT', '00B2014C17'): _mirror,
         ('1002', '00B201C417'): _sale,
-        ('1002', '00B2014C17'): mirror,
+        ('1002', '00B2014C17'): _mirror,
       });
       expect(wallet.trips.map((r) => (r.directory, r.statusCode)), [
         ('TFT', 1),

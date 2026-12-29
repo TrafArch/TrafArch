@@ -161,11 +161,7 @@ void main() {
       final events = fault.value();
       final journeys = projectJourneys(events);
 
-      expect(journeys, hasLength(2));
-      expect(
-        journeys.where((journey) => journey.state == JourneyState.completed),
-        isEmpty,
-      );
+      _expectUnpaired(journeys, 2);
       expect(journeys.expand((journey) => journey.events), containsAll(events));
     });
   }
@@ -178,11 +174,7 @@ void main() {
     ];
     final journeys = projectJourneys(events);
 
-    expect(journeys, hasLength(3));
-    expect(
-      journeys.where((journey) => journey.state == JourneyState.completed),
-      isEmpty,
-    );
+    _expectUnpaired(journeys, 3);
   });
 
   test(
@@ -193,11 +185,7 @@ void main() {
         _fare(),
         _event('unknown-entry-time', JourneyEventRole.entry, minute: null),
       ]);
-      expect(journeys, hasLength(3));
-      expect(
-        journeys.where((journey) => journey.state == JourneyState.completed),
-        isEmpty,
-      );
+      _expectUnpaired(journeys, 3);
     },
   );
 
@@ -236,11 +224,7 @@ void main() {
           newestFirst ? events.reversed : events,
         );
 
-        expect(journeys, hasLength(3));
-        expect(
-          journeys.where((journey) => journey.state == JourneyState.completed),
-          isEmpty,
-        );
+        _expectUnpaired(journeys, 3);
         expect(
           journeys.expand((journey) => journey.events).length,
           events.length,
@@ -262,11 +246,7 @@ void main() {
       ];
       final journeys = projectJourneys(newestFirst ? events.reversed : events);
 
-      expect(journeys, hasLength(3));
-      expect(
-        journeys.where((journey) => journey.state == JourneyState.completed),
-        isEmpty,
-      );
+      _expectUnpaired(journeys, 3);
     });
   }
 
@@ -319,11 +299,7 @@ void main() {
         _fare(),
       ]);
 
-      expect(journeys, hasLength(3));
-      expect(
-        journeys.where((journey) => journey.state == JourneyState.completed),
-        isEmpty,
-      );
+      _expectUnpaired(journeys, 3);
     },
   );
 
@@ -339,6 +315,14 @@ void main() {
     expect(journeys.single.events.first.processBalance!.recordedFen, 1500);
     expect(journeys.single.events.last.processBalance!.recordedFen, 1300);
   });
+}
+
+void _expectUnpaired(List<JourneyPresentation<String>> journeys, int count) {
+  expect(journeys, hasLength(count));
+  expect(
+    journeys.where((journey) => journey.state == JourneyState.completed),
+    isEmpty,
+  );
 }
 
 JourneyEvent<String> _fare({

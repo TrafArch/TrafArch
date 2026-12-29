@@ -2,11 +2,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/app/app_info.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
-import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/application/card_records_export.dart';
-import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
-import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
+
+import 'support/archive_captures.dart';
+import 'support/archive_fixtures.dart';
 
 /// 卡片记录导出文本构建测试：验证导出头部、卡片基础字段、行程记录
 /// （行程明细 / 城市轨道进出站 / 公共汽电车上下车）与异地用卡标记。
@@ -16,7 +16,7 @@ void main() {
   group('buildCardRecordsExport 导出头部', () {
     test('包含应用名 / 版本 / 导出时间 / 卡片数量', () {
       final text = buildCardRecordsExport([
-        _savedCard(),
+        savedCardFixture(),
       ], exportedAt: exportedAt);
       expect(text, contains('${AppInfo.appName} 卡片记录导出'));
       expect(
@@ -34,14 +34,14 @@ void main() {
     });
 
     test('未注入 exportedAt 时回退当前时间（不抛异常且含导出时间行）', () {
-      final text = buildCardRecordsExport([_savedCard()]);
+      final text = buildCardRecordsExport([savedCardFixture()]);
       expect(text, contains('导出时间：'));
     });
   });
 
   group('buildCardRecordsExport 卡片基础字段', () {
     test('输出名称 / 卡型 / 卡号 / 余额 / 交易条数 / 最近读取', () {
-      final card = _savedCard(
+      final card = savedCardFixture(
         officialName: '福路通·榕城通',
         cardNumber: '3105060012345678900',
         balanceFen: 200,
@@ -59,14 +59,17 @@ void main() {
     });
 
     test('自定义名称优先展示，副标题保留正式卡名', () {
-      final card = _savedCard(officialName: '福路通·榕城通', customName: '上学用的卡');
+      final card = savedCardFixture(
+        officialName: '福路通·榕城通',
+        customName: '上学用的卡',
+      );
       final text = buildCardRecordsExport([card], exportedAt: exportedAt);
       expect(text, contains('【1】上学用的卡'));
       expect(text, contains('识别信息：福路通·榕城通 · 示例运营方 · 福州市'));
     });
 
     test('未读取到余额 / 交易 / 时间时使用兜底文案', () {
-      final card = _savedCard(
+      final card = savedCardFixture(
         balanceFen: null,
         transactionCount: null,
         lastReadAt: null,
@@ -79,15 +82,15 @@ void main() {
 
     test('无行程快照：标注行程记录为无', () {
       final text = buildCardRecordsExport([
-        _savedCard(),
+        savedCardFixture(),
       ], exportedAt: exportedAt);
       expect(text, contains('行程记录：（无）'));
     });
 
     test('多张卡片按顺序编号', () {
       final text = buildCardRecordsExport([
-        _savedCard(id: 'card-1', officialName: '甲卡'),
-        _savedCard(id: 'card-2', officialName: '乙卡'),
+        savedCardFixture(id: 'card-1', officialName: '甲卡'),
+        savedCardFixture(id: 'card-2', officialName: '乙卡'),
       ], exportedAt: exportedAt);
       expect(text, contains('卡片数量：2'));
       expect(text, contains('【1】甲卡'));
@@ -97,12 +100,9 @@ void main() {
 
   group('buildCardRecordsExport 行程记录', () {
     test('行程明细：时间 / 状态 / 序号 / 金额 / 余额 / 站点 / 城市', () {
-      final card = _savedCard(
+      final card = savedCardFixture(
         sessionDataJson: CardSessionSnapshot(
-          context: const ArchiveContext(
-            currencyCode: 'CNY',
-            minorUnitDigits: 2,
-          ),
+          context: cnyContext,
           cardCityCode: '3910',
           trips: [
             TransitTrip(
@@ -137,12 +137,9 @@ void main() {
     });
 
     test('异地用卡：城市与发卡地不同时追加标记', () {
-      final card = _savedCard(
+      final card = savedCardFixture(
         sessionDataJson: CardSessionSnapshot(
-          context: const ArchiveContext(
-            currencyCode: 'CNY',
-            minorUnitDigits: 2,
-          ),
+          context: cnyContext,
           cardCityCode: '3910',
           trips: [
             TransitTrip(
@@ -164,12 +161,9 @@ void main() {
     });
 
     test('城市轨道进出站记录：状态 / 时间 / 站点 / 余额 / 金额', () {
-      final card = _savedCard(
+      final card = savedCardFixture(
         sessionDataJson: CardSessionSnapshot(
-          context: const ArchiveContext(
-            currencyCode: 'CNY',
-            minorUnitDigits: 2,
-          ),
+          context: cnyContext,
           rails: [
             TransitRecord(
               statusCode: 0x02,
@@ -195,12 +189,9 @@ void main() {
     });
 
     test('公共汽电车上下车记录：状态 / 时间 / 金额 / 里程 / 方向', () {
-      final card = _savedCard(
+      final card = savedCardFixture(
         sessionDataJson: CardSessionSnapshot(
-          context: const ArchiveContext(
-            currencyCode: 'CNY',
-            minorUnitDigits: 2,
-          ),
+          context: cnyContext,
           buses: [
             BusTransitRecord(
               statusCode: 0x00,
@@ -224,37 +215,3 @@ void main() {
     });
   });
 }
-
-SavedCard _savedCard({
-  String id = 'card-1',
-  String cardType = CardTypes.chinaTunion,
-  String? officialName = '福路通·榕城通',
-  String? customName,
-  String? issuerName = '示例运营方',
-  String? cityName = '福州市',
-  String? cardNumber = '3105060012345678900',
-  int? balanceFen,
-  String? currencyCode,
-  int? transactionCount,
-  String? sessionDataJson,
-  int? lastReadAt = 1000,
-}) => SavedCard(
-  id: id,
-  cardFingerprint: 'tunion:1:2',
-  cardType: cardType,
-  officialName: officialName,
-  customName: customName,
-  issuerName: issuerName,
-  cityName: cityName,
-  identificationSource: CardIdentificationSources.cardCatalog,
-  identificationConfidence: 0.85,
-  cardNumber: cardNumber,
-  balanceFen: balanceFen,
-  currencyCode: currencyCode,
-  transactionCount: transactionCount,
-  sessionDataJson: sessionDataJson,
-  cardImagePath: null,
-  lastReadAt: lastReadAt,
-  createdAt: 900,
-  updatedAt: 1000,
-);

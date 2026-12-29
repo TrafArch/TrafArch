@@ -14,15 +14,21 @@ class TftLocalCard implements LocalWalletReader {
 
   static const String moduleName = '天府通';
 
+  static const _mainFiles = [TripFile.metro, TripFile.suxinTx, TripFile.bus];
+
   /// Older snapshots retained the selected directory in the slot label.
   /// Accept only labels produced by the matching file and physical slot.
-  static String? legacyDirectory(Object? label, Object? selector, Object? slot) {
+  static String? legacyDirectory(
+    Object? label,
+    Object? selector,
+    Object? slot,
+  ) {
     if (slot is! int || slot < 1 || slot > 31) return null;
-    for (final file in const [TripFile.metro, TripFile.suxinTx, TripFile.bus]) {
+    for (final file in _mainFiles) {
       if (selector != file.p2) continue;
-      final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
-      if (label == 'TFT / 0x$sfi #$slot') return 'TFT';
-      if (file != TripFile.suxinTx && label == '1002 / 0x$sfi #$slot') {
+      final suffix = file.recordLabel(slot);
+      if (label == 'TFT / $suffix') return 'TFT';
+      if (file != TripFile.suxinTx && label == '1002 / $suffix') {
         return '1002';
       }
     }
@@ -42,24 +48,16 @@ class TftLocalCard implements LocalWalletReader {
   @override
   Future<void> read(LocalWalletSession session) async {
     await session.readPurse(suxin: false);
-    final stats = await session.read(
-      const [0, 0xB2, 2, 0xD4, 0x33],
-      '0x1A #2',
-      length: 51,
-      optional: true,
-    );
+    final stats = await session.readFile(0x1A, 51, record: 2, optional: true);
     final slots = session.extras.slots;
     if (stats != null && stats[46] != 0) {
-      final date = stats.sublist(46, 48);
-      final month = LocalHex.bcdToInt(date[1]);
-      if (date.every(TUnionCodec.isBcdByte) && month >= 1 && month <= 12) {
-        slots['tft.statsMonth'] =
-            (2000 + LocalHex.bcdToInt(date[0])) * 100 + month;
+      if (LocalHex.statsMonth(stats, 46) case final month?) {
+        slots['tft.statsMonth'] = month;
       }
       slots['tft.statsCount'] = LocalHex.readBEInt(stats.sublist(37, 39));
       slots['tft.statsAmountFen'] = LocalHex.readBEInt(stats.sublist(39, 42));
     }
-    for (final file in [TripFile.metro, TripFile.suxinTx, TripFile.bus]) {
+    for (final file in _mainFiles) {
       await session.readTransactions(file);
     }
     if (await session.read(CardAid.select1002, 'SELECT 1002', optional: true) ==
@@ -67,12 +65,7 @@ class TftLocalCard implements LocalWalletReader {
       return;
     }
     session.directory = '1002';
-    final table = await session.read(
-      const [0, 0xB0, 0x9A, 0, 0x30],
-      '0x1A',
-      length: 48,
-      optional: true,
-    );
+    final table = await session.readFile(0x1A, 48, optional: true);
     if (table != null) {
       final months = <String, int>{};
       for (var i = 0; i < 12; i++) {

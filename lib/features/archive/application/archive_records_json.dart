@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../../protocols/bytes.dart' show formatHexByte;
 import '../../../protocols/transit/local/cards/macau_pass_card.dart';
 import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart';
@@ -376,18 +377,8 @@ List<Map<String, dynamic>> _projectArchiveRecords(
               record.fields['rawHex'],
               recipient.row,
             );
-            _copyMissing(recipient.row, row, const [
-              'entry_time',
-              'exit_time',
-              'entry_station',
-              'exit_station',
-              'entry_station_code',
-              'exit_station_code',
-              'entry_line',
-              'exit_line',
-              'entry_line_code',
-              'exit_line_code',
-            ]);
+            _copyMissing(recipient.row, row, _entryColumns);
+            _copyMissing(recipient.row, row, _exitColumns);
           }
         }
         continue;
@@ -434,25 +425,13 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         remaining.remove(side);
         for (final recipient in recipients) {
           recipient.addSource('0x1A');
-          _copyMissing(recipient.row, original, [
-            '${side}_time',
-            '${side}_station',
-            '${side}_station_code',
-            '${side}_line',
-            '${side}_line_code',
-          ]);
+          _copyMissing(recipient.row, original, _sideColumns(side));
         }
       }
       if (sides.isNotEmpty && remaining.isEmpty) continue;
       for (final side in sides.where((side) => !remaining.contains(side))) {
-        for (final field in [
-          'time',
-          'station',
-          'station_code',
-          'line',
-          'line_code',
-        ]) {
-          original['${side}_$field'] = null;
+        for (final key in _sideColumns(side)) {
+          original[key] = null;
         }
       }
       if (sides.contains('exit') && !remaining.contains('exit')) {
@@ -549,8 +528,7 @@ List<Map<String, dynamic>> _projectArchiveRecords(
       final row = {
         ..._base(card),
         'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
-        'source':
-            'CU 0x${record.sfi.toRadixString(16).toUpperCase().padLeft(2, '0')}',
+        'source': 'CU 0x${formatHexByte(record.sfi)}',
         'time': civil == null
             ? view.recordedDay
             : '${archiveCivilText(civil)}+08:00',
@@ -580,12 +558,7 @@ List<Map<String, dynamic>> _projectArchiveRecords(
       result.add(row);
     }
     for (final record in history.localCardRecords) {
-      if (record.cardType != 'localCardTrips' &&
-          record.cardType != 'lingnanTong' &&
-          record.cardType != 'shenzhenTong' &&
-          record.cardType != 'macauPass') {
-        continue;
-      }
+      if (!record.isLocalTrip) continue;
       final profile = localTripProfileOf(
         record.fields,
         cardType: record.cardType,
@@ -614,7 +587,7 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         ..._base(card),
         'record_type': switch (profile) {
           LocalTripProfile.macau when kind == '交易' =>
-            '$kind（0x${trip.posType.toRadixString(16).padLeft(2, '0').toUpperCase()}）',
+            '$kind（0x${formatHexByte(trip.posType)}）',
           LocalTripProfile.tft when presentation.info.category != null =>
             '${presentation.info.category} · $kind',
           _ => kind,
@@ -709,6 +682,10 @@ Map<String, dynamic> _suicaRow(SuicaArchiveRecord record) {
       balance is int;
   final hasTime = details is Map ? details['hasTime'] : null;
   final terminal = details is Map ? details['terminalCode'] : null;
+  final journey = presentation.journey;
+  final endpoint = journey.start == null && journey.end == null
+      ? journey.events.single.endpoint
+      : null;
   return {
     'record_type': presentation.entry.info.title,
     'source': presentation.entry.info.sourceLabel,
@@ -724,22 +701,16 @@ Map<String, dynamic> _suicaRow(SuicaArchiveRecord record) {
         : hasTime == false
         ? '卡内日期；时刻未记录'
         : '卡内时间，精度未核实',
-    'entry_station': presentation.journey.start?.station,
-    'exit_station': presentation.journey.end?.station,
-    'entry_line': presentation.journey.start?.line,
-    'exit_line': presentation.journey.end?.line,
+    'entry_station': journey.start?.station,
+    'exit_station': journey.end?.station,
+    'entry_line': journey.start?.line,
+    'exit_line': journey.end?.line,
     'entry_station_code': _suicaCode(entryCode),
     'exit_station_code': _suicaCode(exitCode),
     'entry_line_code': _suicaCode(entryCode, lineOnly: true),
     'exit_line_code': _suicaCode(exitCode, lineOnly: true),
-    'station':
-        presentation.journey.start == null && presentation.journey.end == null
-        ? presentation.journey.events.single.endpoint.station
-        : null,
-    'line':
-        presentation.journey.start == null && presentation.journey.end == null
-        ? presentation.journey.events.single.endpoint.line
-        : null,
+    'station': endpoint?.station,
+    'line': endpoint?.line,
     // SF 090F stores a post-transaction balance, not a fare. Even a captured
     // difference between adjacent balances must not enter the fare column.
     'amount': null,
@@ -748,7 +719,7 @@ Map<String, dynamic> _suicaRow(SuicaArchiveRecord record) {
     'currency': _text(fields['currencyCode']),
     'balance': verifiedBalance ? balance.toString() : null,
     'terminal': terminal is int && terminal >= 0 && terminal <= 255
-        ? '0x${terminal.toRadixString(16).padLeft(2, '0').toUpperCase()}'
+        ? '0x${formatHexByte(terminal)}'
         : null,
   };
 }
@@ -761,10 +732,7 @@ String? _suicaCode(Object? value, {bool lineOnly = false}) {
     if (!lineOnly) value['stationCode'],
   ];
   if (parts.any((part) => part is! int || part < 0 || part > 255)) return null;
-  return parts
-      .cast<int>()
-      .map((part) => part.toRadixString(16).padLeft(2, '0').toUpperCase())
-      .join('/');
+  return parts.cast<int>().map(formatHexByte).join('/');
 }
 
 Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
@@ -804,10 +772,12 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
       cycleMoney?.balanceFen ?? archiveRecordBalanceFen(record);
   // TU18 snapshots retain the type label rather than rawType. Only its exact
   // captured recharge label confirms credit; consume:false alone does not.
+  final application =
+      record.kind == ArchiveRecordKind.rail ||
+      record.kind == ArchiveRecordKind.bus;
   final staleExit =
       (record.kind == ArchiveRecordKind.rail && fields['status'] == 1) ||
-      ((record.kind == ArchiveRecordKind.rail ||
-              record.kind == ArchiveRecordKind.bus) &&
+      (application &&
           archiveExitPredatesEntry(
             archiveRecordEpoch(fields, 'entryTime'),
             archiveRecordEpoch(fields, 'exitTime'),
@@ -818,10 +788,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
   var exitTime = isRecharge || staleExit
       ? null
       : _time(fields, 'exitTime', record.context);
-  if ((record.kind == ArchiveRecordKind.bus ||
-          record.kind == ArchiveRecordKind.rail) &&
-      entryTime != null &&
-      exitTime != null) {
+  if (application && entryTime != null && exitTime != null) {
     final start = _withRecordedOffset(entryTime, fields, 'entryTime');
     final end = _withRecordedOffset(exitTime, fields, 'exitTime');
     // Two local clocks can span a DST change. Keep the pair comparable
@@ -938,11 +905,9 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     'terminal': _text(fields['terminalId']),
   };
   if (knownSide != null && !(knownSide == 'exit' && staleExit)) {
-    row['${knownSide}_time'] ??= time?.text;
-    row['${knownSide}_station'] ??= row['station'];
-    row['${knownSide}_station_code'] ??= row['station_code'];
-    row['${knownSide}_line'] ??= row['line'];
-    row['${knownSide}_line_code'] ??= row['line_code'];
+    for (final field in _endpointFields) {
+      row['${knownSide}_$field'] ??= row[field];
+    }
   }
   return row;
 }
@@ -1146,6 +1111,20 @@ bool _hasOriginalAmount(Map<String, dynamic> row) {
 // zeroes on identifiers or the scale of an amount). Keep the column unknown.
 String? _columnText(Object? value) => value is String ? value : null;
 
+// A linked wallet row and the residual application row must agree about
+// which fields belong to each endpoint. Build the keys once per side.
+const _endpointFields = [
+  'time',
+  'station',
+  'station_code',
+  'line',
+  'line_code',
+];
+final _entryColumns = [for (final field in _endpointFields) 'entry_$field'];
+final _exitColumns = [for (final field in _endpointFields) 'exit_$field'];
+List<String> _sideColumns(String side) =>
+    side == 'entry' ? _entryColumns : _exitColumns;
+
 void _copyMissing(
   Map<String, dynamic> destination,
   Map<String, dynamic> source,
@@ -1226,10 +1205,8 @@ class _SavedLinks {
           );
         }
         for (final key in keys) {
-          (_byBatch.putIfAbsent(batch, () => {}).putIfAbsent((
-            key,
-            isRecharge,
-          ), () => [])).add(transaction);
+          final queue = _byBatch[batch] ??= {};
+          (queue[(key, isRecharge)] ??= []).add(transaction);
         }
       }
     }

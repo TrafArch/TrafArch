@@ -16,6 +16,7 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dar
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/archive_captures.dart';
 import 'support/archive_field_round_trip.dart';
 
 void main() {
@@ -108,26 +109,17 @@ void main() {
   });
 
   test('归档完成行程仅采用出站交易后余额且进行中不显示', () {
-    final entry = _transaction(
-      status: '进站',
-      sequence: 10,
-      minute: 0,
+    final entry = _entryTransaction(
       extra: {'balanceAfterFen': 9000, 'balanceAfterIsRecorded': false},
     );
-    final exit = _transaction(
-      status: '出站',
-      sequence: 11,
-      minute: 30,
+    final exit = _exitTransaction(
       extra: {'balanceAfterFen': 8700, 'balanceAfterIsRecorded': false},
     );
     final events = _project([entry, exit]);
     expect(events.first.balanceAfterText, '¥ 87.00');
     expect(projectJourneys(events).single.balanceAfterText, '¥ 87.00');
     expect(projectJourneys(_project([entry])).single.balanceAfterText, isNull);
-    final unknownExit = _transaction(
-      status: '出站',
-      sequence: 11,
-      minute: 30,
+    final unknownExit = _exitTransaction(
       extra: {'balanceAfterFen': null, 'balanceAfterIsRecorded': null},
     );
     expect(
@@ -141,8 +133,6 @@ void main() {
       final event = _project([
         _transaction(
           status: '出站',
-          sequence: 1,
-          minute: 0,
           extra: {
             'balanceAfterFen': 8000,
             if (flag != 'missing') 'balanceAfterIsRecorded': flag,
@@ -158,8 +148,6 @@ void main() {
     final zero = _project([
       _transaction(
         status: '出站',
-        sequence: 1,
-        minute: 0,
         extra: {'balanceAfterFen': 0, 'balanceAfterIsRecorded': false},
       ),
     ]).single;
@@ -172,8 +160,6 @@ void main() {
         final event = _project([
           _transaction(
             status: '出站',
-            sequence: 1,
-            minute: 0,
             parseVersion: version,
             extra: {
               'balanceAfterFen': balance,
@@ -215,8 +201,6 @@ void main() {
       final event = _project([
         _transaction(
           status: '出站',
-          sequence: 1,
-          minute: 0,
           context: _context(currency: currency),
           extra: {'lineLabel': line, 'amountFen': fare, 'consume': consume},
         ),
@@ -294,32 +278,21 @@ void main() {
             },
         },
       );
-      final decoded = CardSessionSnapshot.decodeResult(snapshot.encode());
-      return ArchiveBatchEvidence(
-        id: id,
-        readAt: readAt,
-        storedParseVersion: snapshot.parseVersion,
-        origin: 'test',
-        timeSource: 'captured',
-        decoded: decoded,
-        issues: decoded.issues,
-      );
+      return _decodedBatch(id, readAt, snapshot);
     }
 
-    ArchiveTripProjection trips(List<ArchiveBatchEvidence> batches) =>
-        presentArchiveTrips(
-          ArchiveHistory.projectRecords(batches),
-          batches: batches,
-        );
     final missing = batch('latest', 3, null);
     final old = batch('old', 1, '上车站');
-    final views = trips([missing, old]).journeys;
+    final views = _projectBatches([missing, old]).journeys;
     expect(views.single.isCrossCity, isTrue);
     expect(views.single.start?.locationCityCode, '1000');
     expect(views.single.end?.locationCityCode, '1100');
     expect(views.single.start?.locationCityLabel, '北京');
     expect(views.single.end?.locationCityLabel, '天津');
-    expect(views.single.cityLabel, trips([old]).journeys.single.cityLabel);
+    expect(
+      views.single.cityLabel,
+      _projectBatches([old]).journeys.single.cityLabel,
+    );
     expect(
       views.map((j) => (j.start?.station, j.start?.line)),
       contains(('上车站', '上车线路')),
@@ -328,17 +301,20 @@ void main() {
       views.map((j) => (j.end?.station, j.end?.line)),
       contains(('下车站', '上车线路')),
     );
-    final split = trips([missing, batch('old', 1, '上车站', exitLine: '下车线路')]);
+    final split = _projectBatches([
+      missing,
+      batch('old', 1, '上车站', exitLine: '下车线路'),
+    ]);
     expect(
       split.journeys.map((j) => (j.end?.station, j.end?.line)),
       contains(('下车站', '下车线路')),
     );
-    final disputed = trips([missing, batch('middle', 2, '另一站'), old]);
+    final disputed = _projectBatches([missing, batch('middle', 2, '另一站'), old]);
     expect(
       disputed.journeys.map((j) => (j.start?.station, j.start?.line)),
       contains(('站点19', '上车线路')),
     );
-    final cityConflict = trips([
+    final cityConflict = _projectBatches([
       missing,
       batch('middle', 2, '上车站', exitCity: '1200'),
       old,
@@ -352,8 +328,6 @@ void main() {
     for (final decoded in [null, '345']) {
       final event = _project([
         _transaction(
-          sequence: 1,
-          minute: 0,
           extra: {
             'appTypeName': '公共汽电车',
             'lineLabel': decoded ?? '0010',
@@ -530,26 +504,11 @@ void main() {
               },
         },
       );
-      final decoded = CardSessionSnapshot.decodeResult(snapshot.encode());
-      return ArchiveBatchEvidence(
-        id: id,
-        readAt: 0,
-        storedParseVersion: snapshot.parseVersion,
-        origin: 'test',
-        timeSource: 'captured',
-        decoded: decoded,
-        issues: decoded.issues,
-      );
+      return _decodedBatch(id, 0, snapshot);
     }
 
-    ArchiveTripProjection project(List<ArchiveBatchEvidence> batches) =>
-        presentArchiveTrips(
-          ArchiveHistory.projectRecords(batches),
-          batches: batches,
-        );
-
     test('钱包出站合并后保留同一趟的1E类型线路站点，地铁有1E时不展示1A', () {
-      final paid = project([batch('paid', paid: true)]);
+      final paid = _projectBatches([batch('paid', paid: true)]);
       expect(paid.journeys, hasLength(1));
       final ride = paid.journeys.single;
       expect(ride.state, JourneyState.completed);
@@ -584,7 +543,7 @@ void main() {
     });
 
     test('地铁没有1E时行程仍保留1A进出闸站点和线路号', () {
-      final railOnly = project([batch('rail-only', hasCycles: false)]);
+      final railOnly = _projectBatches([batch('rail-only', hasCycles: false)]);
       expect(railOnly.journeys, hasLength(1));
       final ride = railOnly.journeys.single;
       expect(
@@ -610,7 +569,7 @@ void main() {
     });
 
     test('一批里的四侧组成一趟，分批缺少依据时保持分开', () {
-      final together = project([batch('together')]);
+      final together = _projectBatches([batch('together')]);
       expect(together.journeys, hasLength(1));
       final ride = together.journeys.single;
       expect(ride.state, JourneyState.completed);
@@ -633,7 +592,7 @@ void main() {
         unorderedEquals([ArchiveRecordKind.process, ArchiveRecordKind.process]),
       );
 
-      final apart = project([
+      final apart = _projectBatches([
         batch('rail', hasCycles: false),
         batch('cycle', hasRail: false),
       ]);
@@ -656,7 +615,7 @@ void main() {
           unknownCurrency: !missingType,
         );
         final captures = [partial];
-        final fares = project(captures)
+        final fares = _projectBatches(captures)
             .independentFares(ArchiveHistory.projectRecords(captures));
         final debit = fares.values.expand((v) => v).toList();
         expect(debit.map((f) => f.amount), [
@@ -683,13 +642,10 @@ void main() {
           [fallback, railOnly],
           [railOnly, fallback],
         ]) {
-          final original = project(captures)
+          final original = _projectBatches(captures)
               .independentFares(ArchiveHistory.projectRecords(captures));
           expect(original.values.expand((v) => v).map((f) => f.amount), [500]);
-          for (final fields in [
-            ArchiveExportOptions.defaultFields,
-            {ArchiveExportField.amount, ArchiveExportField.currency},
-          ]) {
+          for (final fields in _fieldSelections()) {
             final imported = await reimportArchiveFields(
               captures.last.decoded.rawJson,
               previousSnapshots: captures
@@ -724,16 +680,13 @@ void main() {
         omitStatus: true,
       );
       final captures = [paid];
-      final summary = project(captures);
+      final summary = _projectBatches(captures);
       expect(
         summary.independentFares(ArchiveHistory.projectRecords(captures)),
         isEmpty,
       );
       expect(summary.journeys, hasLength(1));
-      for (final fields in [
-        ArchiveExportOptions.defaultFields,
-        {ArchiveExportField.amount, ArchiveExportField.currency},
-      ]) {
+      for (final fields in _fieldSelections()) {
         final imported = await reimportArchiveFields(
           paid.decoded.rawJson,
           fields: fields,
@@ -754,7 +707,7 @@ void main() {
         [linked],
         [linked, other],
       ]) {
-        final wallet = project(captures).entries
+        final wallet = _projectBatches(captures).entries
             .singleWhere((e) => e.source == ArchiveRecordKind.transaction);
         expect(wallet.journeyEvent!.role, JourneyEventRole.unknown);
         expect(wallet.journeyEvent!.applicationRecordId, isNull);
@@ -771,7 +724,7 @@ void main() {
           walletCity: city,
           walletAmount: amount,
         );
-        final wallet = project([conflicting]).entries
+        final wallet = _projectBatches([conflicting]).entries
             .singleWhere((e) => e.source == ArchiveRecordKind.transaction);
         expect(wallet.journeyEvent!.role, JourneyEventRole.unknown);
         expect(wallet.journeyEvent!.applicationRecordId, isNull);
@@ -793,13 +746,10 @@ void main() {
           [conflict, railOnly],
           [railOnly, conflict],
         ]) {
-          final fares = project(captures)
+          final fares = _projectBatches(captures)
               .independentFares(ArchiveHistory.projectRecords(captures));
           expect(fares.values.expand((v) => v).map((f) => f.amount), [500]);
-          for (final fields in [
-            ArchiveExportOptions.defaultFields,
-            {ArchiveExportField.amount, ArchiveExportField.currency},
-          ]) {
+          for (final fields in _fieldSelections()) {
             final imported = await reimportArchiveFields(
               captures.last.decoded.rawJson,
               previousSnapshots: [
@@ -826,16 +776,13 @@ void main() {
           linkRail: railLink,
           linkCycle: !railLink,
         );
-        final projected = project([partial]);
+        final projected = _projectBatches([partial]);
         expect(
           projected.independentFares(ArchiveHistory.projectRecords([partial])),
           isEmpty,
           reason: 'linkRail=$railLink',
         );
-        for (final fields in [
-          ArchiveExportOptions.defaultFields,
-          {ArchiveExportField.amount, ArchiveExportField.currency},
-        ]) {
+        for (final fields in _fieldSelections()) {
           final imported = await reimportArchiveFields(
             partial.decoded.rawJson,
             fields: fields,
@@ -859,14 +806,11 @@ void main() {
         );
         final other = batch('unpaid');
         final captures = [paid, other];
-        final original = project(captures)
+        final original = _projectBatches(captures)
             .independentFares(ArchiveHistory.projectRecords(captures));
         expect(original, isEmpty);
         for (final (first, second) in [(paid, other), (other, paid)]) {
-          for (final fields in [
-            ArchiveExportOptions.defaultFields,
-            {ArchiveExportField.amount, ArchiveExportField.currency},
-          ]) {
+          for (final fields in _fieldSelections()) {
             final imported = await reimportArchiveFields(
               second.decoded.rawJson,
               previousSnapshots: [first.decoded.rawJson],
@@ -898,10 +842,7 @@ void main() {
         ([onlyRail, onlyCycle, paired], 500),
         ([onlyRail, onlyCycle], 1000),
       ]) {
-        for (final fields in [
-          ArchiveExportOptions.defaultFields,
-          {ArchiveExportField.amount, ArchiveExportField.currency},
-        ]) {
+        for (final fields in _fieldSelections()) {
           final imported = await reimportArchiveFields(
             reads.last,
             previousSnapshots: reads.take(reads.length - 1).toList(),
@@ -924,22 +865,8 @@ void main() {
 
   test('归档独立1E公交以两端余额差校验下车后余额', () {
     final events = _project([
-      _balanceProcessAt(
-        2,
-        type: 3,
-        minute: 0,
-        amount: 0,
-        balance: 10000,
-        app: 2,
-      ),
-      _balanceProcessAt(
-        1,
-        type: 4,
-        minute: 10,
-        amount: 300,
-        balance: 9700,
-        app: 2,
-      ),
+      _balanceAt(2, _busEntry),
+      _balanceAt(1, _busExit),
     ]);
     final journey = projectJourneys(events).single;
     expect(journey.state, JourneyState.completed);
@@ -950,55 +877,14 @@ void main() {
 
   test('归档公交余额差不能越过批次币种缺槽或不可靠来源', () {
     final invalidEntries = [
-      _balanceProcessAt(
-        2,
-        type: 3,
-        minute: 0,
-        amount: 0,
-        balance: 10000,
-        app: 2,
-        batch: 'other-capture',
-      ),
-      _balanceProcessAt(
-        2,
-        type: 3,
-        minute: 0,
-        amount: 0,
-        balance: 10000,
-        app: 2,
-        context: _context(currency: 'HKD'),
-      ),
-      _balanceProcessAt(
-        3,
-        type: 3,
-        minute: 0,
-        amount: 0,
-        balance: 10000,
-        app: 2,
-      ),
-      _balanceProcessAt(
-        2,
-        type: 3,
-        minute: 0,
-        amount: 0,
-        balance: 10000,
-        app: 2,
-        reliable: false,
-      ),
+      _balanceAt(2, _busEntry, batch: 'other-capture'),
+      _balanceAt(2, _busEntry, context: _context(currency: 'HKD')),
+      _balanceAt(3, _busEntry),
+      _balanceAt(2, _busEntry, reliable: false),
     ];
     for (final entry in invalidEntries) {
       final journeys = projectJourneys(
-        _project([
-          entry,
-          _balanceProcessAt(
-            1,
-            type: 4,
-            minute: 10,
-            amount: 300,
-            balance: 9700,
-            app: 2,
-          ),
-        ]),
+        _project([entry, _balanceAt(1, _busExit)]),
       );
       expect(journeys, hasLength(2));
       expect(
@@ -1012,22 +898,8 @@ void main() {
     for (final (entryAmount, exitBalance) in [(0, 9800), (100, 9700)]) {
       final journey = projectJourneys(
         _project([
-          _balanceProcessAt(
-            2,
-            type: 3,
-            minute: 0,
-            amount: entryAmount,
-            balance: 10000,
-            app: 2,
-          ),
-          _balanceProcessAt(
-            1,
-            type: 4,
-            minute: 10,
-            amount: 300,
-            balance: exitBalance,
-            app: 2,
-          ),
+          _balanceAt(2, _busEntry, amount: entryAmount),
+          _balanceAt(1, _busExit, balance: exitBalance),
         ]),
       ).single;
       expect(journey.state, JourneyState.completed);
@@ -1037,9 +909,9 @@ void main() {
 
   test('归档轨道扣款前记录余额由更晚相邻1E零金额进站局部校验', () {
     final records = [
-      _balanceProcessAt(3, type: 3, minute: 0, amount: 0, balance: 10000),
-      _balanceProcessAt(2, type: 4, minute: 10, amount: 300, balance: 10000),
-      _balanceProcessAt(1, type: 3, minute: 20, amount: 0, balance: 9700),
+      _balanceAt(3, _railEntry),
+      _balanceAt(2, _railExit),
+      _balanceAt(1, _nextRailEntry),
     ];
     final before = jsonEncode(records.map((record) => record.fields).toList());
     final journeys = projectJourneys(_project(records));
@@ -1070,24 +942,8 @@ void main() {
       });
       final journey = projectJourneys(
         _project([
-          _balanceProcessAt(
-            2,
-            type: 3,
-            minute: 0,
-            amount: 0,
-            balance: 10000,
-            app: 2,
-            context: context,
-          ),
-          _balanceProcessAt(
-            1,
-            type: 4,
-            minute: 10,
-            amount: 300,
-            balance: 9700,
-            app: 2,
-            context: context,
-          ),
+          _balanceAt(2, _busEntry, context: context),
+          _balanceAt(1, _busExit, context: context),
         ]),
       ).single;
       expect(journey.balanceAfterText, isNull, reason: '$observation');
@@ -1096,10 +952,7 @@ void main() {
 
   test('归档两端1E余额相等但没有局部锚时不猜扣款后余额', () {
     final journey = projectJourneys(
-      _project([
-        _balanceProcessAt(2, type: 3, minute: 0, amount: 0, balance: 10000),
-        _balanceProcessAt(1, type: 4, minute: 10, amount: 300, balance: 10000),
-      ]),
+      _project([_balanceAt(2, _railEntry), _balanceAt(1, _railExit)]),
     ).single;
     expect(journey.state, JourneyState.completed);
     expect(journey.balanceAfterText, isNull);
@@ -1107,55 +960,17 @@ void main() {
 
   test('归档局部余额锚不跨批次币种缺槽或不可靠来源', () {
     final invalidAnchors = [
-      _balanceProcessAt(
-        2,
-        type: 3,
-        minute: 20,
-        amount: 0,
-        balance: 9700,
-        batch: 'other-capture',
-      ),
-      _balanceProcessAt(
-        2,
-        type: 3,
-        minute: 20,
-        amount: 0,
-        balance: 9700,
-        context: _context(currency: 'HKD'),
-      ),
-      _balanceProcessAt(1, type: 3, minute: 20, amount: 0, balance: 9700),
-      _balanceProcessAt(
-        2,
-        type: 3,
-        minute: 20,
-        amount: 0,
-        balance: 9700,
-        reliable: false,
-      ),
-      _balanceProcessAt(
-        2,
-        type: 3,
-        minute: 20,
-        amount: 0,
-        balance: 9700,
-        provenanceRaw: 'DEADBEEF',
-      ),
-      _balanceProcessAt(2, type: 3, minute: 20, amount: 100, balance: 9700),
-      _balanceProcessAt(2, type: 3, minute: 20, amount: 0, balance: 9800),
+      _balanceAt(2, _nextRailEntry, batch: 'other-capture'),
+      _balanceAt(2, _nextRailEntry, context: _context(currency: 'HKD')),
+      _balanceAt(1, _nextRailEntry),
+      _balanceAt(2, _nextRailEntry, reliable: false),
+      _balanceAt(2, _nextRailEntry, provenanceRaw: 'DEADBEEF'),
+      _balanceAt(2, _nextRailEntry, amount: 100),
+      _balanceAt(2, _nextRailEntry, balance: 9800),
     ];
     for (final anchor in invalidAnchors) {
       final journeys = projectJourneys(
-        _project([
-          _balanceProcessAt(4, type: 3, minute: 0, amount: 0, balance: 10000),
-          _balanceProcessAt(
-            3,
-            type: 4,
-            minute: 10,
-            amount: 300,
-            balance: 10000,
-          ),
-          anchor,
-        ]),
+        _project([_balanceAt(4, _railEntry), _balanceAt(3, _railExit), anchor]),
       );
       final completed = journeys.singleWhere(
         (journey) => journey.state == JourneyState.completed,
@@ -1167,10 +982,10 @@ void main() {
   test('归档局部锚的原始槽号在完整列表中重复时不推导余额', () {
     final journeys = projectJourneys(
       _project([
-        _balanceProcessAt(3, type: 3, minute: 0, amount: 0, balance: 10000),
-        _balanceProcessAt(2, type: 4, minute: 10, amount: 300, balance: 10000),
-        _balanceProcessAt(1, type: 3, minute: 20, amount: 0, balance: 9700),
-        _balanceProcessAt(1, type: 3, minute: 21, amount: 0, balance: 9700),
+        _balanceAt(3, _railEntry),
+        _balanceAt(2, _railExit),
+        _balanceAt(1, _nextRailEntry),
+        _balanceAt(1, _nextRailEntry, minute: 21),
       ]),
     );
     expect(
@@ -1184,8 +999,8 @@ void main() {
   test('归档出站和局部锚之间的已知交易阻断余额推导', () {
     final journeys = projectJourneys(
       _project([
-        _balanceProcessAt(3, type: 3, minute: 0, amount: 0, balance: 10000),
-        _balanceProcessAt(2, type: 4, minute: 10, amount: 300, balance: 10000),
+        _balanceAt(3, _railEntry),
+        _balanceAt(2, _railExit),
         _transaction(
           sequence: 80,
           minute: 15,
@@ -1198,7 +1013,7 @@ void main() {
             'balanceAfterIsRecorded': null,
           },
         ),
-        _balanceProcessAt(1, type: 3, minute: 20, amount: 0, balance: 9700),
+        _balanceAt(1, _nextRailEntry),
       ]),
     );
     expect(
@@ -1210,16 +1025,10 @@ void main() {
   });
 
   test('归档已有可靠交易后余额优先于过程余额关系', () {
-    final exit = _balanceProcessAt(
-      1,
-      type: 4,
-      minute: 10,
-      amount: 300,
-      balance: 9700,
-    );
+    final exit = _balanceAt(1, _railExit, balance: 9700);
     final journeys = projectJourneys(
       _project([
-        _balanceProcessAt(2, type: 3, minute: 0, amount: 0, balance: 10000),
+        _balanceAt(2, _railEntry),
         exit,
         _reportedTransaction(exit, extra: {'balanceAfterFen': 9600}),
       ]),
@@ -1230,24 +1039,7 @@ void main() {
   });
 
   test('旧版已保存1E重开即可校验余额且快照JSON原文不改写', () {
-    final captured = [
-      _balanceProcessAt(
-        2,
-        type: 3,
-        minute: 0,
-        amount: 0,
-        balance: 10000,
-        app: 2,
-      ),
-      _balanceProcessAt(
-        1,
-        type: 4,
-        minute: 10,
-        amount: 300,
-        balance: 9700,
-        app: 2,
-      ),
-    ];
+    final captured = [_balanceAt(2, _busEntry), _balanceAt(1, _busExit)];
     final savedJson = const JsonEncoder.withIndent('  ').convert({
       'v': 3,
       'parseVersion': 9,
@@ -1477,8 +1269,8 @@ void main() {
   });
 
   test('归档接入保留条目数量原始详情诊断对象及未改写快照', () {
-    final first = _transaction(status: '进站', sequence: 10, minute: 0);
-    final last = _transaction(status: '出站', sequence: 11, minute: 30);
+    final first = _entryTransaction();
+    final last = _exitTransaction();
     final before = jsonEncode([first.fields, last.fields]);
     final diagnosed = <ArchiveHistoryRecord>[];
     final projection = presentArchiveTrips([
@@ -1506,10 +1298,7 @@ void main() {
   });
 
   test('未知时区的捕获civil保留卡内钟面且同批次只做同钟面时长', () {
-    final events = _project([
-      _transaction(status: '进站', sequence: 10, minute: 0),
-      _transaction(status: '出站', sequence: 11, minute: 30),
-    ]);
+    final events = _project([_entryTransaction(), _exitTransaction()]);
     expect(events.last.endpoint.timeText, '08:00:00');
     expect(events.first.endpoint.timeText, '08:30:00');
     expect(events.last.payload.timeText, contains('时区未经核实'));
@@ -1522,18 +1311,8 @@ void main() {
 
   test('只有旧epoch且时区未知保留显示证据但不生成可配对时间', () {
     final events = _project([
-      _transaction(
-        status: '进站',
-        sequence: 10,
-        minute: 0,
-        extra: {'capturedTimes': null},
-      ),
-      _transaction(
-        status: '出站',
-        sequence: 11,
-        minute: 30,
-        extra: {'capturedTimes': null},
-      ),
+      _entryTransaction(extra: {'capturedTimes': null}),
+      _exitTransaction(extra: {'capturedTimes': null}),
     ]);
     expect(events.every((event) => event.endpoint.time == null), isTrue);
     expect(events.first.endpoint.timeText, contains('UTC'));
@@ -1545,17 +1324,11 @@ void main() {
     final context = _context(offset: 480);
     final start = DateTime.utc(2026, 10, 27);
     final events = _project([
-      _transaction(
-        status: '进站',
-        sequence: 10,
-        minute: 0,
+      _entryTransaction(
         context: context,
         extra: {'capturedTimes': null, 'time': start.millisecondsSinceEpoch},
       ),
-      _transaction(
-        status: '出站',
-        sequence: 11,
-        minute: 30,
+      _exitTransaction(
         context: context,
         extra: {
           'capturedTimes': null,
@@ -1571,20 +1344,14 @@ void main() {
   test('明确偏移跨午夜时日期坐标与卡内时分秒保持同一天', () {
     final context = _context(offset: 480);
     final events = _project([
-      _transaction(
-        status: '进站',
-        sequence: 10,
-        minute: 0,
+      _entryTransaction(
         context: context,
         extra: {
           'capturedTimes': null,
           'time': DateTime.utc(2026, 10, 26, 16, 10).millisecondsSinceEpoch,
         },
       ),
-      _transaction(
-        status: '出站',
-        sequence: 11,
-        minute: 30,
+      _exitTransaction(
         context: context,
         extra: {
           'capturedTimes': null,
@@ -1601,17 +1368,14 @@ void main() {
 
   test('旧isUtc字段与新basis字段的civil各自保留且不同schema不猜等价', () {
     final events = _project([
-      _transaction(
-        status: '进站',
-        sequence: 10,
-        minute: 0,
+      _entryTransaction(
         extra: {
           'capturedTimes': {
             'time': {'civil': '2026-10-27T08:00:00.000', 'isUtc': false},
           },
         },
       ),
-      _transaction(status: '出站', sequence: 11, minute: 30),
+      _exitTransaction(),
     ]);
     expect(events.last.endpoint.timeText, '08:00:00');
     expect(events.last.endpoint.time!.hour, 8);
@@ -1620,10 +1384,7 @@ void main() {
 
   test('UTC捕获和未知时区civil禁止仅凭相同钟面合并', () {
     final events = _project([
-      _transaction(
-        status: '进站',
-        sequence: 10,
-        minute: 0,
+      _entryTransaction(
         extra: {
           'capturedTimes': {
             'time': {
@@ -1634,7 +1395,7 @@ void main() {
           },
         },
       ),
-      _transaction(status: '出站', sequence: 11, minute: 30),
+      _exitTransaction(),
     ]);
     expect(events.last.endpoint.timeText, '08:00:00');
     expect(projectJourneys(events), hasLength(2));
@@ -1642,8 +1403,6 @@ void main() {
 
   test('零时间戳必须有有效的独立时钟才显示纪元日期，保留原字段和扣款', () {
     ArchiveHistoryRecord debit(Map<String, dynamic>? clock) => _transaction(
-      sequence: 1,
-      minute: 0,
       context: _context(offset: 480),
       extra: {
         'time': 0,
@@ -1699,51 +1458,33 @@ void main() {
     }
   });
 
-  test('非法civil日期不经过自动进位成为可配对日期', () {
+  void expectInvalidCapture(String civil) {
     final events = _project([
-      _transaction(
-        status: '进站',
-        sequence: 10,
-        minute: 0,
+      _entryTransaction(
         extra: {
           'capturedTimes': {
-            'time': {
-              'civil': '2026-02-30T08:00:00',
-              'basis': 'parser-local-unverified',
-            },
+            'time': {'civil': civil, 'basis': 'parser-local-unverified'},
           },
         },
       ),
     ]);
     expect(events.single.endpoint.time, isNull);
     expect(events.single.scopeKey, isNull);
+  }
+
+  test('非法civil日期不经过自动进位成为可配对日期', () {
+    expectInvalidCapture('2026-02-30T08:00:00');
   });
 
   test('矛盾UTC标记不被解释为有效captured时钟', () {
-    final events = _project([
-      _transaction(
-        status: '进站',
-        sequence: 10,
-        minute: 0,
-        extra: {
-          'capturedTimes': {
-            'time': {
-              'civil': '2026-10-27T08:00:00Z',
-              'basis': 'parser-local-unverified',
-            },
-          },
-        },
-      ),
-    ]);
-    expect(events.single.endpoint.time, isNull);
-    expect(events.single.scopeKey, isNull);
+    expectInvalidCapture('2026-10-27T08:00:00Z');
   });
 
   test('超范围捕获偏移不能作为两个记录相同的有效时间上下文', () {
     final context = _context(offset: 1500);
     final events = _project([
-      _transaction(status: '进站', sequence: 10, minute: 0, context: context),
-      _transaction(status: '出站', sequence: 11, minute: 30, context: context),
+      _entryTransaction(context: context),
+      _exitTransaction(context: context),
     ]);
     expect(events.every((event) => event.scopeKey == null), isTrue);
     expect(projectJourneys(events), hasLength(2));
@@ -1759,34 +1500,24 @@ void main() {
   ]) {
     test('$name禁止连续序号跨范围配对', () {
       final events = _project([
-        _transaction(status: '进站', sequence: 10, minute: 0),
-        _transaction(status: '出站', sequence: 11, minute: 30, context: context),
+        _entryTransaction(),
+        _exitTransaction(context: context),
       ]);
       expect(projectJourneys(events), hasLength(2));
     });
   }
 
   test('批次来源以集合交集建立关系且不跨无关读取配对', () {
-    final start = _transaction(
-      status: '进站',
-      sequence: 10,
-      minute: 0,
-      batches: ['read-a', 'read-common'],
-    );
+    final start = _entryTransaction(batches: ['read-a', 'read-common']);
     final shared = _project([
       start,
-      _transaction(
-        status: '出站',
-        sequence: 11,
-        minute: 30,
-        batches: ['read-common', 'read-b'],
-      ),
+      _exitTransaction(batches: ['read-common', 'read-b']),
     ]);
     expect(shared.last.sourceIds, {'read-a', 'read-common'});
     expect(projectJourneys(shared), hasLength(1));
     final separate = _project([
       start,
-      _transaction(status: '出站', sequence: 11, minute: 30, batches: ['read-c']),
+      _exitTransaction(batches: ['read-c']),
     ]);
     expect(projectJourneys(separate), hasLength(2));
   });
@@ -1834,11 +1565,11 @@ void main() {
 
   test('已保存唯一1A关联使隐藏两侧的非连续交易可组成同一行程', () {
     final application = _application(ArchiveRecordKind.rail);
-    final projection = presentArchiveTrips([
+    final projection = presentRecordsOnly([
       _linkedTransaction(application, entry: true),
       _linkedTransaction(application, entry: false),
       application,
-    ], onDiagnostics: (_) {});
+    ]);
     expect(projection.entries, hasLength(2));
     expect(projection.processRecordCount, 0);
     expect(projection.mergedRecordCount, 1);
@@ -2070,20 +1801,7 @@ void main() {
   });
 
   test('公交1A字节站号可转十进制但原始码与金额仍保存在详情', () {
-    final events = _project([
-      _application(
-        ArchiveRecordKind.bus,
-        extra: {
-          'entryStationName': null,
-          'exitStationName': null,
-          'entryStationCode': '0A',
-          'exitStationCode': '11',
-          'entryLineCode': '0001',
-          'exitLineCode': '0001',
-          'amountFen': 250,
-        },
-      ),
-    ]);
+    final events = _project([_busWithoutNames('0A', '11')]);
     expect(events.last.endpoint.station, '站点10');
     expect(events.first.endpoint.station, '站点17');
     expect(events.first.payload.fields, contains(('上车站（原始）', '0A')));
@@ -2093,20 +1811,7 @@ void main() {
   });
 
   test('含0和F的合法公交站码不被误作全零或全FF占位', () {
-    final bus = _project([
-      _application(
-        ArchiveRecordKind.bus,
-        extra: {
-          'entryStationName': null,
-          'exitStationName': null,
-          'entryStationCode': '0F',
-          'exitStationCode': 'F0',
-          'entryLineCode': '0001',
-          'exitLineCode': '0001',
-          'amountFen': 250,
-        },
-      ),
-    ]);
+    final bus = _project([_busWithoutNames('0F', 'F0')]);
     expect(bus.last.endpoint.station, '站点15');
     expect(bus.first.endpoint.station, '站点240');
     final process = _project([
@@ -2173,12 +1878,7 @@ void main() {
       ('future-parser-v2', 'future-parser-v2'),
     ]) {
       final events = _project([
-        _transaction(
-          status: '进站',
-          sequence: 10,
-          minute: 0,
-          extra: {'rideStatusSource': source},
-        ),
+        _entryTransaction(extra: {'rideStatusSource': source}),
       ]);
       expect(events.single.payload.fields, contains(('进出站依据', expected)));
     }
@@ -2194,7 +1894,7 @@ List<JourneyEvent<TripEntryInfo>> _events(
 
 List<JourneyEvent<TripEntryInfo>> _project(
   List<ArchiveHistoryRecord> records,
-) => _events(presentArchiveTrips(records, onDiagnostics: (_) {}).entries);
+) => _events(presentRecordsOnly(records).entries);
 
 ArchiveContext _context({
   String application = 'wallet-01',
@@ -2236,8 +1936,8 @@ Map<String, dynamic> _civil(String time) => {
 
 ArchiveHistoryRecord _transaction({
   String? status,
-  required int sequence,
-  required int minute,
+  int sequence = 1,
+  int minute = 0,
   ArchiveContext? context,
   List<String> batches = const ['capture-1'],
   int parseVersion = 8,
@@ -2376,18 +2076,36 @@ ArchiveHistoryRecord _processAt(
 
 // Serialize real 1E payloads so captured balance fields and provenance bytes
 // agree. These fixtures carry no card identity and require no live reread.
-ArchiveHistoryRecord _balanceProcessAt(
-  int slot, {
-  required int type,
-  required int minute,
-  required int amount,
-  required int balance,
-  int app = 1,
+typedef _BalanceSample = ({
+  int app,
+  int type,
+  int minute,
+  int amount,
+  int balance,
+});
+
+const _busEntry = (app: 2, type: 3, minute: 0, amount: 0, balance: 10000);
+const _busExit = (app: 2, type: 4, minute: 10, amount: 300, balance: 9700);
+const _railEntry = (app: 1, type: 3, minute: 0, amount: 0, balance: 10000);
+const _railExit = (app: 1, type: 4, minute: 10, amount: 300, balance: 10000);
+const _nextRailEntry = (app: 1, type: 3, minute: 20, amount: 0, balance: 9700);
+
+ArchiveHistoryRecord _balanceAt(
+  int slot,
+  _BalanceSample sample, {
+  int? minute,
+  int? amount,
+  int? balance,
   String batch = 'capture-1',
   ArchiveContext? context,
   bool reliable = true,
   String? provenanceRaw,
 }) {
+  final type = sample.type;
+  final app = sample.app;
+  minute ??= sample.minute;
+  amount ??= sample.amount;
+  balance ??= sample.balance;
   final bytes = _reportedBytes(_reportedCycles[9]!)
     ..[0] = type
     ..[9] = app;
@@ -2569,3 +2287,71 @@ ArchiveHistoryRecord _reportedBusApplication() {
     },
   });
 }
+
+ArchiveHistoryRecord _entryTransaction({
+  ArchiveContext? context,
+  List<String> batches = const ['capture-1'],
+  Map<String, dynamic> extra = const {},
+}) => _transaction(
+  status: '进站',
+  sequence: 10,
+  minute: 0,
+  context: context,
+  batches: batches,
+  extra: extra,
+);
+
+ArchiveHistoryRecord _exitTransaction({
+  ArchiveContext? context,
+  List<String> batches = const ['capture-1'],
+  Map<String, dynamic> extra = const {},
+}) => _transaction(
+  status: '出站',
+  sequence: 11,
+  minute: 30,
+  context: context,
+  batches: batches,
+  extra: extra,
+);
+
+ArchiveHistoryRecord _busWithoutNames(String entryCode, String exitCode) =>
+    _application(
+      ArchiveRecordKind.bus,
+      extra: {
+        'entryStationName': null,
+        'exitStationName': null,
+        'entryStationCode': entryCode,
+        'exitStationCode': exitCode,
+        'entryLineCode': '0001',
+        'exitLineCode': '0001',
+        'amountFen': 250,
+      },
+    );
+
+ArchiveBatchEvidence _decodedBatch(
+  String id,
+  int readAt,
+  CardSessionSnapshot snapshot,
+) {
+  final decoded = CardSessionSnapshot.decodeResult(snapshot.encode());
+  return ArchiveBatchEvidence(
+    id: id,
+    readAt: readAt,
+    storedParseVersion: snapshot.parseVersion,
+    origin: 'test',
+    timeSource: 'captured',
+    decoded: decoded,
+    issues: decoded.issues,
+  );
+}
+
+ArchiveTripProjection _projectBatches(List<ArchiveBatchEvidence> batches) =>
+    presentArchiveTrips(
+      ArchiveHistory.projectRecords(batches),
+      batches: batches,
+    );
+
+List<Set<ArchiveExportField>> _fieldSelections() => [
+  ArchiveExportOptions.defaultFields,
+  {ArchiveExportField.amount, ArchiveExportField.currency},
+];

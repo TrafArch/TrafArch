@@ -17,6 +17,8 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_match
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 
+import 'support/reader_apdu.dart';
+
 /// 驱动新模块 TU 单元完成一次识读（等价原 TUnionParser.parse()，
 /// APDU 序列完全一致；老模块已移除，测试改为直接调用单元）。
 Future<ParsedCard?> _parseTu(LocalTransceive link) async {
@@ -30,21 +32,23 @@ Future<ParsedCard?> _parseTu(LocalTransceive link) async {
 
 void main() {
   group('交通联合（TU）解析管道', () {
-    test('1E 模板中已观察到重复首条时逐一确认，不过早判断回卷', () async {
-      final first = _cycleProcessRecord();
-      final second = [...first]..[0x1F] = 0x41;
+    Future<List<TUnionProcessRecord>> confirmCycleSlots({required bool gap}) {
+      final (first, second) = _cyclePair();
       final third = [...first]..[0x1F] = 0x42;
-      final body = [...first, ...first, ...second];
-      final link = _baseLink();
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, _sw9000([0x70, 0x81, body.length, ...body]));
-      for (final slot in [first, first, second, third]) {
-        link.enqueue(0xB2, _sw9000(slot));
-      }
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      final parsed = (await _parseTu(link.call))!;
-      final records = parsed.transitProcessRecords.where((r) => r.sfi == 0x1E);
+      final middle = gap ? List.filled(48, 0) : first;
+      final body = [...first, ...middle, ...second];
+      return _readCycles([
+        [0x70, 0x81, body.length, ...body],
+        first,
+        middle,
+        second,
+        third,
+        null,
+      ]);
+    }
+
+    test('1E 模板中已观察到重复首条时逐一确认，不过早判断回卷', () async {
+      final records = await confirmCycleSlots(gap: false);
       expect(records.map((r) => r.recordNumber), [1, 2, 3, 4]);
       expect(records.every((r) => r.recordNumberIsReliable), isTrue);
       expect(records.map((r) => r.trip!.time.second), [40, 40, 41, 42]);
@@ -52,52 +56,25 @@ void main() {
 
     test('1E 模板外壳恰好48字节但正文不足时不确认物理槽', () async {
       final short = [0x70, 46, ..._cycleProcessRecord().take(46)];
-      final link = _baseLink();
-      for (var i = 0; i < 3; i++) {
-        link.enqueue(0xB2, const [0x6A, 0x83]);
-      }
-      link.enqueue(0xB2, _sw9000(short));
-      final parsed = (await _parseTu(link.call))!;
-      final record = parsed.transitProcessRecords
-          .where((r) => r.sfi == 0x1E)
-          .single;
+      final record = (await _readCycles([null, short])).single;
       expect(record.raw, short);
       expect(record.trip, isNull);
       expect(record.recordNumberIsReliable, isFalse);
     });
 
     test('1E 模板批量后从真实P1补读，空槽不被人工编号覆盖', () async {
-      final first = _cycleProcessRecord();
-      final second = [...first]..[0x1F] = 0x41;
-      final third = [...first]..[0x1F] = 0x42;
-      final body = [...first, ...List.filled(48, 0), ...second];
-      final link = _baseLink();
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, _sw9000([0x70, 0x81, body.length, ...body]));
-      for (final slot in [first, List.filled(48, 0), second, third]) {
-        link.enqueue(0xB2, _sw9000(slot));
-      }
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      final parsed = (await _parseTu(link.call))!;
-      final records = parsed.transitProcessRecords.where((r) => r.sfi == 0x1E);
+      final records = await confirmCycleSlots(gap: true);
       expect(records.map((r) => r.recordNumber), [1, 3, 4]);
       expect(records.every((r) => r.recordNumberIsReliable), isTrue);
       expect(records.map((r) => r.trip!.time.second), [40, 41, 42]);
     });
 
     test('1E 逐条意外返回多记录时保留原文，不伪造单槽行程', () async {
-      final first = _cycleProcessRecord();
-      final second = [...first]..[0x1F] = 0x41;
-      final link = _baseLink();
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, _sw9000([...first, ...second]));
-      final parsed = (await _parseTu(link.call))!;
-      final record = parsed.transitProcessRecords
-          .where((r) => r.sfi == 0x1E)
-          .single;
+      final (first, second) = _cyclePair();
+      final record = (await _readCycles([
+        null,
+        [...first, ...second],
+      ])).single;
       expect(record.raw, [...first, ...second]);
       expect(record.trip, isNull);
       expect(record.recordNumberIsReliable, isFalse);
@@ -110,22 +87,12 @@ void main() {
             _cycleProcessRecord()..[0x1F] = _bcd('${i + 10}').single,
         ];
         slots[1] = List.filled(48, 0);
-        final link = _baseLink();
-        link.enqueue(0xB2, const [0x6A, 0x83]);
-        link.enqueue(0xB2, const [0x6A, 0x83]);
-        link.enqueue(0xB2, _sw9000(slots.take(5).expand((r) => r).toList()));
-        for (final slot in slots.skip(5)) {
-          link.enqueue(0xB2, _sw9000(slot));
-        }
-        link.enqueue(0xB2, const [0x6A, 0x83]);
         final requests = <int>[];
-        final parsed = (await _parseTu((apdu) async {
-          if (apdu[1] == 0xB2 && apdu[3] == 0xF4) requests.add(apdu[2]);
-          return link.call(apdu);
-        }))!;
-        final records = parsed.transitProcessRecords.where(
-          (r) => r.sfi == 0x1E,
-        );
+        final records = await _readCycles([
+          slots.take(5).expand((r) => r).toList(),
+          ...slots.skip(5),
+          null,
+        ], requests: requests);
         expect(records.map((r) => r.recordNumber), [
           1,
           for (var i = 3; i <= count; i++) i,
@@ -140,37 +107,24 @@ void main() {
     }
 
     test('1E 批量后的卡片回卷停止且不重复添加第一条', () async {
-      final first = _cycleProcessRecord();
-      final second = [...first]..[0x1F] = 0x41;
-      final link = _baseLink();
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, _sw9000([...first, ...second]));
-      link.enqueue(0xB2, _sw9000(first));
+      final (first, second) = _cyclePair();
       final requests = <int>[];
-      final parsed = (await _parseTu((apdu) async {
-        if (apdu[1] == 0xB2 && apdu[3] == 0xF4) requests.add(apdu[2]);
-        return link.call(apdu);
-      }))!;
-      expect(
-        parsed.transitProcessRecords.where((r) => r.sfi == 0x1E),
-        hasLength(2),
-      );
+      final records = await _readCycles([
+        [...first, ...second],
+        first,
+      ], requests: requests);
+      expect(records, hasLength(2));
       expect(requests, [3]);
     });
 
     test('1E 补读通信中断仍保留批量和已经成功的后续槽', () async {
-      final first = _cycleProcessRecord();
-      final second = [...first]..[0x1F] = 0x41;
-      final link = _baseLink();
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, _sw9000(first));
+      final (first, second) = _cyclePair();
+      final link = _cycleLink([first]);
       final tu = CommonUnitTu(
         ApduExchange(
           transceive: (apdu) async {
             if (apdu[1] == 0xB2 && apdu[3] == 0xF4) {
-              if (apdu[2] == 2) return _sw9000(second);
+              if (apdu[2] == 2) return sw9000(second);
               throw StateError('simulated physical disconnect');
             }
             return link.call(apdu);
@@ -192,17 +146,11 @@ void main() {
     });
 
     test('1E模板重编号保留读取结果但不得作为原始连续槽位证据', () async {
-      final link = _baseLink();
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      final first = _cycleProcessRecord();
-      final second = [...first]..[0x1F] = 0x41;
+      final (first, second) = _cyclePair();
       final body = [...first, ...List.filled(48, 0), ...second];
-      link.enqueue(0xB2, _sw9000([0x70, 0x81, body.length, ...body]));
-      final parsed = await _parseTu(link.call);
-      final records = parsed!.transitProcessRecords
-          .where((r) => r.sfi == 0x1E)
-          .toList();
+      final records = await _readCycles([
+        [0x70, 0x81, body.length, ...body],
+      ]);
       expect(records, hasLength(2));
       expect(records.every((record) => !record.recordNumberIsReliable), isTrue);
       expect(records[0].trip!.time.second, 40);
@@ -221,11 +169,11 @@ void main() {
           final link = _baseLink(
             b2Response: individual
                 ? [0x6A, 0x83]
-                : _sw9000(slots.expand((r) => r).toList()),
+                : sw9000(slots.expand((r) => r).toList()),
           );
           if (individual) {
             for (final slot in slots) {
-              link.enqueue(0xB2, _sw9000(slot));
+              link.enqueue(0xB2, sw9000(slot));
             }
             link.enqueue(0xB2, [0x6A, 0x83]);
           }
@@ -245,6 +193,18 @@ void main() {
         });
       }
     }
+    Future<ParsedCard> bulkTransactions(List<int> data) async =>
+        (await _parseTu(_baseLink(b2Response: sw9000(data)).call))!;
+
+    void expectBrokenChain(ParsedCard parsed) {
+      expect(
+        reconstructTransactionBalances(
+          parsed.transactions,
+          openingBalanceFen: 10000,
+        ).map((b) => b?.fen),
+        [10000, null],
+      );
+    }
 
     for (final stamp in [
       [0x20, 0x24, 0x02, 0x30, 0x08, 0x30, 0x00],
@@ -256,23 +216,13 @@ void main() {
     ]) {
       test('非法时间 $stamp 不归零/归一化且保留槽位缺口', () async {
         final bad = _record(seq: 2)..setRange(16, 23, stamp);
-        final parsed = (await _parseTu(
-          _baseLink(
-            b2Response: _sw9000([
-              ..._record(seq: 3, day: 3),
-              ...bad,
-              ..._record(),
-            ]),
-          ).call,
-        ))!;
+        final parsed = await bulkTransactions([
+          ..._record(seq: 3, day: 3),
+          ...bad,
+          ..._record(),
+        ]);
         expect(parsed.transactions.map((t) => t.recordNumber), [1, 3]);
-        expect(
-          reconstructTransactionBalances(
-            parsed.transactions,
-            openingBalanceFen: 10000,
-          ).map((b) => b?.fen),
-          [10000, null],
-        );
+        expectBrokenChain(parsed);
         expect(TUnionCodec.parseBcdDateTime(stamp), isNull);
       });
     }
@@ -287,21 +237,11 @@ void main() {
 
     for (final olderSequence in [3, 4, 0xFFFF]) {
       test('APDU 异时重复/反向消费序号 $olderSequence 中断倒推', () async {
-        final parsed = (await _parseTu(
-          _baseLink(
-            b2Response: _sw9000([
-              ..._record(seq: 3, day: 2),
-              ..._record(seq: olderSequence),
-            ]),
-          ).call,
-        ))!;
-        expect(
-          reconstructTransactionBalances(
-            parsed.transactions,
-            openingBalanceFen: 10000,
-          ).map((b) => b?.fen),
-          [10000, null],
-        );
+        final parsed = await bulkTransactions([
+          ..._record(seq: 3, day: 2),
+          ..._record(seq: olderSequence),
+        ]);
+        expectBrokenChain(parsed);
       });
     }
 
@@ -313,7 +253,7 @@ void main() {
           queries.add(apdu);
           return apdu[2] == 0
               ? [0x6A, 0x82]
-              : _sw9000([0, 0, 0x27, 0x10, 0, 0, 0, 0]);
+              : sw9000([0, 0, 0x27, 0x10, 0, 0, 0, 0]);
         }
         return link.call(apdu);
       }))!;
@@ -330,19 +270,10 @@ void main() {
     });
 
     test('0x1E 整体读取的连续 70 模板保留两条完整记录', () async {
-      final link = _baseLink();
-      link.enqueue(0xB2, const [0x6A, 0x83]); // 1A record 1
-      link.enqueue(0xB2, const [0x6A, 0x83]); // 1A whole file
-      final first = _cycleProcessRecord();
-      final second = [...first]..[0x1F] = 0x41;
-      link.enqueue(
-        0xB2,
-        _sw9000([0x70, first.length, ...first, 0x70, second.length, ...second]),
-      );
-      final parsed = await _parseTu(link.call);
-      final records = parsed!.transitProcessRecords
-          .where((r) => r.sfi == 0x1E)
-          .toList();
+      final (first, second) = _cyclePair();
+      final records = await _readCycles([
+        [0x70, first.length, ...first, 0x70, second.length, ...second],
+      ]);
       expect(records, hasLength(2));
       expect(records[0].trip!.time.second, 40);
       expect(records[1].trip!.time.second, 41);
@@ -351,19 +282,10 @@ void main() {
     });
 
     test('0x1E 整个记录文件包一层 70 模板仍保留全部记录', () async {
-      final link = _baseLink();
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      link.enqueue(0xB2, const [0x6A, 0x83]);
-      final first = _cycleProcessRecord();
-      final second = [...first]..[0x1F] = 0x41;
-      link.enqueue(
-        0xB2,
-        _sw9000([0x70, first.length * 2, ...first, ...second]),
-      );
-      final parsed = await _parseTu(link.call);
-      final records = parsed!.transitProcessRecords
-          .where((r) => r.sfi == 0x1E)
-          .toList();
+      final (first, second) = _cyclePair();
+      final records = await _readCycles([
+        [0x70, first.length * 2, ...first, ...second],
+      ]);
       expect(records, hasLength(2));
       expect(records[1].trip!.time.second, 41);
     });
@@ -391,7 +313,7 @@ void main() {
     });
 
     test('70 模板包裹的交易记录可解码', () async {
-      final link = _baseLink(b2Response: _sw9000([0x70, 0x17, ..._record()]));
+      final link = _baseLink(b2Response: sw9000([0x70, 0x17, ..._record()]));
       final parsed = await _parseTu(link.call);
       expect(parsed, isNotNull);
       expect(parsed!.transactions, hasLength(1));
@@ -399,24 +321,19 @@ void main() {
     });
 
     test('全零记录被跳过', () async {
-      final link = _baseLink(
-        b2Response: _sw9000([
-          ...List.filled(23, 0),
-          ..._record(seq: 2, day: 2),
-        ]),
-      );
-      final parsed = await _parseTu(link.call);
-      expect(parsed!.transactions, hasLength(1));
+      final parsed = await bulkTransactions([
+        ...List.filled(23, 0),
+        ..._record(seq: 2, day: 2),
+      ]);
+      expect(parsed.transactions, hasLength(1));
       expect(parsed.transactions.first.sequence, 2);
     });
 
     test('0x18 充值交易（类型 0x02）按实测表解码为充值', () async {
-      final link = _baseLink(
-        b2Response: _sw9000(_record(amountFen: 5000, rawType: 0x02)),
+      final parsed = await bulkTransactions(
+        _record(amountFen: 5000, rawType: 0x02),
       );
-      final parsed = await _parseTu(link.call);
-
-      final txn = parsed!.transactions.single;
+      final txn = parsed.transactions.single;
       expect(txn.typeName, '充值');
       expect(txn.isRecharge, isTrue);
       expect(txn.isConsume, isFalse);
@@ -424,19 +341,14 @@ void main() {
     });
 
     test('过程记录：0x1A 变长记录与 0x1E 循环记录', () async {
-      final link = _ScriptedLink();
-      link.enqueue(0xA4, const [0x90, 0x00]); // 选择主文件 MF
-      link.enqueue(0xA4, _sw9000(const [])); // 选择电子钱包 AID
-      link.enqueue(0xB0, _sw9000(_publicFile()));
-      link.enqueue(0xB0, _sw9000(_holderFile()));
-      link.enqueue(0xB0, _sw9000(_managementFile()));
-      link.enqueue(0x5C, const [0x00, 0x00, 0x27, 0x10, 0x90, 0x00]);
-      link.enqueue(0xB2, _sw9000(_record())); // 0x18 交易明细整体读取
-      link.enqueue(0xB2, _sw9000(_varProcessRecord(0x01))); // 0x1A 记录 1
-      link.enqueue(0xB2, _sw9000(_varProcessRecord(0x02))); // 0x1A 记录 2
-      link.enqueue(0xB2, const [0x6A, 0x83]); // 0x1A 记录 3 未找到
-      link.enqueue(0xB2, _sw9000(_cycleProcessRecord())); // 0x1E 记录 1
-      link.enqueue(0xB2, const [0x6A, 0x83]); // 0x1E 记录 2 未找到
+      final link =
+          _baseLink(b2Response: sw9000(_record())) // 0x18 交易明细整体读取
+            ..records([
+              _varProcessRecord(0x01),
+              _varProcessRecord(0x02),
+              null, // 0x1A 记录 1、2，记录 3 未找到
+              _cycleProcessRecord(), null, // 0x1E 记录 1，记录 2 未找到
+            ]);
 
       final parsed = await _parseTu(link.call);
 
@@ -452,41 +364,16 @@ void main() {
       expect(records[2].sfi, 0x1E);
       expect(records[2].recordName, '循环记录 1');
 
-      final trip = records[2].trip;
-      expect(trip, isNotNull);
-      expect(trip!.typeName, 'EP 出站/下车/出场等');
-      expect(trip.appTypeCode, 0x01);
-      expect(trip.appTypeName, '城市轨道交通');
-      expect(trip.terminalId, '0000300089000340');
-      expect(trip.lineStationCode, '08001900300000');
-      expect(trip.amountFen, 500);
-      expect(trip.amountText, '5.00 元');
-      expect(trip.balanceFen, 3585);
-      expect(trip.balanceText, '35.85 元');
-      expect(trip.time, DateTime(2024, 12, 29, 14, 17, 40));
-      expect(trip.cityCode, '1000');
-      expect(trip.acquirerId, '01011000FFFFFFFF');
+      _expectCycleTrip(records[2].trip);
     });
 
-    test('0x1A 逐条读取不可用时，整体数据按 70 模板切分并解析记录 1/2', () async {
-      final link = _ScriptedLink();
-      link.enqueue(0xA4, const [0x90, 0x00]); // 选择主文件 MF
-      link.enqueue(0xA4, _sw9000(const [])); // 选择电子钱包 AID
-      link.enqueue(0xB0, _sw9000(_publicFile()));
-      link.enqueue(0xB0, _sw9000(_holderFile()));
-      link.enqueue(0xB0, _sw9000(_managementFile()));
-      link.enqueue(0x5C, const [0x00, 0x00, 0x27, 0x10, 0x90, 0x00]);
-      link.enqueue(0xB2, _sw9000([..._record(), ..._record(seq: 2, day: 2)]));
-      link.enqueue(0xB2, const [0x6A, 0x83]); // 0x1A 记录 1：逐条读取不支持
-      final rail = _railTransitRecord();
-      final bus = _busTransitRecord();
-      link.enqueue(
-        0xB2,
-        _sw9000([0x70, rail.length, ...rail, 0x70, bus.length, ...bus]),
-      ); // 0x1A 整体读取：70 模板拼接
-      link.enqueue(0xB2, const [0x6A, 0x83]); // 0x1E 整体读取失败
-      link.enqueue(0xB2, const [0x6A, 0x83]); // 0x1E 逐条读取失败
-
+    Future<void> expectWholeFile(
+      List<int> data, {
+      required bool template,
+    }) async {
+      final link = _baseLink(b2Response: template ? null : sw9000(_record()));
+      // 0x1A 记录 1 逐条读取不支持，改为整体读取。0x1E 整体和逐条读取均失败。
+      link.records([null, data, null, null]);
       final parsed = await _parseTu(link.call);
 
       expect(parsed, isNotNull);
@@ -497,23 +384,29 @@ void main() {
       expect(varRecords[0].recordNumber, 1);
       expect(varRecords[0].recordName, '城市轨道应用信息记录');
       expect(varRecords[0].railTransit, isNotNull);
-      // 记录头内的交易流水号仅用于结构探测，模型不产出该字段（见类注释）
-      expect(varRecords[0].railTransit!.entryTimeBcd, '20260808090602');
+      if (template) {
+        // 记录头内的交易流水号仅用于结构探测，模型不产出该字段（见类注释）
+        expect(varRecords[0].railTransit!.entryTimeBcd, '20260808090602');
+      }
       expect(varRecords[0].railTransit!.exitAmountFen, 300);
       expect(varRecords[1].recordNumber, 2);
       expect(varRecords[1].busTransit, isNotNull); // 完整格式头按记录体偏移解析
+    }
+
+    test('0x1A 逐条读取不可用时，整体数据按 70 模板切分并解析记录 1/2', () async {
+      final rail = _railTransitRecord();
+      final bus = _busTransitRecord();
+      await expectWholeFile([
+        0x70,
+        rail.length,
+        ...rail,
+        0x70,
+        bus.length,
+        ...bus,
+      ], template: true);
     });
 
     test('0x1A 逐条读取不可用时，完整格式整体数据按 27 记录头切分', () async {
-      final link = _ScriptedLink();
-      link.enqueue(0xA4, const [0x90, 0x00]); // 选择主文件 MF
-      link.enqueue(0xA4, _sw9000(const [])); // 选择电子钱包 AID
-      link.enqueue(0xB0, _sw9000(_publicFile()));
-      link.enqueue(0xB0, _sw9000(_holderFile()));
-      link.enqueue(0xB0, _sw9000(_managementFile()));
-      link.enqueue(0x5C, const [0x00, 0x00, 0x27, 0x10, 0x90, 0x00]);
-      link.enqueue(0xB2, _sw9000(_record())); // 0x18 交易明细整体读取
-      link.enqueue(0xB2, const [0x6A, 0x83]); // 0x1A 记录 1：逐条读取不支持
       final rail = _railFullRecord();
       final bus = [
         0x27,
@@ -523,23 +416,7 @@ void main() {
         ..._busTransitRecordFilled(),
         ...List.filled(26, 0x00),
       ];
-      link.enqueue(0xB2, _sw9000([...rail, ...bus])); // 0x1A 整体读取
-      link.enqueue(0xB2, const [0x6A, 0x83]); // 0x1E 整体读取失败
-      link.enqueue(0xB2, const [0x6A, 0x83]); // 0x1E 逐条读取失败
-
-      final parsed = await _parseTu(link.call);
-
-      expect(parsed, isNotNull);
-      final varRecords = parsed!.transitProcessRecords
-          .where((r) => r.sfi == 0x1A)
-          .toList();
-      expect(varRecords, hasLength(2));
-      expect(varRecords[0].recordNumber, 1);
-      expect(varRecords[0].recordName, '城市轨道应用信息记录');
-      expect(varRecords[0].railTransit, isNotNull);
-      expect(varRecords[0].railTransit!.exitAmountFen, 300);
-      expect(varRecords[1].recordNumber, 2);
-      expect(varRecords[1].busTransit, isNotNull); // 完整格式记录头命中，按偏移解析
+      await expectWholeFile([...rail, ...bus], template: false);
     });
   });
 
@@ -547,24 +424,10 @@ void main() {
     const parser = TUnionProcessParser();
 
     test('0x1E 循环记录按已知布局完整解码', () {
-      final trip = parser.parseCycleTrip(_cycleProcessRecord());
-
-      expect(trip, isNotNull);
-      expect(trip!.typeName, 'EP 出站/下车/出场等');
-      expect(trip.appTypeCode, 0x01);
-      expect(trip.appTypeName, '城市轨道交通');
-      expect(trip.terminalId, '0000300089000340');
-      expect(trip.lineStationCode, '08001900300000');
-      expect(trip.lineCode, '0800'); // [0A-10] 前 4 位
-      expect(trip.stationCode, '1900'); // 中间 4 位
-      expect(trip.operatorCode, '3000'); // 后 4 位（余 2 位不展示）
-      expect(trip.amountFen, 500);
-      expect(trip.amountText, '5.00 元');
-      expect(trip.balanceFen, 3585);
-      expect(trip.balanceText, '35.85 元');
-      expect(trip.time, DateTime(2024, 12, 29, 14, 17, 40));
-      expect(trip.cityCode, '1000');
-      expect(trip.acquirerId, '01011000FFFFFFFF');
+      _expectCycleTrip(
+        parser.parseCycleTrip(_cycleProcessRecord()),
+        checkSegments: true,
+      );
     });
 
     test('0x1E 交易类型与应用分类码按标准表解码', () {
@@ -591,39 +454,18 @@ void main() {
     });
 
     test('行程状态短名：轨道进/出站、公交上/下车与未收录类型', () {
-      expect(
-        parser.parseCycleTrip(_cycleProcessRecord())!.statusShortName,
-        '出站',
-      );
-      expect(
-        parser
-            .parseCycleTrip(_cycleProcessRecord()..[0] = 0x03)!
-            .statusShortName,
-        '进站',
-      );
+      String? status(List<int> data) =>
+          parser.parseCycleTrip(data)!.statusShortName;
+      expect(status(_cycleProcessRecord()), '出站');
+      expect(status(_cycleProcessRecord()..[0] = 0x03), '进站');
       final busEntry = _cycleProcessRecord()
         ..[0] = 0x03
         ..[9] = 0x02;
-      expect(parser.parseCycleTrip(busEntry)!.statusShortName, '上车');
-      expect(
-        parser
-            .parseCycleTrip(_cycleProcessRecord()..[9] = 0x02)!
-            .statusShortName,
-        '下车',
-      );
-      expect(
-        parser
-            .parseCycleTrip(_cycleProcessRecord()..[0] = 0x05)!
-            .statusShortName,
-        '单次消费',
-      );
+      expect(status(busEntry), '上车');
+      expect(status(_cycleProcessRecord()..[9] = 0x02), '下车');
+      expect(status(_cycleProcessRecord()..[0] = 0x05), '单次消费');
       // 未收录类型短名保持 null（展示层不替换，不猜测）
-      expect(
-        parser
-            .parseCycleTrip(_cycleProcessRecord()..[0] = 0x0B)!
-            .statusShortName,
-        isNull,
-      );
+      expect(status(_cycleProcessRecord()..[0] = 0x0B), isNull);
     });
 
     test('0x1E 未写入 / 过短 / 时间非法时返回 null（不猜测）', () {
@@ -897,7 +739,21 @@ void main() {
       expect(TerminalDecoder(rules).decode('123456789012'), isNull);
     });
   });
-
+  const fuzhouMetro = StationDataset(
+    file: 'Fujian/Fuzhou/metro-tu.csv',
+    cityCode: '3910',
+    system: 'tu',
+    kind: 'metro',
+    codes: {
+      '02': StationCodeEntry(code: '02', type: '地铁', line: '2号线'),
+      '0231': StationCodeEntry(
+        code: '0231',
+        type: '地铁',
+        line: '2号线',
+        station: '苏洋',
+      ),
+    },
+  );
   group('StationCodeTable 站点代码表', () {
     // 数据集顺序刻意让公交在前、地铁在后，验证冲突时按类别优先级取地铁。
     final table = StationCodeTable.fromDatasets(const [
@@ -915,21 +771,7 @@ void main() {
           ),
         },
       ),
-      StationDataset(
-        file: 'Fujian/Fuzhou/metro-tu.csv',
-        cityCode: '3910',
-        system: 'tu',
-        kind: 'metro',
-        codes: {
-          '02': StationCodeEntry(code: '02', type: '地铁', line: '2号线'),
-          '0231': StationCodeEntry(
-            code: '0231',
-            type: '地铁',
-            line: '2号线',
-            station: '苏洋',
-          ),
-        },
-      ),
+      fuzhouMetro,
       StationDataset(
         file: 'Guangdong/Guangzhou/bus-yct.csv',
         system: 'yct',
@@ -1010,23 +852,7 @@ void main() {
           },
         ],
       }),
-      stationCodes: StationCodeTable.fromDatasets(const [
-        StationDataset(
-          file: 'Fujian/Fuzhou/metro-tu.csv',
-          cityCode: '3910',
-          system: 'tu',
-          kind: 'metro',
-          codes: {
-            '02': StationCodeEntry(code: '02', type: '地铁', line: '2号线'),
-            '0231': StationCodeEntry(
-              code: '0231',
-              type: '地铁',
-              line: '2号线',
-              station: '苏洋',
-            ),
-          },
-        ),
-      ]),
+      stationCodes: StationCodeTable.fromDatasets(const [fuzhouMetro]),
     );
 
     for (final source in ['1E', '1A']) {
@@ -1036,16 +862,6 @@ void main() {
         final process = source == '1E'
             ? _entryRecord(time: older)
             : _railEntryRecord(time: older);
-        final parsed = ParsedCard(
-          parserName: 'reused terminal',
-          info: const TUnionCardInfo(cityCode: '3910'),
-          transactions: [
-            _txn(seq: 2, time: newer, amountFen: 500, rawType: 9),
-            _txn(seq: 1, time: older, amountFen: 0, rawType: 9),
-          ],
-          transitProcessRecords: [process],
-          selectedAidHex: 'A000000632010105',
-        );
         // The raw terminals differ between 0x18 and the transit application;
         // make the reusable POS explicit without changing either timestamp.
         final withPos = source == '1E'
@@ -1078,17 +894,17 @@ void main() {
                   entryStationId: process.railTransit!.entryStationId,
                 ),
               );
-        final trips = AnalysisEngine(kb)
-            .analyze(
-              ParsedCard(
-                parserName: parsed.parserName,
-                info: parsed.info,
-                transactions: parsed.transactions,
-                transitProcessRecords: [withPos],
-                selectedAidHex: parsed.selectedAidHex,
-              ),
-            )
-            .trips;
+        final card = ParsedCard(
+          parserName: 'reused terminal',
+          info: const TUnionCardInfo(cityCode: '3910'),
+          transactions: [
+            _txn(seq: 2, time: newer, amountFen: 500, rawType: 9),
+            _txn(seq: 1, time: older, amountFen: 0, rawType: 9),
+          ],
+          transitProcessRecords: [withPos],
+          selectedAidHex: 'A000000632010105',
+        );
+        final trips = AnalysisEngine(kb).analyze(card).trips;
         expect(trips.first.isEntry, isFalse);
         expect(trips.first.displayProcessKey, isNull);
         expect(trips.first.displayApplicationKey, isNull);
@@ -1103,25 +919,50 @@ void main() {
       });
     }
 
+    test('卡前缀旧文档兼容 name，合并条目只认 cardName，发卡方反查保留首条', () {
+      const rows = [
+        {'prefix': '00001234', 'cardName': '甲', 'issuer': '00110022'},
+        {'prefix': '00001234', 'cardName': '乙', 'issuer': '00110022'},
+        {'prefix': '00005678', 'name': '旧名称'},
+      ];
+      final legacy = CardPrefixTable.fromJson(rows);
+      final merged = CardPrefixTable.fromMergedEntries(rows);
+      expect(legacy.lookup('00005678')?.cardName, '旧名称');
+      expect(merged.lookup('00005678'), isNull);
+      for (final table in [legacy, merged]) {
+        expect(table.lookup('00001234')?.cardName, '乙');
+        expect(table.lookupByIssuerId('00110022')?.cardName, '甲');
+      }
+    });
+
     test('卡片名称：发卡机构标识前 8 位反查卡前缀库', () {
+      String? issuerName(String id) =>
+          kb.cardPrefixes.lookupByIssuerId(id)?.cardName;
       // 前 8 位为发卡机构代码（issuer 字段）→ 直接命中
-      expect(
-        kb.cardPrefixes.lookupByIssuerId('01283910AABBCCDD')?.cardName,
-        '福路通·榕城通',
-      );
+      expect(issuerName('01283910AABBCCDD'), '福路通·榕城通');
       // 小写、带分隔符同样可识别
-      expect(
-        kb.cardPrefixes.lookupByIssuerId('01283910-aabb-ccdd')?.cardName,
-        '福路通·榕城通',
-      );
+      expect(issuerName('01283910-aabb-ccdd'), '福路通·榕城通');
       // 前 8 位为 IIN（31 开头）→ 回退按 prefix 字段命中
-      expect(
-        kb.cardPrefixes.lookupByIssuerId('31050600AABBCCDD')?.cardName,
-        '福路通·榕城通',
-      );
+      expect(issuerName('31050600AABBCCDD'), '福路通·榕城通');
       expect(kb.cardPrefixes.lookupByIssuerId('1122334455667788'), isNull);
       expect(kb.cardPrefixes.lookupByIssuerId(null), isNull);
     });
+
+    CardAnalysisResult analyzeWallet({
+      TUnionCardInfo info = const TUnionCardInfo(),
+      List<TUnionTransaction>? transactions,
+      List<TUnionProcessRecord> processes = const [],
+      KnowledgeBase? knowledge,
+    }) {
+      final wallet = _walletCard(
+        transactions ??
+            [_txn(seq: 1, time: DateTime(2024, 5, 1), amountFen: 200)],
+        info: info,
+        processes: processes,
+      );
+      return AnalysisEngine(knowledge ?? kb)
+          .analyze(wallet, now: DateTime(2026, 10, 7));
+    }
 
     test('指纹 + 城市码证据融合', () {
       final engine = AnalysisEngine(kb);
@@ -1142,9 +983,7 @@ void main() {
     });
 
     test('证据冲突产生异常；过期卡片符合性判定失败', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
+      final result = analyzeWallet(
         info: TUnionCardInfo(
           issuerId: '1122334455667788',
           cityCode: '1100',
@@ -1152,12 +991,7 @@ void main() {
           expireDate: DateTime(2024, 12, 31),
           balanceFen: 10000,
         ),
-        transactions: [
-          _txn(seq: 1, time: DateTime(2024, 5, 1), amountFen: 200),
-        ],
-        selectedAidHex: 'A000000632010105',
       );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
 
       expect(
         result.anomalies.any((a) => a.code == 'identity-conflict'),
@@ -1177,25 +1011,17 @@ void main() {
     });
 
     test('行程按时间倒序排列', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(),
+      final result = analyzeWallet(
         transactions: [
           _txn(seq: 1, time: DateTime(2024, 5, 1), amountFen: 100),
           _txn(seq: 2, time: DateTime(2024, 6, 1), amountFen: 200),
         ],
-        selectedAidHex: 'A000000632010105',
       );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
       expect(result.trips.first.time, DateTime(2024, 6, 1));
     });
 
     test('充值交易：行程保留充值类型，金额按收入展示（+）', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(),
+      final result = analyzeWallet(
         transactions: [
           _txn(
             seq: 1,
@@ -1204,9 +1030,7 @@ void main() {
             rawType: 0x02,
           ),
         ],
-        selectedAidHex: 'A000000632010105',
       );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
 
       final trip = result.trips.single;
       expect(trip.typeName, '充值');
@@ -1230,10 +1054,8 @@ void main() {
           time: processTime,
           terminalId: '0000300089000340',
         );
-        final card = ParsedCard(
-          parserName: 't',
-          info: const TUnionCardInfo(),
-          transactions: [
+        final card = _walletCard(
+          [
             _txn(
               seq: 2,
               time: time,
@@ -1249,8 +1071,7 @@ void main() {
               terminalId: walletPos,
             ),
           ],
-          transitProcessRecords: [boarding, load, side],
-          selectedAidHex: 'A000000632010105',
+          processes: [boarding, load, side],
         );
         final trips = AnalysisEngine(kb).analyze(card).trips;
         final recharge = trips.first;
@@ -1270,47 +1091,45 @@ void main() {
     test('只有充值过程时，同秒消费不占用后续充值的 1E 记录', () {
       final time = DateTime(2024, 5, 1, 8, 30);
       final load = _entryRecord(time: time, typeCode: 0x09, amountFen: 5000);
-      final card = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(),
-        transactions: [
+      final card = _walletCard(
+        [
           _txn(seq: 2, time: time, amountFen: 5000),
           _txn(seq: 1, time: time, amountFen: 5000, rawType: 0x02),
         ],
-        transitProcessRecords: [load],
-        selectedAidHex: 'A000000632010105',
+        processes: [load],
       );
       final trips = AnalysisEngine(kb).analyze(card).trips;
       expect(trips.first.displayProcessKey, isNull);
       expect(trips.last.displayProcessKey, cycleDisplayKey(load.trip!));
     });
 
-    test('八达通 HKD 账户元数据不改标 TU 观察、行程与合规明细', () {
-      final octopusKb = KnowledgeBase.fromJsonStrings(
+    CardAnalysisResult analyzeHkdPrefix({
+      required String prefix,
+      required String name,
+      required String city,
+      required String serial,
+    }) => analyzeWallet(
+      info: TUnionCardInfo(applicationSerial: serial, balanceFen: 5340),
+      knowledge: KnowledgeBase.fromJsonStrings(
         cardPrefixes: jsonEncode({
           'entries': [
             {
-              'prefix': '31048500',
-              'cardName': '八达通-全国通卡',
-              'city': '香港',
+              'prefix': prefix,
+              'cardName': name,
+              'city': city,
               'currency': 'HKD',
             },
           ],
         }),
+      ),
+    );
+    test('八达通 HKD 账户元数据不改标 TU 观察、行程与合规明细', () {
+      final result = analyzeHkdPrefix(
+        prefix: '31048500',
+        name: '八达通-全国通卡',
+        city: '香港',
+        serial: '03104850000000001234', // 前 8 位 31048500
       );
-      final engine = AnalysisEngine(octopusKb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(
-          applicationSerial: '03104850000000001234', // 前 8 位 31048500
-          balanceFen: 5340,
-        ),
-        transactions: [
-          _txn(seq: 1, time: DateTime(2024, 5, 1), amountFen: 200),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
 
       expect(result.currency.code, 'CNY');
       expect(result.wallet.balanceText, '¥53.40');
@@ -1322,31 +1141,12 @@ void main() {
     });
 
     test('前缀库声明货币的卡片：余额、行程与合规明细按声明货币展示', () {
-      final foreignKb = KnowledgeBase.fromJsonStrings(
-        cardPrefixes: jsonEncode({
-          'entries': [
-            {
-              'prefix': '99999999',
-              'cardName': '示例外币卡',
-              'city': '示例城市',
-              'currency': 'HKD',
-            },
-          ],
-        }),
+      final result = analyzeHkdPrefix(
+        prefix: '99999999',
+        name: '示例外币卡',
+        city: '示例城市',
+        serial: '99999999000000001234',
       );
-      final engine = AnalysisEngine(foreignKb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(
-          applicationSerial: '99999999000000001234',
-          balanceFen: 5340,
-        ),
-        transactions: [
-          _txn(seq: 1, time: DateTime(2024, 5, 1), amountFen: 200),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
 
       expect(result.currency.code, 'HKD');
       expect(result.wallet.balanceText, 'HK\$53.40');
@@ -1358,38 +1158,30 @@ void main() {
     });
 
     test('前缀库未声明货币的卡片：金额保持人民币缺省口径', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(balanceFen: 100),
-        transactions: [
-          _txn(seq: 1, time: DateTime(2024, 5, 1), amountFen: 200),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
+      final result = analyzeWallet(info: const TUnionCardInfo(balanceFen: 100));
 
       expect(result.currency.code, 'CNY');
       expect(result.wallet.balanceText, '¥1.00');
       expect(result.trips.single.amountText, '-¥2.00');
     });
 
-    test('0 元交易配对 0x1E 入站记录：标记进站并补齐线路/站点', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(cityCode: '3910'),
-        transactions: [
-          _txn(seq: 1, time: DateTime(2024, 5, 1, 8, 30), amountFen: 0),
-        ],
-        transitProcessRecords: [
-          _entryRecord(time: DateTime(2024, 5, 1, 8, 30)),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
+    List<TransitTrip> fuzhouTrips(
+      TUnionTransaction transaction, {
+      List<TUnionProcessRecord> processes = const [],
+    }) => analyzeWallet(
+      info: const TUnionCardInfo(cityCode: '3910'),
+      transactions: [transaction],
+      processes: processes,
+    ).trips;
 
-      final trip = result.trips.single;
+    TransitTrip entryTrip([List<TUnionProcessRecord> processes = const []]) =>
+        fuzhouTrips(
+          _txn(seq: 1, time: DateTime(2024, 5, 1, 8, 30), amountFen: 0),
+          processes: processes,
+        ).single;
+
+    test('0 元交易配对 0x1E 入站记录：标记进站并补齐线路/站点', () {
+      final trip = entryTrip([_entryRecord(time: DateTime(2024, 5, 1, 8, 30))]);
       expect(trip.isEntry, isTrue);
       expect(trip.lineLabel, '2号线'); // "90020031…" 分段布局 → "0231" 查表
       expect(trip.stationLabel, '苏洋');
@@ -1397,94 +1189,42 @@ void main() {
     });
 
     test('复合消费（0x09）配对 0x1E 出站：产出状态短名与交易城市码', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(cityCode: '3910'),
-        transactions: [
-          _txn(
-            seq: 1,
-            time: DateTime(2024, 12, 29, 14, 17, 40),
-            amountFen: 500,
-            rawType: 0x09,
+      final trip = fuzhouTrips(
+        _txn(
+          seq: 1,
+          time: DateTime(2024, 12, 29, 14, 17, 40),
+          amountFen: 500,
+          rawType: 0x09,
+        ),
+        processes: [
+          _cycle(
+            const TUnionProcessParser().parseCycleTrip(_cycleProcessRecord()),
           ),
         ],
-        transitProcessRecords: [
-          TUnionProcessRecord(
-            sfi: 0x1E,
-            recordNumber: 1,
-            recordName: '循环记录 1',
-            raw: const [],
-            trip: const TUnionProcessParser().parseCycleTrip(
-              _cycleProcessRecord(),
-            ),
-          ),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
-
-      final trip = result.trips.single;
+      ).single;
       expect(trip.isConsume, isTrue);
       expect(trip.rideStatusName, '出站'); // EP 出站（城市轨道交通）
       expect(trip.cityCode, '1000'); // 0x1E 受理方城市代码（原样保留）
     });
 
     test('复合消费（0x09）未配对 0x1E：状态短名与城市码保持 null（不猜测）', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(cityCode: '3910'),
-        transactions: [
-          _txn(
-            seq: 1,
-            time: DateTime(2024, 5, 1),
-            amountFen: 200,
-            rawType: 0x09,
-          ),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
-
-      final trip = result.trips.single;
+      final trip = fuzhouTrips(
+        _txn(seq: 1, time: DateTime(2024, 5, 1), amountFen: 200, rawType: 0x09),
+      ).single;
       expect(trip.rideStatusName, isNull);
       expect(trip.cityCode, isNull);
     });
 
     test('0 元交易无 0x1E 入站记录配对：不标记进站（不猜测）', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(cityCode: '3910'),
-        transactions: [
-          _txn(seq: 1, time: DateTime(2024, 5, 1, 8, 30), amountFen: 0),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
-
-      final trip = result.trips.single;
+      final trip = entryTrip();
       expect(trip.isEntry, isFalse);
       expect(trip.stationLabel, isNull); // 配对未命中 → 无 0x1E 注解补齐
     });
 
     test('0 元交易配对 0x1A 记录 1 进站：标记进站并补齐进站城市/站点', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(cityCode: '3910'),
-        transactions: [
-          _txn(seq: 1, time: DateTime(2024, 5, 1, 8, 30), amountFen: 0),
-        ],
-        transitProcessRecords: [
-          _railEntryRecord(time: DateTime(2024, 5, 1, 8, 30)),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
-
-      final trip = result.trips.single;
+      final trip = entryTrip([
+        _railEntryRecord(time: DateTime(2024, 5, 1, 8, 30)),
+      ]);
       expect(trip.isEntry, isTrue);
       expect(trip.cityName, '福州市'); // 进闸城市 3910 → 城市表
       expect(trip.stationLabel, '0800190030000123'); // 进闸站点原始编码
@@ -1513,10 +1253,8 @@ void main() {
             exitAmountFen: 456,
           ),
         );
-        final card = ParsedCard(
-          parserName: 't',
-          info: const TUnionCardInfo(),
-          transactions: [
+        final card = _walletCard(
+          [
             _txn(
               seq: 1,
               time: time,
@@ -1524,8 +1262,7 @@ void main() {
               terminalId: byPos ? '300089000340' : '111111111111',
             ),
           ],
-          transitProcessRecords: [process, rail],
-          selectedAidHex: 'A000000632010105',
+          processes: [process, rail],
         );
         final trip = AnalysisEngine(kb).analyze(card).trips.single;
         expect(trip.displayProcessKey, isNotNull);
@@ -1544,6 +1281,7 @@ void main() {
         expect(stream.whereType<RailRecordEntry>().single.isEntry, isTrue);
       });
     }
+
     test('跨日同 POS 保留站点关联和独立的 1E 公交扣款', () {
       final moment = DateTime(2026, 10, 2, 8);
       final cycle = TUnionTripRecord(
@@ -1555,10 +1293,8 @@ void main() {
         balanceFen: 9000,
         time: moment.subtract(const Duration(days: 1)),
       );
-      final card = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(),
-        transactions: [
+      final card = _walletCard(
+        [
           _txn(
             seq: 2,
             time: moment,
@@ -1566,16 +1302,7 @@ void main() {
             terminalId: '300089000340',
           ),
         ],
-        transitProcessRecords: [
-          TUnionProcessRecord(
-            sfi: 0x1E,
-            recordNumber: 1,
-            recordName: '循环记录 1',
-            raw: const [],
-            trip: cycle,
-          ),
-        ],
-        selectedAidHex: 'A000000632010105',
+        processes: [_cycle(cycle)],
       );
       final trip = AnalysisEngine(kb).analyze(card).trips.single;
       expect(trip.displayProcessKey, isNotNull);
@@ -1586,22 +1313,10 @@ void main() {
     });
 
     test('0x1A 与 0x1E 均可配对：0x1E 注解优先', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(cityCode: '3910'),
-        transactions: [
-          _txn(seq: 1, time: DateTime(2024, 5, 1, 8, 30), amountFen: 0),
-        ],
-        transitProcessRecords: [
-          _railEntryRecord(time: DateTime(2024, 5, 1, 8, 30)),
-          _entryRecord(time: DateTime(2024, 5, 1, 8, 30)),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
-
-      final trip = result.trips.single;
+      final trip = entryTrip([
+        _railEntryRecord(time: DateTime(2024, 5, 1, 8, 30)),
+        _entryRecord(time: DateTime(2024, 5, 1, 8, 30)),
+      ]);
       expect(trip.isEntry, isTrue);
       expect(trip.lineLabel, '2号线'); // 0x1E 注解查表结果
       expect(trip.stationLabel, '苏洋'); // 不用 0x1A 原始编码兜底
@@ -1609,24 +1324,12 @@ void main() {
     });
 
     test('0x1A进站金额不同仍按时间融合，不改变基础金额', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(cityCode: '3910'),
-        transactions: [
-          _txn(seq: 1, time: DateTime(2024, 5, 1, 8, 30), amountFen: 0),
-        ],
-        transitProcessRecords: [
-          _railEntryRecord(
-            time: DateTime(2024, 5, 1, 8, 30),
-            entryAmountFen: 200,
-          ),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
-
-      final trip = result.trips.single;
+      final trip = entryTrip([
+        _railEntryRecord(
+          time: DateTime(2024, 5, 1, 8, 30),
+          entryAmountFen: 200,
+        ),
+      ]);
       expect(trip.isEntry, isTrue);
       expect(trip.displayApplicationKey, isNotNull);
       expect(trip.amountFen, 0);
@@ -1634,45 +1337,24 @@ void main() {
     });
 
     test('0 元交易配对 0x1A 记录 2 上车：标记进站并补齐进站城市/站点', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(cityCode: '3910'),
-        transactions: [
-          _txn(seq: 1, time: DateTime(2024, 5, 1, 8, 30), amountFen: 0),
-        ],
-        transitProcessRecords: [
-          _busEntryRecord(time: DateTime(2024, 5, 1, 8, 30)),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
-
-      final trip = result.trips.single;
+      final trip = entryTrip([
+        _busEntryRecord(time: DateTime(2024, 5, 1, 8, 30)),
+      ]);
       expect(trip.isEntry, isTrue);
       expect(trip.cityName, '福州市');
       expect(trip.stationLabel, '02'); // 上车站点原始编码
     });
 
     test('终端解码编码 → 站点代码表补齐线路/站点名称', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(cityCode: '3910'),
-        transactions: [
-          _txn(
-            seq: 1,
-            time: DateTime(2024, 5, 1),
-            amountFen: 200,
-            // 12 位终端号（6 字节 BCD）：城市 3910 / 线路 02 / 站点 31
-            terminalId: '391002003100',
-          ),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
-
-      final trip = result.trips.first;
+      final trip = fuzhouTrips(
+        _txn(
+          seq: 1,
+          time: DateTime(2024, 5, 1),
+          amountFen: 200,
+          // 12 位终端号（6 字节 BCD）：城市 3910 / 线路 02 / 站点 31
+          terminalId: '391002003100',
+        ),
+      ).first;
       expect(trip.location, isNotNull);
       expect(trip.location!.lineCode, '02');
       expect(trip.location!.stationCode, '31');
@@ -1684,60 +1366,88 @@ void main() {
     });
 
     test('站点未收录时保持原始编码（不猜测）', () {
-      final engine = AnalysisEngine(kb);
-      final parsed = ParsedCard(
-        parserName: 't',
-        info: const TUnionCardInfo(cityCode: '3910'),
-        transactions: [
-          _txn(
-            seq: 1,
-            time: DateTime(2024, 5, 1),
-            amountFen: 100,
-            // 12 位终端号：城市 3910 / 线路 02 / 站点 99（"0299"/"99" 未收录）
-            terminalId: '391002999999',
-          ),
-        ],
-        selectedAidHex: 'A000000632010105',
-      );
-      final result = engine.analyze(parsed, now: DateTime(2026, 10, 7));
-
-      final trip = result.trips.first;
+      final trip = fuzhouTrips(
+        _txn(
+          seq: 1,
+          time: DateTime(2024, 5, 1),
+          amountFen: 100,
+          // 12 位终端号：城市 3910 / 线路 02 / 站点 99（"0299"/"99" 未收录）
+          terminalId: '391002999999',
+        ),
+      ).first;
       expect(trip.lineLabel, '2号线'); // "02" 单独命中线路条目
       expect(trip.stationLabel, '99'); // "0299"/"99" 未收录 → 回退原始编码
     });
   });
 }
 
-/// 按 INS 字节匹配的脚本化 APDU 链路（无需真机）。
-class _ScriptedLink {
-  final Map<int, List<List<int>>> _queues = {};
-  bool _transactionBulkSucceeded = false;
+ParsedCard _walletCard(
+  List<TUnionTransaction> transactions, {
+  TUnionCardInfo info = const TUnionCardInfo(),
+  List<TUnionProcessRecord> processes = const [],
+}) => ParsedCard(
+  parserName: 't',
+  info: info,
+  transactions: transactions,
+  transitProcessRecords: processes,
+  selectedAidHex: 'A000000632010105',
+);
 
-  void enqueue(int ins, List<int> resp) =>
-      _queues.putIfAbsent(ins, () => []).add(resp);
+TUnionProcessRecord _cycle(TUnionTripRecord? trip) => TUnionProcessRecord(
+  sfi: 0x1E,
+  recordNumber: 1,
+  recordName: '循环记录 1',
+  raw: const [],
+  trip: trip,
+);
 
-  Future<List<int>> call(List<int> apdu) async {
-    final ins = apdu.length > 1 ? apdu[1] : -1;
-    // These legacy fixtures describe the complete 0x18 file in their bulk
-    // response. Its continuation ends here; later B2 responses belong to 1A/1E.
-    // Individual-only fixtures still consume their explicitly queued records.
-    if (ins == 0xB2 && apdu[3] == 0xC4 && _transactionBulkSucceeded) {
-      return const [0x6A, 0x83];
-    }
-    final queue = _queues[ins];
-    if (queue == null || queue.isEmpty) return const [0x6A, 0x82];
-    final response = queue.removeAt(0);
-    if (ins == 0xB2 && apdu[3] == 0xC5) {
-      _transactionBulkSucceeded =
-          response.length >= 2 &&
-          response[response.length - 2] == 0x90 &&
-          response.last == 0;
-    }
-    return response;
+void _expectCycleTrip(TUnionTripRecord? trip, {bool checkSegments = false}) {
+  expect(trip, isNotNull);
+  expect(trip!.typeName, 'EP 出站/下车/出场等');
+  expect(trip.appTypeCode, 0x01);
+  expect(trip.appTypeName, '城市轨道交通');
+  expect(trip.terminalId, '0000300089000340');
+  expect(trip.lineStationCode, '08001900300000');
+  if (checkSegments) {
+    expect(trip.lineCode, '0800'); // [0A-10] 前 4 位
+    expect(trip.stationCode, '1900'); // 中间 4 位
+    expect(trip.operatorCode, '3000'); // 后 4 位（余 2 位不展示）
   }
+  expect(trip.amountFen, 500);
+  expect(trip.amountText, '5.00 元');
+  expect(trip.balanceFen, 3585);
+  expect(trip.balanceText, '35.85 元');
+  expect(trip.time, DateTime(2024, 12, 29, 14, 17, 40));
+  expect(trip.cityCode, '1000');
+  expect(trip.acquirerId, '01011000FFFFFFFF');
 }
 
-List<int> _sw9000(List<int> data) => [...data, 0x90, 0x00];
+// Adjacent cycles differ only in the BCD seconds field.
+(List<int>, List<int>) _cyclePair() {
+  final first = _cycleProcessRecord();
+  return (first, [...first]..[0x1F] = 0x41);
+}
+
+// Two missing 1A responses (first slot, then whole file) precede the
+// 1E script. The first supplied response is the bulk read.
+ReaderApduScript _cycleLink(List<List<int>?> replies) =>
+    _baseLink()..records([null, null, ...replies]);
+
+Future<List<TUnionProcessRecord>> _readCycles(
+  List<List<int>?> replies, {
+  List<int>? requests,
+}) async {
+  final link = _cycleLink(replies);
+  final parsed = await _parseTu(
+    requests == null
+        ? link.call
+        : (apdu) async {
+            if (apdu[1] == 0xB2 && apdu[3] == 0xF4) requests.add(apdu[2]);
+            return link.call(apdu);
+          },
+  );
+  return parsed!.transitProcessRecords.where((r) => r.sfi == 0x1E).toList();
+}
 
 /// 将十进制数字串按压缩 BCD（每字节两位、高位半字节在前）打包为字节序列。
 /// 若长度为奇数，则最高字节补 0 前导。
@@ -1749,17 +1459,15 @@ List<int> _bcd(String digits) {
   ];
 }
 
-_ScriptedLink _baseLink({List<int>? b2Response}) {
-  final link = _ScriptedLink();
-  link.enqueue(0xA4, const [0x90, 0x00]); // 选择主文件 MF
-  link.enqueue(0xA4, _sw9000(const [])); // 选择电子钱包 AID
-  link.enqueue(0xB0, _sw9000(_publicFile()));
-  link.enqueue(0xB0, _sw9000(_holderFile()));
-  link.enqueue(0xB0, _sw9000(_managementFile()));
+ReaderApduScript _baseLink({List<int>? b2Response}) {
+  final link = ReaderApduScript.tu(); // 选择主文件 MF、电子钱包 AID
+  link.enqueue(0xB0, sw9000(_publicFile()));
+  link.enqueue(0xB0, sw9000(_holderFile()));
+  link.enqueue(0xB0, sw9000(_managementFile()));
   link.enqueue(0x5C, const [0x00, 0x00, 0x27, 0x10, 0x90, 0x00]);
   link.enqueue(
     0xB2,
-    b2Response ?? _sw9000([..._record(), ..._record(seq: 2, day: 2)]),
+    b2Response ?? sw9000([..._record(), ..._record(seq: 2, day: 2)]),
   );
   return link;
 }
@@ -1858,12 +1566,8 @@ TUnionProcessRecord _entryRecord({
   int amountFen = 0,
   int typeCode = 0x03,
   int appTypeCode = 0x01,
-}) => TUnionProcessRecord(
-  sfi: 0x1E,
-  recordNumber: 1,
-  recordName: '循环记录 1',
-  raw: const [],
-  trip: TUnionTripRecord(
+}) => _cycle(
+  TUnionTripRecord(
     typeCode: typeCode,
     terminalId: '0000300089000340',
     appTypeCode: appTypeCode,

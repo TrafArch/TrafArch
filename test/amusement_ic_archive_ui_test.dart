@@ -25,41 +25,25 @@ const _data = AmusementIcData(
   spad0Hex: '893D691806ECCFEF90C8773D41EEE231',
 );
 
-String _snapshot({bool malformed = false, AmusementIcData data = _data}) =>
-    CardSessionSnapshot(
-      context: const ArchiveContext(
-        systemId: 'felica_amusement_ic',
-        applicationId: 'felica-system:88B4/service:000B',
-        observedFields: {
-          'cardNumber': false,
-          'balanceFen': false,
-          'transactionCount': false,
-        },
-      ),
-      extensions: {
-        'amusementIc': {
-          'version': malformed ? 99 : 1,
-          'identityKind': 'amusement-ic-access-code',
-          'idm': _idm,
-          'data': data.toJson(),
-        },
-      },
-    ).encode();
-
-Future<String> _save(
-  CardRepository repository, {
-  bool malformed = false,
-  AmusementIcData data = _data,
-  CardArchiveIdentity identity = _identity,
-}) async {
-  await repository.saveIdentity(
-    fingerprint: _fingerprint,
-    identity: identity,
-    sessionDataJson: _snapshot(malformed: malformed, data: data),
-    readAt: DateTime(2026, 11, 16, malformed ? 12 : 11),
-  );
-  return (await repository.getAllCards()).single.id;
-}
+String _snapshot({AmusementIcData data = _data}) => CardSessionSnapshot(
+  context: const ArchiveContext(
+    systemId: 'felica_amusement_ic',
+    applicationId: 'felica-system:88B4/service:000B',
+    observedFields: {
+      'cardNumber': false,
+      'balanceFen': false,
+      'transactionCount': false,
+    },
+  ),
+  extensions: {
+    'amusementIc': {
+      'version': 1,
+      'identityKind': 'amusement-ic-access-code',
+      'idm': _idm,
+      'data': data.toJson(),
+    },
+  },
+).encode();
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -67,7 +51,13 @@ void main() {
   test('AIC summaries compare projected identity by value and include batch-only brand changes', () async {
     final database = testDatabase();
     final repository = CardRepository(database);
-    final cardId = await _save(repository);
+    await repository.saveIdentity(
+      fingerprint: _fingerprint,
+      identity: _identity,
+      sessionDataJson: _snapshot(),
+      readAt: DateTime(2026, 11, 16, 11),
+    );
+    final cardId = (await repository.getAllCards()).single.id;
     final first = (await watchArchiveCardSummaries(repository).first).single;
     final replay = (await watchArchiveCardSummaries(repository).first).single;
     expect(replay, first);

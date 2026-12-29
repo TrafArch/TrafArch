@@ -19,13 +19,13 @@ import 'package:transit_card_analyzer/app/startup_placeholder.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_color_engine.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
-import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
-import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
 import 'support/gallery_capture.dart';
-import 'support/gallery_scroll.dart';
+import 'support/platform_channels.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -38,7 +38,7 @@ void main() {
     final database = testDatabase();
     var created = 0;
     tester.binding.resetFirstFrameSent();
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       LegalConsentGate(
         settingsStore: store,
         child: TransitCardAnalyzerApp(
@@ -47,7 +47,7 @@ void main() {
             created++;
             return AppDependencies(
               database: database,
-              channel: _NoopNfcChannel(),
+              channel: IdleNfcChannel(),
               settingsStore: store,
               bundle: MissingTestAssets(),
               nfcAdapterStates: const Stream.empty(),
@@ -58,28 +58,23 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
     final title = find.text(LegalConsentPrompt.title);
     final theme = Theme.of(tester.element(title));
     expect(created, 0);
     expect(tester.binding.sendFramesToEngine, isTrue);
-    await tester.tap(find.text('同意并继续'));
-    await tester.pump();
+    await tester.tapAndPump(find.text('同意并继续'));
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 16));
       if (find.byType(StartupPlaceholder).evaluate().isNotEmpty) {
         final background = tester.widget<ColoredBox>(
-          find.descendant(
-            of: find.byType(StartupPlaceholder),
-            matching: find.byType(ColoredBox),
-          ),
+          find.byType(StartupPlaceholder).descendant(find.byType(ColoredBox)),
         );
         expect(background.color, theme.scaffoldBackgroundColor);
         expect(background.color.a, 1);
       } else {
         expect(title, findsOneWidget);
       }
-      expect(find.byKey(const ValueKey('nav-bar')), findsNothing);
+      expect(find.byValueKey('nav-bar'), findsNothing);
     }
     expect(find.byType(StartupPlaceholder), findsOneWidget);
     expect(created, 1);
@@ -271,8 +266,7 @@ void main() {
       _wallpaper(tester, () => pending.future);
       await _start(tester, store, Brightness.light, GlobalKey());
       store.mode.complete('system');
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpFromStart(500);
       await tester.pump();
       _expectHome(tester, Brightness.light, seed: cached ? gold : null);
       pending.complete(green);
@@ -338,21 +332,13 @@ void main() {
     store.mode.complete('light');
     await tester.pumpAndSettle();
     _expectHome(tester, Brightness.light, palette: 'teal');
-    await tester.tap(find.byTooltip('设置'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('设置'));
     final toggle = find.widgetWithText(SwitchListTile, '莫奈取色');
-    await tester.scrollUntilVisible(
-      toggle,
-      250,
-      scrollable: galleryVerticalScroll(),
-    );
-    await tester.ensureVisible(toggle);
-    await tester.pumpAndSettle();
-    await tester.tap(toggle);
-    await tester.pumpAndSettle();
+    await tester.scrollGalleryTo(toggle, 250);
+    await tester.ensureVisibleAndSettle(toggle);
+    await tester.tapAndSettle(toggle);
     expect(calls, 2);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.popAndSettle();
     _expectHome(tester, Brightness.light, seed: green);
     first.complete(gold);
     await tester.pumpAndSettle();
@@ -393,13 +379,12 @@ void main() {
       database: database,
       settingsStore: MemorySettingsStore(),
       bundle: MissingTestAssets(),
-      channel: _NoopNfcChannel(),
+      channel: IdleNfcChannel(),
     );
     await tester.runAsync(app.init);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       TransitCardAnalyzerApp(createDependencies: () => app),
     );
-    await tester.pumpAndSettle();
 
     expect(find.text('TrafArch'), findsOneWidget);
     expect(find.text('首页'), findsOneWidget);
@@ -467,8 +452,7 @@ void main() {
       if (mode == ThemeMode.system) {
         tester.platformDispatcher.platformBrightnessTestValue =
             Brightness.light;
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 120));
+        await tester.pumpFromStart(120);
         final mid = Theme.of(tester.element(find.text('首页')))
             .extension<GalleryTokens>()!
             .canvas;
@@ -506,21 +490,13 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
     _expectHome(tester, Brightness.light);
-    await tester.tap(find.byTooltip('设置'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('设置'));
     final dark = find.text('深色');
-    await tester.scrollUntilVisible(
-      dark,
-      250,
-      scrollable: galleryVerticalScroll(),
-    );
-    await tester.ensureVisible(dark);
-    await tester.pumpAndSettle();
-    await tester.tap(dark);
-    await tester.pumpAndSettle();
+    await tester.scrollGalleryTo(dark, 250);
+    await tester.ensureVisibleAndSettle(dark);
+    await tester.tapAndSettle(dark);
     expect(store.values[SettingsKeys.themeMode], 'dark');
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.popAndSettle();
     _expectHome(tester, Brightness.dark);
     store.mode.complete('light');
     await tester.pumpAndSettle();
@@ -589,7 +565,7 @@ Future<void> _start(
           enableUpdateChecks: false,
           createDependencies: () => AppDependencies(
             database: database,
-            channel: _NoopNfcChannel(),
+            channel: IdleNfcChannel(),
             settingsStore: store,
             bundle: MissingTestAssets(),
             nfcAdapterStates: const Stream.empty(),
@@ -601,8 +577,7 @@ Future<void> _start(
     ),
   );
   expect(tester.binding.sendFramesToEngine, isFalse);
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 120));
+  await tester.pumpFromStart(120);
   expect(store.reads, 1);
   expect(tester.binding.sendFramesToEngine, isFalse);
   expect(find.byType(MaterialApp), findsNothing);
@@ -626,7 +601,7 @@ void _resume(WidgetTester tester) {
 }
 
 GalleryTokens _tokens(WidgetTester tester) =>
-    Theme.of(tester.element(find.byKey(const ValueKey('nav-bar'))))
+    Theme.of(tester.element(find.byValueKey('nav-bar')))
         .extension<GalleryTokens>()!;
 
 void _expectHome(
@@ -636,7 +611,7 @@ void _expectHome(
   String palette = 'blue',
 }) {
   expect(tester.binding.sendFramesToEngine, isTrue);
-  final home = find.byKey(const ValueKey('nav-bar'));
+  final home = find.byValueKey('nav-bar');
   final expected = GalleryTokens.forPalette(
     palette,
     monetSeed: seed,
@@ -672,13 +647,4 @@ void _mockAnalytics(WidgetTester tester) {
   final messenger = tester.binding.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(analytics, (_) async => false);
   addTearDown(() => messenger.setMockMethodCallHandler(analytics, null));
-}
-
-class _NoopNfcChannel implements NfcChannel {
-  @override
-  Future<NfcScanResult?> scanOnce() async => null;
-  @override
-  Future<void> stopScan() async {}
-  @override
-  Future<List<int>> transceive(List<int> apdu) async => const [0x6A, 0x82];
 }

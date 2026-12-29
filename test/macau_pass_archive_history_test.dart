@@ -10,7 +10,6 @@ import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/cards/macau_pass_card.dart';
@@ -214,11 +213,7 @@ void main() {
   });
 
   test('新澳门通快照写明版本、原码、序号、终端、金额和 UTC 时间', () async {
-    final controller = ArchiveController(
-      CardRepository(testDatabase()),
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
+    final controller = ArchiveController(CardRepository(testDatabase()));
     addTearDown(controller.dispose);
     final info = CardInfo()
       ..isMacauPass = true

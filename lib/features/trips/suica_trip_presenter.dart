@@ -1,3 +1,4 @@
+import '../../shared/card_clock.dart';
 import '../../protocols/felica/models/felica_models.dart';
 import '../../protocols/felica/models/jpy_amount_formatter.dart';
 import '../../protocols/felica/models/suica_transaction_details.dart';
@@ -134,7 +135,7 @@ SuicaTripPresentation _presentSuicaTrip(
   final stationTime = tx.time == null
       ? '时刻未解析'
       : timeKnown
-      ? '${_two(tx.time!.hour)}:${_two(tx.time!.minute)}'
+      ? cardClockText(tx.time!, secondsKnown: false)
       : kind == SuicaRecordKind.rail
       ? '仅记录日期'
       : '时刻未记录';
@@ -386,6 +387,5 @@ String? _optionalString(Object? value) =>
     value == null ? null : _requiredString(value);
 String? _nonempty(String? value) =>
     value == null || value.trim().isEmpty ? null : value;
-String _two(int value) => value.toString().padLeft(2, '0');
 String _hex(int value, {int width = 2}) =>
     '0x${value.toRadixString(16).padLeft(width, '0').toUpperCase()}';

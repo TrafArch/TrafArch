@@ -3,6 +3,7 @@ import '../../../protocols/transit/card_parser.dart';
 import '../../../protocols/transit/local/local_card_models.dart';
 import '../domain/card_read_outcome.dart';
 import 'macau_diagnostic_fields.dart';
+import 'src/diagnostic_fields.dart';
 
 /// Freeze the parser's final result at read time. These records also cover
 /// fields which have no unique physical response (summaries and partial reads).
@@ -18,11 +19,7 @@ Iterable<Map<String, Object?>> captureParserRecords(
       yield _record(parser, 'identity', {
         'parserName': card.parserName,
         'selectedAid': card.selectedAidHex,
-        'cardNumber': CardParserIds.isTUnionFamily(card.parserId)
-            ? card.info.displayCardNumber
-            : card.localCard?.info.displayCardNumber ??
-                  card.localCard?.info.cardNumber ??
-                  card.info.displayCardNumber,
+        'cardNumber': diagnosticCardNumber(card),
         'applicationSerialRaw': card.info.applicationSerial,
         'issuerId': card.info.issuerId,
         'cardTypeId': card.info.cardTypeId,
@@ -80,10 +77,7 @@ Iterable<Map<String, Object?>> captureParserRecords(
           'displayCardNumber': ?local.info.displayCardNumber,
           'remainingTrips': ?local.info.observedRemainingTrips,
         });
-        yield _record(parser, 'balance', {
-          'balanceMinorUnits': local.info.observedBalance,
-          'currency': local.info.currencyCode,
-        });
+        yield _record(parser, 'balance', localBalanceFields(local));
         for (final r in local.records) {
           yield _record(parser, 'localRecords', {
             'commandHex': r.commandHex,
@@ -157,21 +151,11 @@ Iterable<Map<String, Object?>> captureParserRecords(
         });
       }
       for (final tx in card.transactions) {
-        yield _record(parser, 'transactions', {
-          'sequence': tx.sequence,
-          'time': tx.time?.toIso8601String(),
-          'amountMinorUnits': tx.amountMinorUnits,
-          'currency': tx.currency,
-          'walletKind': tx.walletKind.name,
-          'type': tx.type,
-          'locationCode': tx.locationCode,
-          'rawHex': tx.rawHex,
-          'decoded': tx.decoded,
-          'amountIsBalance': tx.amountIsBalance,
-          if (tx.suica != null) 'suica': tx.suica!.toJson(),
-          'crossBorder': tx.crossBorder,
-          'note': tx.note,
-        });
+        yield _record(
+          parser,
+          'transactions',
+          felicaTransactionFields(tx, parserRecord: true),
+        );
       }
       for (final status in card.statuses) {
         yield _record(parser, 'readStatus', {

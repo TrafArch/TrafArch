@@ -28,3 +28,18 @@ FelicaReadState felicaFailureState(FelicaProtocolException error) {
 extension FelicaProtocolReadState on FelicaProtocolException {
   FelicaReadState get readState => felicaFailureState(this);
 }
+
+/// Keep the observed wire bytes and transport classification together,
+/// including on a partial result that retains previously read blocks.
+FelicaReadStatus statusWithEvidence(
+  String stage,
+  FelicaReadState state,
+  String message,
+  FelicaProtocolException? failure,
+) => FelicaReadStatus(
+  stage: stage,
+  state: state,
+  message: message,
+  rawResponse: failure?.raw,
+  transportFailure: failure?.transportFailure,
+);

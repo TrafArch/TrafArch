@@ -3,12 +3,12 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
-import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 
+import 'support/archive_captures.dart';
 import 'support/archive_field_round_trip.dart';
 
 void main() {
@@ -256,11 +256,7 @@ void main() {
     final payloads = [_snapshot(partial: true), _snapshot()];
     final history = _history(payloads);
     final before = jsonEncode(history.records.map((r) => r.fields).toList());
-    final result = presentArchiveTrips(
-      history.records,
-      batches: history.batches,
-      onDiagnostics: (_) {},
-    );
+    final result = projectCapturedTrips(history);
     expect(result.journeys, hasLength(1));
     final journey = result.journeys.single;
     expect(journey.state, JourneyState.completed);
@@ -415,11 +411,7 @@ void _expectSeparate(
 }) {
   final history = _history(payloads);
   final before = jsonEncode(history.records.map((r) => r.fields).toList());
-  final journeys = presentArchiveTrips(
-    history.records,
-    batches: history.batches,
-    onDiagnostics: (_) {},
-  ).journeys;
+  final journeys = projectCapturedTrips(history).journeys;
   expect(journeys, hasLength(count));
   expect(journeys.expand((j) => j.events), hasLength(events));
   expect(
@@ -433,29 +425,18 @@ void _expectSeparate(
   );
 }
 
-ArchiveHistoryResult _history(List<String> payloads) => ArchiveHistory.project(
-  ArchiveRows(
-    card: const SavedCard(
-      id: 'synthetic',
-      cardFingerprint: 'synthetic',
-      cardType: 'china_tunion',
-      identificationSource: 'test',
-      cardNumber: '00000001',
-      createdAt: 1,
-      updatedAt: 2,
-    ),
-    batches: [
-      for (var i = 0; i < payloads.length; i++)
-        CardReadBatch(
-          id: 'read-$i',
-          cardId: 'synthetic',
-          cardFingerprint: 'synthetic',
-          readAt: i + 1,
-          parseVersion: 12,
-          payloadJson: payloads[i],
-        ),
-    ],
+ArchiveHistoryResult _history(List<String> payloads) => historyFromCaptures(
+  const SavedCard(
+    id: 'synthetic',
+    cardFingerprint: 'synthetic',
+    cardType: 'china_tunion',
+    identificationSource: 'test',
+    cardNumber: '00000001',
+    createdAt: 1,
+    updatedAt: 2,
   ),
+  payloads,
+  versionAt: (_) => 12,
 );
 
 String _snapshot({
@@ -465,7 +446,6 @@ String _snapshot({
   int? entryBalance,
   int balance = 9700,
   bool recorded = false,
-  int exitSequence = 11,
   String exitMarker = '020304',
   String? difference,
   bool onlyEntry = false,
@@ -479,7 +459,7 @@ String _snapshot({
       14,
       entry ? 0 : 30,
     ).millisecondsSinceEpoch,
-    'sequence': entry ? 10 : exitSequence,
+    'sequence': entry ? 10 : 11,
     'consume': true,
     'typeName': '复合消费',
     'terminalId': entry ? '003000010001' : '003000010002',

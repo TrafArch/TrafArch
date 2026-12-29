@@ -15,6 +15,7 @@ import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_actions.dart';
 import 'support/test_database.dart';
 
 class _Staging extends Fake implements Directory {
@@ -102,8 +103,7 @@ void main() {
         return null;
       });
       await IOOverrides.runWithIOOverrides(() async {
-        await tester.pumpWidget(const LegalConsentGate(child: SizedBox()));
-        await tester.pumpAndSettle();
+        await tester.mountAndSettle(const LegalConsentGate(child: SizedBox()));
         expect(file.reads, 1);
         expect(updates, isEmpty);
         final writer = FileSettingsStore();

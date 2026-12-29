@@ -14,6 +14,8 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
 import 'support/gallery_async.dart';
 import 'support/gallery_back_gesture.dart';
 import 'support/test_database.dart';
@@ -47,7 +49,7 @@ TransitTrip _rail(
   isEntry: status == '进站',
 );
 
-Finder _field(String name) => find.byKey(ValueKey('trip-detail-field-$name'));
+Finder _field(String name) => find.byValueKey('trip-detail-field-$name');
 
 Future<AppDependencies> _openArchive(
   WidgetTester tester,
@@ -90,20 +92,14 @@ Future<AppDependencies> _openArchive(
       readAt: DateTime(2026, 10, 28),
     );
   });
-  await tester.pumpWidget(GalleryApp(liveApp: app, now: now));
-  await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('nav-cards')));
-  await pumpUntilGalleryReady(
-    tester,
-    () => find.text('轨道测试卡').evaluate().isNotEmpty,
-    '等待卡包索引',
-  );
+  await tester.mountAndSettle(GalleryApp(liveApp: app, now: now));
+  await tester.tap(find.byValueKey('nav-cards'));
+  await tester.waitForText('轨道测试卡', '等待卡包索引');
   await tester.pumpAndSettle();
   await tester.tap(find.text('轨道测试卡'));
   // Sections become selectable before the final archive revision check.
   // The export action and verified ledger appear together.
-  await pumpUntilGalleryReady(
-    tester,
+  await tester.waitUntil(
     () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
     '等待已保存的行程',
   );
@@ -120,20 +116,23 @@ void main() {
         _rail('进站', 12, 1, amount: 0, station: '丙站'),
         _rail('出站', 11, 0, amount: 300, station: '甲站'),
       ]);
-      final row = find.ancestor(
-        of: find.text('丙站').first,
-        matching: find.byWidgetPredicate(
-          (widget) => switch (widget.key) {
-            ValueKey<String>(:final value) => value.startsWith('trip-source-'),
-            _ => false,
-          },
-        ),
-      );
+      final row = find
+          .text('丙站')
+          .first
+          .ancestor(
+            find.byWidgetPredicate(
+              (widget) => switch (widget.key) {
+                ValueKey<String>(:final value) => value.startsWith(
+                  'trip-source-',
+                ),
+                _ => false,
+              },
+            ),
+          );
       final source = find.byKey(tester.widget(row).key!);
       final anchor = tester.getRect(source);
-      await tester.tap(find.text('丙站'));
-      await tester.pumpAndSettle();
-      final transform = find.byKey(const ValueKey('gallery-trip-transform'));
+      await tester.tapAndSettle(find.text('丙站'));
+      final transform = find.byValueKey('gallery-trip-transform');
       Rect paintedSurface() {
         final box = tester.renderObject<RenderBox>(transform);
         return box.paintBounds.shift(box.localToGlobal(Offset.zero));
@@ -142,8 +141,7 @@ void main() {
       final resting = paintedSurface();
       Rect release = resting;
       if (useGesture) {
-        await sendBackGesture(tester, 'startBackGesture');
-        await sendBackGesture(tester, 'updateBackGestureProgress', .2);
+        await tester.previewBackSwipe(.2);
         release = paintedSurface();
         expect(release.height, lessThan(resting.height));
         await sendBackGesture(tester, 'commitBackGesture');
@@ -157,11 +155,7 @@ void main() {
         bottomOffsets.add(paintedSurface().bottom - anchor.bottom);
         expect(
           tester
-              .widget<Opacity>(
-                find
-                    .descendant(of: source, matching: find.byType(Opacity))
-                    .first,
-              )
+              .widget<Opacity>(source.descendant(find.byType(Opacity)).first)
               .opacity,
           0,
         );
@@ -172,9 +166,7 @@ void main() {
       expect(tester.getRect(source), anchor);
       expect(
         tester
-            .widget<Opacity>(
-              find.descendant(of: source, matching: find.byType(Opacity)).first,
-            )
+            .widget<Opacity>(source.descendant(find.byType(Opacity)).first)
             .opacity,
         1,
       );
@@ -196,26 +188,16 @@ void main() {
     await _openArchive(tester, [
       _rail('出站', 11, 30, amount: 300, station: null),
     ]);
-    final ticket = find.byKey(const ValueKey('trip-one-way'));
+    final ticket = find.byValueKey('trip-one-way');
     expect(ticket, findsOneWidget);
     expect(find.textContaining('3.00'), findsOneWidget);
-    expect(
-      find.descendant(of: ticket, matching: find.textContaining('余额')),
-      findsNothing,
-    );
-    expect(
-      find.descendant(of: ticket, matching: find.text('未记录')),
-      findsOneWidget,
-    );
+    expect(ticket.descendant(find.textContaining('余额')), findsNothing);
+    expect(ticket.descendant(find.text('未记录')), findsOneWidget);
     expect(find.bySemanticsLabel(RegExp('交易后余额.*89.00')), findsNothing);
-    await tester.tap(ticket);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(ticket);
     expect(_field('交易金额'), findsOneWidget);
     expect(
-      find.descendant(
-        of: _field('交易后余额'),
-        matching: find.textContaining('89.00'),
-      ),
+      _field('交易后余额').descendant(find.textContaining('89.00')),
       findsOneWidget,
     );
     await tester.pumpWidget(const SizedBox.shrink());
@@ -244,7 +226,7 @@ void main() {
         line: '1号线',
       ),
     ]);
-    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    expect(find.byValueKey('trip-endpoints'), findsOneWidget);
     final icon = tester.widget<JourneyTransportIcon>(
       find.byType(JourneyTransportIcon),
     );
@@ -254,19 +236,12 @@ void main() {
     expect(find.text('杭州'), findsNothing);
     for (final (side, line) in [('entry', '1号线'), ('exit', '3号线')]) {
       expect(
-        find.descendant(
-          of: find.byKey(ValueKey('trip-$side-line-badge')),
-          matching: find.text(line),
-        ),
+        find.byValueKey('trip-$side-line-badge').descendant(find.text(line)),
         findsOneWidget,
       );
     }
-    await tester.tap(find.text('丙站'));
-    await tester.pumpAndSettle();
-    expect(
-      find.descendant(of: _field('受理城市'), matching: find.text('绍兴 → 杭州')),
-      findsOneWidget,
-    );
+    await tester.tapAndSettle(find.text('丙站'));
+    expect(_field('受理城市').descendant(find.text('绍兴 → 杭州')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -280,19 +255,12 @@ void main() {
         _rail('出站', 12, 30, amount: 200, station: '终点站'),
         _rail('补票', 11, 10, amount: 300, station: '中途站'),
       ]);
-      await tester.tap(find.text('消费统计'));
-      await tester.pumpAndSettle();
-      final overview = find.byKey(const ValueKey('spending-overview'));
+      await tester.tapAndSettle(find.text('消费统计'));
+      final overview = find.byValueKey('spending-overview');
       final trips = another ? 2 : 1;
       final amount = another ? '¥7.00' : '¥5.00';
-      expect(
-        find.descendant(of: overview, matching: find.text(amount)),
-        findsWidgets,
-      );
-      expect(
-        find.descendant(of: overview, matching: find.text('$trips 次')),
-        findsOneWidget,
-      );
+      expect(overview.descendant(find.text(amount)), findsWidgets);
+      expect(overview.descendant(find.text('$trips 次')), findsOneWidget);
       final history = await tester.runAsync(() async {
         final repo = app.cardRepository;
         final card = (await repo.getAllCards()).single;
@@ -318,7 +286,7 @@ void main() {
       _rail('出站', 12, 30, amount: 200, station: '终点站'),
       _rail('补票', 11, 10, amount: 300, station: '中途站'),
     ]);
-    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    expect(find.byValueKey('trip-endpoints'), findsOneWidget);
     expect(find.text('补票'), findsOneWidget);
     expect(find.textContaining('3.00'), findsOneWidget);
     expect(find.textContaining('2.00'), findsOneWidget);
@@ -326,15 +294,11 @@ void main() {
       find.bySemanticsLabel(RegExp(r'中途站 补票 .*3\.00，终点站 出站 .*2\.00')),
       findsOneWidget,
     );
-    await tester.tap(find.text('中途站'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('中途站'));
     expect(_field('交易金额'), findsNothing);
     for (final (label, amount) in [('补票金额', '3.00'), ('出站金额', '2.00')]) {
       expect(
-        find.descendant(
-          of: _field(label),
-          matching: find.textContaining(amount),
-        ),
+        _field(label).descendant(find.textContaining(amount)),
         findsOneWidget,
       );
     }
@@ -348,8 +312,7 @@ void main() {
     expect(find.text('中途站'), findsOneWidget);
     expect(find.text('补票'), findsOneWidget);
     expect(find.textContaining('3.00'), findsOneWidget);
-    await tester.tap(find.text('中途站'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('中途站'));
     expect(_field('补票金额'), findsOneWidget);
     expect(_field('出站金额'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -357,11 +320,10 @@ void main() {
 
   testWidgets('仅有进站记录时票面和详情不展示最终金额或余额', (tester) async {
     await _openArchive(tester, [_rail('进站', 10, 0, amount: 0, station: '起点站')]);
-    expect(find.byKey(const ValueKey('trip-one-way')), findsOneWidget);
+    expect(find.byValueKey('trip-one-way'), findsOneWidget);
     expect(find.text('进站记录'), findsOneWidget);
     expect(find.textContaining('0.00'), findsNothing);
-    await tester.tap(find.text('起点站'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('起点站'));
     expect(_field('记录来源'), findsOneWidget);
     expect(_field('交易金额'), findsNothing);
     expect(_field('交易后余额'), findsNothing);
@@ -387,14 +349,10 @@ void main() {
         ),
       ],
     );
-    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    expect(find.byValueKey('trip-endpoints'), findsOneWidget);
     expect(find.textContaining('5.00'), findsNothing);
-    await tester.tap(find.text('人民广场'));
-    await tester.pumpAndSettle();
-    expect(
-      find.descendant(of: _field('交易金额'), matching: find.text('未知')),
-      findsOneWidget,
-    );
+    await tester.tapAndSettle(find.text('人民广场'));
+    expect(_field('交易金额').descendant(find.text('未知')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -417,7 +375,7 @@ void main() {
         time: DateTime(2026, 10, 26, 23, 50),
       ),
     ], now: () => DateTime(2026, 10, 27, 2));
-    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    expect(find.byValueKey('trip-endpoints'), findsOneWidget);
     expect(find.text('今天'), findsOneWidget);
     expect(find.text('昨天'), findsNothing);
     expect(find.text('跨日'), findsOneWidget);
@@ -427,13 +385,9 @@ void main() {
       find.bySemanticsLabel(RegExp('2026-10-26 至 2026-10-27')),
       findsOneWidget,
     );
-    await tester.tap(find.text('夜班起点'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('夜班起点'));
     expect(
-      find.descendant(
-        of: _field('起止日期'),
-        matching: find.text('2026-10-26 至 2026-10-27'),
-      ),
+      _field('起止日期').descendant(find.text('2026-10-26 至 2026-10-27')),
       findsOneWidget,
     );
     await tester.pumpWidget(const SizedBox.shrink());
@@ -444,7 +398,7 @@ void main() {
       _rail('出站', 11, 30, amount: 300, station: '终点站'),
       _rail('进站', 10, 0, amount: 0, station: '起点站'),
     ]);
-    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    expect(find.byValueKey('trip-endpoints'), findsOneWidget);
     final icon = tester.widget<JourneyTransportIcon>(
       find.byType(JourneyTransportIcon),
     );
@@ -452,14 +406,10 @@ void main() {
     expect(icon.cityLabel, '上海');
     expect(find.text('跨日'), findsNothing);
     expect(find.textContaining('3.00'), findsOneWidget);
-    await tester.tap(find.text('起点站'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('起点站'));
     expect(_field('交易金额'), findsOneWidget);
     expect(
-      find.descendant(
-        of: _field('交易后余额'),
-        matching: find.textContaining('89.00'),
-      ),
+      _field('交易后余额').descendant(find.textContaining('89.00')),
       findsOneWidget,
     );
     await tester.pumpWidget(const SizedBox.shrink());

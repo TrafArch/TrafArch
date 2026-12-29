@@ -1,27 +1,23 @@
-import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
-import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_balance.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
-import 'package:transit_card_analyzer/features/transit_analysis/cu_transaction_analysis.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
-import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_file_parser.dart';
-import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
+
+import 'support/archive_fixtures.dart';
+import 'support/archive_memory.dart';
 
 void main() {
   test(
     'full import restores TU CU and retained balance with remapped card ID',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repository = CardRepository(db);
+      final (_, repository) = memoryArchive();
       await repository.saveIdentity(
         fingerprint: 'fingerprint-source',
         identity: const CardArchiveIdentity(cardType: 'china_tunion'),
@@ -30,39 +26,9 @@ void main() {
         readAt: DateTime.fromMillisecondsSinceEpoch(100, isUtc: true),
       );
       final localId = (await repository.getAllCards()).single.id;
-      final cu = CuTransactionView(
-        record: CityUnionFileParser.parseWalletRecord(
-          0x06,
-          [
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            1,
-            6,
-            0x20,
-            0,
-            0x11,
-            0x0A,
-            1,
-            0,
-            0x20,
-            0x24,
-            9,
-            0x20,
-            0x12,
-            0,
-            0,
-          ],
-          kind: CityUnionTransactionKind.foreignConsumption,
-          recordNumber: 5,
-        ),
-        transactionTime: DateTime.utc(2024, 9, 20, 4),
-        regionCode: '2000',
+      final cu = capturedCuConsumption(
+        sfi: 0x06,
+        recordNumber: 5,
         carrier: 2,
         location: ReferenceMatch(ReferenceMatchStatus.matched, const [
           StationCodeEntry(

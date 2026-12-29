@@ -3,14 +3,14 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/scan/application/card_read_coordinator.dart';
-import 'package:transit_card_analyzer/features/scan/application/scan_controller.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
-import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
+import 'support/app_log_fixture.dart';
+import 'support/app_scan_fixture.dart';
 import 'support/test_database.dart';
 
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
@@ -51,14 +51,7 @@ void main() {
     final logger = AppLogger(store: MemoryLogStore());
     addTearDown(logger.close);
     final channel = _Sessions();
-    final scan = ScanController(
-      channel: channel,
-      felicaChannel: const MethodChannelFelicaChannel(),
-      coordinator: _NoIoCoordinator(),
-      logEvent: (_) {},
-      diagnostics: logger,
-    );
-    addTearDown(scan.dispose);
+    final scan = testScan(channel, _NoIoCoordinator(), diagnostics: logger);
     final reading = scan.scanOnce();
     final id = channel.discoveries.keys.single;
     logger.enabled = true;
@@ -84,13 +77,7 @@ void main() {
 
   test('新会话完成后旧回包才到，已释放的会话各自只关闭一次', () async {
     final channel = _DelayedSessions();
-    final scan = ScanController(
-      channel: channel,
-      felicaChannel: const MethodChannelFelicaChannel(),
-      coordinator: _OneExchangeCoordinator(),
-      logEvent: (_) {},
-    );
-    addTearDown(scan.dispose);
+    final scan = testScan(channel, _OneExchangeCoordinator());
     final first = scan.scanOnce();
     final oldId = channel.discoveries.keys.single;
     channel.discoveries[oldId]!.complete(_tag(oldId));
@@ -109,18 +96,10 @@ void main() {
   });
 
   test('取消时迟到成功响应仍归旧会话，不能伪装成无响应', () async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     final channel = _DelayedSessions();
     final coordinator = _OneExchangeCoordinator();
-    final scan = ScanController(
-      channel: channel,
-      felicaChannel: const MethodChannelFelicaChannel(),
-      coordinator: coordinator,
-      logEvent: (_) {},
-      diagnostics: logger,
-    );
-    addTearDown(scan.dispose);
+    final scan = testScan(channel, coordinator, diagnostics: logger);
     final first = scan.scanOnce();
     final oldId = channel.discoveries.keys.single;
     channel.discoveries[oldId]!.complete(_tag(oldId));
@@ -154,17 +133,13 @@ void main() {
   });
 
   test('实际协议探测掉卡仍记录已读前缀、失败命令和独立关闭错误', () async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     final channel = _Sessions()..closeFails = true;
-    final scan = ScanController(
-      channel: channel,
-      felicaChannel: const MethodChannelFelicaChannel(),
-      coordinator: const CardReadCoordinator(),
-      logEvent: (_) {},
+    final scan = testScan(
+      channel,
+      const CardReadCoordinator(),
       diagnostics: logger,
     );
-    addTearDown(scan.dispose);
     final pending = scan.scanOnce();
     final id = channel.discoveries.keys.single;
     channel.discoveries[id]!.complete(_tag(id));
@@ -199,17 +174,9 @@ void main() {
   });
 
   test('取消后的迟到发现只写旧会话，不能污染新会话', () async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     final channel = _Sessions();
-    final scan = ScanController(
-      channel: channel,
-      felicaChannel: const MethodChannelFelicaChannel(),
-      coordinator: _NoIoCoordinator(),
-      logEvent: (_) {},
-      diagnostics: logger,
-    );
-    addTearDown(scan.dispose);
+    final scan = testScan(channel, _NoIoCoordinator(), diagnostics: logger);
     final old = scan.scanOnce();
     final oldId = channel.discoveries.keys.single;
     await scan.stop();
@@ -244,14 +211,11 @@ void main() {
     final logger = AppLogger(store: store);
     addTearDown(logger.close);
     final channel = _Sessions();
-    final scan = ScanController(
-      channel: channel,
-      felicaChannel: const MethodChannelFelicaChannel(),
-      coordinator: const CardReadCoordinator(),
-      logEvent: (_) {},
+    final scan = testScan(
+      channel,
+      const CardReadCoordinator(),
       diagnostics: logger,
     );
-    addTearDown(scan.dispose);
     final pending = scan.scanOnce();
     final id = channel.discoveries.keys.single;
     channel.discoveries[id]!.complete(_tag(id));

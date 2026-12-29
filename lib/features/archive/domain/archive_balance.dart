@@ -47,17 +47,21 @@ class ArchiveBalanceSource {
   };
 }
 
-bool snapshotObservesBalance(CardSessionSnapshot? snapshot) {
+Map<String, dynamic>? _balanceObservation(CardSessionSnapshot? snapshot) {
   final values = snapshot?.extensions['observations'];
   return snapshot?.context.observedFields['balanceFen'] == true &&
-      values is Map<String, dynamic> &&
-      values['balanceFen'] is int;
+          values is Map<String, dynamic> &&
+          values['balanceFen'] is int
+      ? values
+      : null;
 }
 
+bool snapshotObservesBalance(CardSessionSnapshot? snapshot) =>
+    _balanceObservation(snapshot) != null;
+
 bool snapshotBalanceMatches(SavedCard card, CardSessionSnapshot? snapshot) {
-  final values = snapshot?.extensions['observations'];
-  return snapshotObservesBalance(snapshot) &&
-      values is Map<String, dynamic> &&
+  final values = _balanceObservation(snapshot);
+  return values != null &&
       values['balanceFen'] == card.balanceFen &&
       values['currencyCode'] == card.currencyCode;
 }
@@ -71,7 +75,7 @@ String withRetainedBalanceSource(String payload, ArchiveBalanceSource? source) {
       snapshotObservesBalance(decoded.snapshot)) {
     return payload;
   }
-  final json = jsonDecode(payload) as Map<String, dynamic>;
+  final json = {...decoded.snapshot!.extensions};
   if (source == null) {
     if (!json.containsKey('retainedBalanceSource')) return payload;
     json.remove('retainedBalanceSource');
@@ -136,12 +140,10 @@ CardSessionSnapshot? retainedBalanceSnapshot(
   // An explicit but inconsistent current observation must never fall through
   // to an older, coincidentally equal interpretation.
   if (snapshotObservesBalance(latest)) return null;
-  final source = ArchiveBalanceSource.fromJson(
+  final retained = ArchiveBalanceSource.fromJson(
     latest?.extensions['retainedBalanceSource'],
-  );
-  return source != null && snapshotBalanceMatches(card, source.snapshot)
-      ? source.snapshot
-      : null;
+  )?.snapshot;
+  return snapshotBalanceMatches(card, retained) ? retained : null;
 }
 
 /// An interpretation belongs to the capture that produced the retained

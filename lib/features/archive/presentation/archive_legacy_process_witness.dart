@@ -3,6 +3,7 @@ import '../../../protocols/transit/tunion/tunion_codec.dart';
 import '../../../protocols/transit/tunion/tunion_process_parser.dart';
 import '../../trips/journey_presentation.dart';
 import '../application/archive_history.dart';
+import '../domain/src/record_evidence.dart';
 import 'archive_journey_identity.dart';
 
 // v13 first persisted the verified local 0x15/0x16 direction semantics.
@@ -89,13 +90,6 @@ DateTime _civil(DateTime time) => DateTime.utc(
 );
 
 List<int>? _bytes(Object? value, int length) {
-  if (value is! String) return null;
-  final hex = value.replaceAll(RegExp(r'\s+'), '').toUpperCase();
-  if (hex.length != length * 2 || !RegExp(r'^[0-9A-F]+$').hasMatch(hex)) {
-    return null;
-  }
-  return [
-    for (var i = 0; i < hex.length; i += 2)
-      int.parse(hex.substring(i, i + 2), radix: 16),
-  ];
+  final hex = archiveEvidenceHex(value);
+  return hex != null && hex.length == length * 2 ? archiveHexBytes(hex) : null;
 }

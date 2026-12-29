@@ -51,8 +51,8 @@ class JtT1179IssuerCertificate {
     1,
   ).subtract(const Duration(days: 1));
 
-  bool isExpired([DateTime? now]) {
-    final current = (now ?? DateTime.now()).toUtc();
+  bool isExpired() {
+    final current = DateTime.now().toUtc();
     final expiryEnd = DateTime.utc(expiryYear, expiryMonth + 1, 1);
     return !current.isBefore(expiryEnd);
   }
@@ -60,18 +60,9 @@ class JtT1179IssuerCertificate {
   /// cn8 为 8 位数字编码；这里按压缩 BCD 展示。
   /// 若原始值包含非十进制半字节，会抛出格式异常。
   String get issuerId {
-    final result = StringBuffer();
-    for (final byte in issuerIdBytes) {
-      final high = (byte >> 4) & 0x0F;
-      final low = byte & 0x0F;
-      if (high > 9 || low > 9) {
-        throw const FormatException('发卡机构标识不符合 BCD 数字编码');
-      }
-      result
-        ..write(high)
-        ..write(low);
-    }
-    return result.toString();
+    if (issuerIdBytes.isEmpty) return '';
+    return bcdDigits(issuerIdBytes) ??
+        (throw const FormatException('发卡机构标识不符合 BCD 数字编码'));
   }
 
   String? get issuerIdOrNull {
@@ -120,71 +111,29 @@ class JtT1179CertificateParser {
     }
 
     final data = Uint8List.fromList(input);
-    var p = 0;
-
-    int readByte() => data[p++];
-
-    Uint8List readBytes(int n) {
-      final value = Uint8List.fromList(data.sublist(p, p + n));
-      p += n;
-      return value;
-    }
-
-    // 1. 记录头
-    final recordHeader = readByte();
-
-    // 2. 服务标识
-    final serviceId = readBytes(4);
-
-    // 3. 中心 CA 公钥索引
-    final caPublicKeyIndex = readByte();
-
-    // 4. 证书格式
-    final certificateFormat = readByte();
-
-    // 5. 发卡机构标识（cn8）
-    final issuerIdBytes = readBytes(4);
-
-    // 6. 证书失效日期：n4，MMYY，按 BCD 解码。
-    final expiryBytes = readBytes(2);
-    final month = _decodeBcdByte(expiryBytes[0]);
-    final shortYear = _decodeBcdByte(expiryBytes[1]);
-
+    // 表 18 固定布局，先校验第 6 项 MMYY，再按原顺序验证固定标识。
+    final month = _decodeBcdByte(data[11]);
+    final shortYear = _decodeBcdByte(data[12]);
     if (month < 1 || month > 12) {
       throw FormatException('证书失效月份无效：$month');
     }
 
-    // 两位年份的世纪解释应与证书管理规则保持一致。
-    // 此处采用 2000–2099 的项目约定，必要时应调整。
-    final expiryYear = 2000 + shortYear;
-
-    // 7. 证书序列号
-    final serialNumberBytes = readBytes(3);
-
-    // 8. 公钥签名算法标识
-    final signatureAlgorithm = readByte();
-
-    // 9. 公钥加密算法标识（表中注明保留项）
-    final encryptionAlgorithm = readByte();
-
-    // 10. 公钥参数标识
-    final publicKeyParameter = readByte();
-
-    // 11. 公钥长度
-    final publicKeyLength = readByte();
-
-    // 12. 发卡机构公钥
-    final issuerPublicKey = readBytes(33);
-
-    // 13. 数字签名（64 字节）：不解析，仅按长度跳过
-    readBytes(64);
-
-    if (p != data.length) {
-      throw FormatException('证书字段长度计算异常：$p/${data.length}');
+    const keyStart = 20;
+    const keyLength = 0x21;
+    const signatureStart = keyStart + keyLength;
+    // 13. 数字签名（64 字节）：仅校验范围，字节留存在 raw 中。
+    const end = signatureStart + 64;
+    if (end != data.length) {
+      throw FormatException('证书字段长度计算异常：$end/${data.length}');
     }
-
+    final recordHeader = data[0];
+    final certificateFormat = data[6];
+    final publicKeyParameter = data[18];
+    final publicKeyLength = data[19];
     if (recordHeader != 0x24) {
-      throw FormatException('记录头错误：应为 0x24，实际为 0x${formatHexByte(recordHeader)}');
+      throw FormatException(
+        '记录头错误：应为 0x24，实际为 0x${formatHexByte(recordHeader)}',
+      );
     }
 
     if (certificateFormat != 0x12) {
@@ -193,7 +142,7 @@ class JtT1179CertificateParser {
       );
     }
 
-    if (publicKeyLength != 0x21) {
+    if (publicKeyLength != keyLength) {
       throw FormatException(
         '公钥长度标识错误：应为 0x21，实际为 0x${formatHexByte(publicKeyLength)}',
       );
@@ -205,30 +154,27 @@ class JtT1179CertificateParser {
 
     return JtT1179IssuerCertificate(
       raw: data,
-      recordHeader: recordHeader,
-      serviceId: serviceId,
-      caPublicKeyIndex: caPublicKeyIndex,
-      certificateFormat: certificateFormat,
-      issuerIdBytes: issuerIdBytes,
+      recordHeader: recordHeader, // 1. 记录头
+      serviceId: data.sublist(1, 5), // 2. 服务标识
+      caPublicKeyIndex: data[5], // 3. 中心 CA 公钥索引
+      certificateFormat: certificateFormat, // 4. 证书格式
+      issuerIdBytes: data.sublist(7, 11), // 5. 发卡机构标识（cn8）
       expiryMonth: month,
-      expiryYear: expiryYear,
-      serialNumberBytes: serialNumberBytes,
-      signatureAlgorithm: signatureAlgorithm,
-      encryptionAlgorithm: encryptionAlgorithm,
-      publicKeyParameter: publicKeyParameter,
-      publicKeyLength: publicKeyLength,
-      issuerPublicKey: issuerPublicKey,
+      expiryYear: 2000 + shortYear, // 6. 两位年份按项目的 2000–2099 约定解释。
+      serialNumberBytes: data.sublist(13, 16), // 7. 证书序列号
+      signatureAlgorithm: data[16], // 8. 公钥签名算法标识
+      encryptionAlgorithm: data[17], // 9. 公钥加密算法标识（保留项）
+      publicKeyParameter: publicKeyParameter, // 10. 公钥参数标识
+      publicKeyLength: publicKeyLength, // 11. 公钥长度
+      issuerPublicKey: data.sublist(keyStart, signatureStart), // 12. 发卡机构公钥
     );
   }
 
   static int _decodeBcdByte(int value) {
-    final high = (value >> 4) & 0x0F;
-    final low = value & 0x0F;
-
-    if (high > 9 || low > 9) {
+    if ((value >> 4) > 9 || (value & 0x0F) > 9) {
       throw FormatException('无效 BCD 日期字节：0x${formatHexByte(value)}');
     }
 
-    return high * 10 + low;
+    return bcdByteValue(value);
   }
 }

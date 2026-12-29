@@ -193,25 +193,29 @@ void main() {
     });
   }
 
+  Future<void> rejectManifests(
+    List<Future<void> Function()> variants,
+    VisualUpdateFailure expected,
+  ) async {
+    for (final make in variants) {
+      gateway.calls.clear();
+      await make();
+      await expectLater(service().update(), failure(expected));
+      expect(gateway.calls, ['manifest']);
+    }
+    expect(activated, isEmpty);
+  }
+
   test(
     'bus-tu rejects signed manifests from other reference streams',
     () async {
       gateway = _Gateway(ReferenceUpdateStream.busTu)
         ..blob = Uint8List.fromList(gzipBytes);
-      for (final make in [
+      await rejectManifests([
         () => issue(kind: 'trafarch.tu'),
         () => issue(path: '/reference/v1/tu/blobs/$gzipDigest.sqlite.gz'),
         () => issue(wrongSignature: true),
-      ]) {
-        gateway.calls.clear();
-        await make();
-        await expectLater(
-          service().update(),
-          failure(VisualUpdateFailure.invalidManifest),
-        );
-        expect(gateway.calls, ['manifest']);
-      }
-      expect(activated, isEmpty);
+      ], VisualUpdateFailure.invalidManifest);
     },
   );
 
@@ -259,7 +263,7 @@ void main() {
   );
 
   test('rejects wrong key, signature, stream, URL and signed size bounds', () async {
-    for (final make in <Future<void> Function()>[
+    await rejectManifests([
       () => issue(wrongKeyId: true),
       () => issue(wrongSignature: true),
       () => issue(kind: 'trafarch.cu'),
@@ -269,36 +273,23 @@ void main() {
       ),
       () => issue(gzipSize: 16 * 1024 * 1024 + 1),
       () => issue(sqliteSize: 32 * 1024 * 1024 + 1),
-    ]) {
-      gateway.calls.clear();
-      await make();
-      await expectLater(
-        service().update(),
-        failure(VisualUpdateFailure.invalidManifest),
-      );
-      expect(gateway.calls, ['manifest']);
-    }
-    expect(activated, isEmpty);
+    ], VisualUpdateFailure.invalidManifest);
   });
 
   test(
     'rejects rollback and same-sequence changed database before downloading',
     () async {
       active = (revision: 42, sha256: sqliteDigest);
-      for (final make in <Future<void> Function()>[
+      await rejectManifests([
         () => issue(sequence: 41),
         () => issue(sqliteSha: 'a' * 64),
-      ]) {
-        gateway.calls.clear();
-        await make();
-        await expectLater(
-          service().update(),
-          failure(VisualUpdateFailure.rollback),
-        );
-        expect(gateway.calls, ['manifest']);
-      }
-      expect(activated, isEmpty);
+      ], VisualUpdateFailure.rollback);
     },
+  );
+
+  Future<void> expectInvalidDownload() => expectLater(
+    service().update(),
+    failure(VisualUpdateFailure.invalidDownload),
   );
 
   test(
@@ -306,21 +297,12 @@ void main() {
     () async {
       await issue();
       gateway.blob[0] ^= 1;
-      await expectLater(
-        service().update(),
-        failure(VisualUpdateFailure.invalidDownload),
-      );
+      await expectInvalidDownload();
       gateway.blob[0] ^= 1;
       await issue(sqliteSha: 'b' * 64);
-      await expectLater(
-        service().update(),
-        failure(VisualUpdateFailure.invalidDownload),
-      );
+      await expectInvalidDownload();
       await issue(sqliteSize: 100);
-      await expectLater(
-        service().update(),
-        failure(VisualUpdateFailure.invalidDownload),
-      );
+      await expectInvalidDownload();
       expect(activated, isEmpty);
     },
   );

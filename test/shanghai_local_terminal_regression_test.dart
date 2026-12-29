@@ -24,6 +24,8 @@ import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/archive_captures.dart';
+
 // The 2026-10-27 and 2026-11-24 reports share these ten ledger rows.
 // TU and CU 0x18 contained the same rows, while TU 1E was all zero and 1A
 // contained headers only. Literal station expectations are from CU M0.B.b.
@@ -95,7 +97,7 @@ void main() {
       ),
     );
     final raw = jsonDecode(encoded) as Map<String, dynamic>;
-    final archived = presentArchiveTrips([
+    final archived = presentRecordsOnly([
       for (final fields in raw['trips'])
         ArchiveHistoryRecord(
           kind: ArchiveRecordKind.transaction,
@@ -103,7 +105,7 @@ void main() {
           context: context,
           sources: const [ArchiveRecordSource('sample', 'trips', 9, null)],
         ),
-    ], onDiagnostics: (_) {});
+    ]);
     final saved = projectJourneys(archived.entries.map((e) => e.journeyEvent!));
     for (final journeys in [live, saved]) {
       final completed = journeys
@@ -278,24 +280,10 @@ void main() {
   test('Shanghai CU metro direction follows the source ledger state rule', () {
     final trips = AnalysisEngine(_knowledge()).analyze(_card()).trips;
     expect(trips.take(8).map((t) => t.rideStatusName), [
-      '出站',
-      '进站',
-      '出站',
-      '进站',
-      '出站',
-      '进站',
-      '出站',
-      '进站',
+      for (final row in _metroSlots) row.status,
     ]);
     expect(trips.take(8).map((t) => t.isEntry), [
-      false,
-      true,
-      false,
-      true,
-      false,
-      true,
-      false,
-      true,
+      for (final row in _metroSlots) row.entry,
     ]);
     expect(
       trips
@@ -316,37 +304,26 @@ void main() {
   ]) {
     test('Shanghai metro inference resets across $gap gaps', () {
       final txns = <TUnionTransaction>[
-        TUnionTransaction(
-          sequence: 4,
+        _zeroFare(
+          4,
+          DateTime(2026, 10, 24, 23),
           recordNumber: gap == 'previous-slot-null' ? null : 1,
-          overdraftLimitFen: 0,
-          amountFen: 0,
-          rawType: 9,
-          terminalId: '200011012618',
-          time: DateTime(2026, 10, 24, 23),
         ),
         if (gap == 'unknown-terminal')
-          TUnionTransaction(
-            sequence: 3,
+          _zeroFare(
+            3,
+            DateTime(2026, 10, 24, 22),
             recordNumber: 2,
-            overdraftLimitFen: 0,
-            amountFen: 0,
-            rawType: 9,
             terminalId: '999999999999',
-            time: DateTime(2026, 10, 24, 22),
           ),
-        TUnionTransaction(
-          sequence: gap == 'sequence' || gap == 'unknown-terminal' ? 2 : 3,
+        _zeroFare(
+          gap == 'sequence' || gap == 'unknown-terminal' ? 2 : 3,
+          DateTime(2026, 10, 24, gap == 'time-order' ? 23 : 21),
           recordNumber: gap == 'next-slot-null'
               ? null
               : gap == 'slot' || gap == 'unknown-terminal'
               ? 3
               : 2,
-          overdraftLimitFen: 0,
-          amountFen: 0,
-          rawType: 9,
-          terminalId: '200011012618',
-          time: DateTime(2026, 10, 24, gap == 'time-order' ? 23 : 21),
         ),
       ];
       final trips = AnalysisEngine(_knowledge())
@@ -385,14 +362,7 @@ void main() {
           (2, '2026-10-24T22:00:00'),
           (1, '2026-10-24T21:00:00'),
         ])
-          TUnionTransaction(
-            sequence: sequence,
-            overdraftLimitFen: 0,
-            amountFen: 0,
-            rawType: 9,
-            terminalId: '200011012618',
-            time: DateTime.parse(time),
-          ),
+          _zeroFare(sequence, DateTime.parse(time)),
       ],
     );
     final trips = AnalysisEngine(_knowledge()).analyze(card).trips;
@@ -403,24 +373,10 @@ void main() {
     final card = _card();
     final trips = AnalysisEngine(_knowledge()).analyze(card).trips;
     expect(trips.map((t) => t.stationLabel).take(8), [
-      '上海火车站',
-      '龙华中路',
-      '龙华中路',
-      '漕河泾开发区',
-      '虹梅路',
-      '上海火车站',
-      '上海火车站',
-      '浦东1号2号航站楼',
+      for (final row in _metroSlots) row.station,
     ]);
     expect(trips.map((t) => t.lineLabel).take(8), [
-      '1号线',
-      '7号线',
-      '7号线',
-      '9号线',
-      '12号线',
-      '1号线',
-      '1号线',
-      '2号线',
+      for (final row in _metroSlots) row.line,
     ]);
     expect(trips.take(8).every((t) => t.cityCode == '2900'), isTrue);
     expect(trips.take(8).every((t) => t.appTypeName == '城市轨道交通'), isTrue);
@@ -480,15 +436,12 @@ void main() {
               info: const TUnionCardInfo(cityCode: '2900', balanceFen: 8900),
               transactions: [
                 for (final sequence in [2, 1])
-                  TUnionTransaction(
-                    sequence: sequence,
-                    overdraftLimitFen: 0,
-                    amountFen: 0,
-                    rawType: 9,
-                    terminalId: sequence == 2 ? '200011012618' : '200011074356',
-                    time: sequence == 2
+                  _zeroFare(
+                    sequence,
+                    sequence == 2
                         ? time
                         : time.subtract(const Duration(hours: 1)),
+                    terminalId: sequence == 2 ? '200011012618' : '200011074356',
                   ),
               ],
               transitProcessRecords: [
@@ -556,6 +509,18 @@ void main() {
     },
   );
 }
+
+// Reported station and direction at each of the eight metro slots.
+const _metroSlots = [
+  (status: '出站', entry: false, station: '上海火车站', line: '1号线'),
+  (status: '进站', entry: true, station: '龙华中路', line: '7号线'),
+  (status: '出站', entry: false, station: '龙华中路', line: '7号线'),
+  (status: '进站', entry: true, station: '漕河泾开发区', line: '9号线'),
+  (status: '出站', entry: false, station: '虹梅路', line: '12号线'),
+  (status: '进站', entry: true, station: '上海火车站', line: '1号线'),
+  (status: '出站', entry: false, station: '上海火车站', line: '1号线'),
+  (status: '进站', entry: true, station: '浦东1号2号航站楼', line: '2号线'),
+];
 
 // 0x18 record bodies from the report; card identity/other private files excluded.
 const _sampleRows = [
@@ -629,6 +594,21 @@ Future<ScanPresentation> _scanLedger(
     _knowledge(),
   );
 }
+
+TUnionTransaction _zeroFare(
+  int sequence,
+  DateTime time, {
+  int? recordNumber,
+  String terminalId = '200011012618',
+}) => TUnionTransaction(
+  sequence: sequence,
+  recordNumber: recordNumber,
+  overdraftLimitFen: 0,
+  amountFen: 0,
+  rawType: 9,
+  terminalId: terminalId,
+  time: time,
+);
 
 ParsedCard _card({
   String parserId = CardParserIds.shanghaiTunion,

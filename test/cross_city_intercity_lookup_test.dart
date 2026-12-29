@@ -6,6 +6,7 @@ import 'package:transit_card_analyzer/features/reference_data/data/tu_station_re
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
 
+import 'support/reference_stations.dart';
 import 'support/tu_scenario.dart';
 
 void main() {
@@ -15,30 +16,13 @@ void main() {
   setUpAll(() {
     database = tuScenario((data) {
       intercityExample(data);
-      data.add(
-        '3350',
-        '335000990002',
-        'M0.W.a',
-        '丙城际',
-        '丙站',
-        prefix: '33500099',
-      );
-      data.add(
-        '5810',
-        '581000700001',
-        'M0.a0.a',
-        '丁城际',
-        '丁站',
-        prefix: '58100070',
-      );
-      data.add(
-        '5810',
-        '581000710003',
-        'M0.a0.a',
-        '戊城际',
-        '戊站',
-        prefix: '58100071',
-      );
+      for (final (city, key, field, line, station, prefix) in [
+        ('3350', '335000990002', 'M0.W.a', '丙城际', '丙站', '33500099'),
+        ('5810', '581000700001', 'M0.a0.a', '丁城际', '丁站', '58100070'),
+        ('5810', '581000710003', 'M0.a0.a', '戊城际', '戊站', '58100071'),
+      ]) {
+        data.add(city, key, field, line, station, prefix: prefix);
+      }
     });
     lookup = TuLookupService(TuStationRepository(database));
   });
@@ -200,14 +184,7 @@ void main() {
           {
             'source_field': 'test.history',
             'source_key': '33201135',
-            'raw_value': [
-              [
-                {r'$date_literal': '2020-01-01T00:00:00Z'},
-                '*',
-                '*',
-                '旧终点站',
-              ],
-            ],
+            'raw_value': previousStation('2020-01-01T00:00:00Z', '旧终点站'),
           },
         ],
       );

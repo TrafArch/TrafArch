@@ -13,6 +13,8 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_ident
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 
+import 'support/archive_memory.dart';
+
 const _fingerprint = 'tunion:0200290000000000:3104770012345678901';
 const _public = '020029000000000001010310477001234567890120240828203111160000';
 
@@ -211,12 +213,7 @@ void main() {
   test('启动预热先匹配卡面文件，再按卡包顺序限量提取轻量字段', () async {
     await repository.importDocuments([
       for (final (id, readAt) in [('b', 5), ('plain', 10), ('a', 5), ('c', 4)])
-        _document(id).copyWith(
-          card: _document(id).card.copyWith(
-            lastReadAt: Value(readAt),
-            sessionDataJson: const Value('{"private":"unneeded"}'),
-          ),
-        ),
+        _datedDocument(id, readAt),
     ]);
     read.values.clear();
     final rows = await repository.walletFaceCandidates(
@@ -235,12 +232,7 @@ void main() {
   test('首页详情候选只取卡包最前面的标识，和卡面文件无关', () async {
     await repository.importDocuments([
       for (final (id, readAt) in [('c', 5), ('new', 9), ('a', 5), ('b', 5)])
-        _document(id).copyWith(
-          card: _document(id).card.copyWith(
-            lastReadAt: Value(readAt),
-            sessionDataJson: const Value('{"private":"unneeded"}'),
-          ),
-        ),
+        _datedDocument(id, readAt),
     ]);
     read.values.clear();
     final ids = await repository.walletDetailCandidates(limit: 3);
@@ -304,7 +296,9 @@ void main() {
       extensions: const {
         'octopusPurse': {...purse, 'extra': 'unneeded-purse-data'},
         'felicaSystems': {
-          '8008': {'frames': ['unneeded-frame-data']},
+          '8008': {
+            'frames': ['unneeded-frame-data'],
+          },
         },
       },
     ).encode();
@@ -328,7 +322,10 @@ void main() {
       read.values.whereType<String>().where((v) => v.contains('unneeded-')),
       isEmpty,
     );
-    expect((await repository.getArchiveRows(id)).card!.sessionDataJson, payload);
+    expect(
+      (await repository.getArchiveRows(id)).card!.sessionDataJson,
+      payload,
+    );
   });
 
   // These fixtures deliberately give several cards the same source ID.
@@ -434,14 +431,12 @@ void main() {
       isEmpty,
       reason: '数字标识不能在连接查询中被转成同值的文本标识',
     );
-    await db.customStatement(
-      'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
-      [
-        source
-            .copyWith(card: source.card.copyWith(cardFingerprint: 'another'))
-            .encode(),
-        'mix',
-      ],
+    await overwriteArchivePayload(
+      db,
+      source
+          .copyWith(card: source.card.copyWith(cardFingerprint: 'another'))
+          .encode(),
+      'mix',
     );
     final changed = await repository.walletPreview('mix');
     expect(changed!.card.id, 'mix');
@@ -485,14 +480,7 @@ void main() {
     expect(details.current.single, same(prepared));
     expect(read.selects, 1, reason: '单次 SQLite 查询同时核验卡片、原文及是否存在关联导入');
     final matched = details.moveNext();
-    await repository.importDocuments([
-      _document(
-        'one',
-        snapshots: [
-          _source([_public]),
-        ],
-      ),
-    ]);
+    await repository.importDocuments([_importedTu('one')]);
     expect(await matched.timeout(const Duration(seconds: 5)), isTrue);
     expect(
       details.current.map((row) => row.card!.id),
@@ -507,12 +495,7 @@ void main() {
   test('预取不装入关联导入卡，打开详情仍复核新出现的匹配与歧义', () async {
     await repository.importDocuments([
       _document('saved', fingerprint: _fingerprint),
-      _document(
-        'one',
-        snapshots: [
-          _source([_public]),
-        ],
-      ),
+      _importedTu('one'),
     ]);
     read.values.clear();
     final cache = ArchiveDetailCache();
@@ -529,14 +512,7 @@ void main() {
     final first = await open();
     expect(first.first, same(prefetched));
     expect(first.map((row) => row.card!.id), unorderedEquals(['saved', 'one']));
-    await importSeparateOwners([
-      _document(
-        'two',
-        snapshots: [
-          _source([_public]),
-        ],
-      ),
-    ]);
+    await importSeparateOwners([_importedTu('two')]);
     final again = await open();
     expect(
       again.map((row) => row.card!.id),
@@ -568,10 +544,7 @@ void main() {
       ],
     );
     expect(changed.encode().length, original.encode().length);
-    await db.customStatement(
-      'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
-      [changed.encode(), 'selected'],
-    );
+    await overwriteArchivePayload(db, changed.encode(), 'selected');
     final fresh = (await open())!;
     expect(fresh, isNot(same(before)));
     expect(fresh.importedRecords, changed.importedRecords);
@@ -650,11 +623,9 @@ void main() {
       () async {
         await repository.importDocuments([
           for (var id = 0; id < size; id++)
-            _document(
+            _importedTu(
               'other-$id',
-              snapshots: [
-                _source([_public.replaceAll('23456789', '99999999')]),
-              ],
+              files: [_public.replaceAll('23456789', '99999999')],
             ),
         ]);
         // Observe actual payload evaluation inside SQLite, including values
@@ -669,12 +640,10 @@ void main() {
           '${_fingerprint}1',
           _fingerprint,
         ]) {
-          final rows = await repository
-              .watchArchiveRowsForRead(
-                fingerprint: fingerprint,
-                tuReaderFingerprints: {},
-              )
-              .first;
+          final rows = await _readRows(
+            repository,
+            fingerprint: fingerprint,
+          ).first;
           expect(rows, isEmpty);
           expect(
             documentReads,
@@ -698,12 +667,8 @@ void main() {
     addTearDown(() => dir.delete(recursive: true));
     final file = File('${dir.path}/archive.sqlite');
     final unrelated = _public.replaceAll('23456789', '99999999');
-    CardArchiveDocument document(int i, String hex) => _document(
-      'card-$i',
-      snapshots: [
-        _source([hex]),
-      ],
-    );
+    CardArchiveDocument document(int i, String hex) =>
+        _importedTu('card-$i', files: [hex]);
     final setup = AppDatabase(NativeDatabase(file));
     try {
       final saved = CardRepository(setup);
@@ -711,18 +676,7 @@ void main() {
         for (var i = 0; i < 1000; i++)
           document(i, i == 0 ? _public : unrelated),
       ]);
-      expect(
-        (await saved
-                .watchArchiveRowsForRead(
-                  fingerprint: _fingerprint,
-                  tuReaderFingerprints: {},
-                )
-                .first)
-            .single
-            .card!
-            .id,
-        'card-0',
-      );
+      expect((await _readRows(saved).first).single.card!.id, 'card-0');
     } finally {
       await setup.close();
     }
@@ -743,13 +697,7 @@ void main() {
       ).interceptWith(_ObserveArchivePayload()),
     );
     Future<List<String>> readCard(AppDatabase reader) async => [
-      for (final row
-          in await CardRepository(reader)
-              .watchArchiveRowsForRead(
-                fingerprint: _fingerprint,
-                tuReaderFingerprints: {},
-              )
-              .first)
+      for (final row in await _readRows(CardRepository(reader)).first)
         row.card!.id,
     ];
     final reader = reopen();
@@ -880,12 +828,7 @@ void main() {
       );
     }
     read.values.clear();
-    final rows = await repository
-        .watchArchiveRowsForRead(
-          fingerprint: _fingerprint,
-          tuReaderFingerprints: {},
-        )
-        .first;
+    final rows = await _readRows(repository).first;
     expect(rows.map((r) => r.card!.id), ['eligible']);
     final sent = read.values.whereType<String>().join();
     expect(sent, isNot(contains('private-ledger-conflicting')));
@@ -893,29 +836,13 @@ void main() {
   });
 
   test('committed replacement, rollback, deletion and undo keep exact import identities', () async {
-    final original = _document(
+    final original = _importedTu('replace');
+    final changed = _importedTu(
       'replace',
-      snapshots: [
-        _source([_public]),
-      ],
-    );
-    final changed = _document(
-      'replace',
-      snapshots: [
-        _source([_public.replaceAll('23456789', '99999999')]),
-      ],
+      files: [_public.replaceAll('23456789', '99999999')],
     );
     await repository.importDocuments([original]);
-    Future<List<String>> matches() async => [
-      for (final row
-          in await repository
-              .watchArchiveRowsForRead(
-                fingerprint: _fingerprint,
-                tuReaderFingerprints: {},
-              )
-              .first)
-        row.card!.id,
-    ];
+    Future<List<String>> matches() => _matchingIds(repository);
     Future<void> replace(CardArchiveDocument document) => db.customStatement(
       'INSERT OR REPLACE INTO archive_documents(card_id,payload_json) VALUES(?,?)',
       [document.card.id, document.encode()],
@@ -948,56 +875,20 @@ void main() {
     final dir = await Directory.systemTemp.createTemp('trafarch-index-');
     addTearDown(() => dir.delete(recursive: true));
     final file = File('${dir.path}/archive.sqlite');
-    final original = _document(
-      'old',
-      snapshots: [
-        _source([_public]),
-      ],
-    );
+    final original = _importedTu('old');
     final cu = _document('old-cu');
     final raw = 'ABCD123400000000000000001234567890ABCDE0${'00' * 10}';
-    final mixed = _document(
+    final mixed = _importedTu(
       'mixed',
-      snapshots: [
-        _source([_public.replaceAll('23456789', '99999999')]),
-      ],
+      files: [_public.replaceAll('23456789', '99999999')],
     );
     final documents = [
       original,
-      _document(
-        'old-cu-import',
-        snapshots: [
-          {
-            'apps': [
-              {'app_id': 7, 'selected_aid': 'A00000000386980701'},
-            ],
-            'raw': [
-              {'app_id': 7, 'rec_no': 0, 'sfi': 21, 'hex': raw},
-            ],
-          },
-        ],
-      ),
+      _importedCu('old-cu-import', raw),
       cu.copyWith(
         card: cu.card.copyWith(
           sessionDataJson: Value(
-            CardSessionSnapshot(
-              extensions: {
-                'applicationEvidence': [
-                  {
-                    'appId': 'cu',
-                    'confirmed': true,
-                    'payload': {
-                      'kind': 'parsed_card',
-                      'selectedAid': 'A00000000386980701',
-                      'records': [
-                        {'sfi': 21, 'rawHex': raw},
-                      ],
-                    },
-                  },
-                ],
-                'notes': 'private-capture-old-cu',
-              },
-            ).encode(),
+            _nativeCu(raw, notes: 'private-capture-old-cu').encode(),
           ),
         ),
       ),
@@ -1012,16 +903,7 @@ void main() {
     final reader = AppDatabase(NativeDatabase(file).interceptWith(read));
     addTearDown(reader.close);
     final reopened = CardRepository(reader);
-    Future<List<String>> matches() async => [
-      for (final row
-          in await reopened
-              .watchArchiveRowsForRead(
-                fingerprint: _fingerprint,
-                tuReaderFingerprints: {},
-              )
-              .first)
-        row.card!.id,
-    ];
+    Future<List<String>> matches() => _matchingIds(reopened);
     expect(await matches(), ['old']);
     expect(
       read.values.whereType<String>().any(
@@ -1061,15 +943,9 @@ void main() {
           ..where((row) => row.id.equals('old-cu')))
         .write(const SavedCardsCompanion(sessionDataJson: Value(null)));
     expect(await reverse(), ['old-cu-import']);
-    await writer.customStatement(
-      'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
-      [_document('old').encode(), 'old'],
-    );
+    await overwriteArchivePayload(writer, _document('old').encode(), 'old');
     expect(await matches(), isEmpty);
-    await writer.customStatement(
-      'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
-      [original.encode(), 'old'],
-    );
+    await overwriteArchivePayload(writer, original.encode(), 'old');
     expect(await matches(), ['old']);
   });
 
@@ -1084,20 +960,13 @@ void main() {
             ('other', other),
             if (ambiguous) ('duplicate', _public),
           ])
-            _document(
+            _importedTu(
               id,
               fingerprint: 'tu-reader-$id',
               cardType: CardTypes.importedTuReader,
-              snapshots: [
-                _source([hex]),
-              ],
+              files: [hex],
             ),
-          _document(
-            'ineligible',
-            snapshots: [
-              _source([_public]),
-            ],
-          ),
+          _importedTu('ineligible'),
         ]);
         read.values.clear();
         await repository.saveIdentity(
@@ -1140,50 +1009,17 @@ void main() {
 
   test('pairs the direct card using its stored CU evidence when this read contains only TU', () async {
     final raw = 'ABCD123400000000000000001234567890ABCDE0${'00' * 10}';
-    final snapshot = CardSessionSnapshot(
-      extensions: {
-        'applicationEvidence': [
-          {
-            'appId': 'cu',
-            'confirmed': true,
-            'payload': {
-              'kind': 'parsed_card',
-              'selectedAid': 'A00000000386980701',
-              'records': [
-                {'sfi': 21, 'rawHex': raw},
-              ],
-            },
-          },
-        ],
-      },
-    ).encode();
+    final snapshot = _nativeCu(raw).encode();
     final direct = _document('saved', fingerprint: _fingerprint);
     await repository.importDocuments([
       direct.copyWith(
         card: direct.card.copyWith(sessionDataJson: Value(snapshot)),
       ),
-      _document(
-        'import-cu',
-        snapshots: [
-          {
-            'apps': [
-              {'app_id': 7, 'selected_aid': 'A00000000386980701'},
-            ],
-            'raw': [
-              {'app_id': 7, 'rec_no': 0, 'sfi': 21, 'hex': raw},
-            ],
-          },
-        ],
-      ),
+      _importedCu('import-cu', raw),
       _document('unrelated'),
     ]);
     read.values.clear();
-    final events = StreamIterator(
-      repository.watchArchiveRowsForRead(
-        fingerprint: _fingerprint,
-        tuReaderFingerprints: {},
-      ),
-    );
+    final events = StreamIterator(_readRows(repository));
     addTearDown(events.cancel);
     expect(await events.moveNext(), isTrue);
     expect(
@@ -1208,17 +1044,10 @@ void main() {
       final other = _public.replaceAll('23456789', '99999999');
       await repository.importDocuments([
         _document('saved', fingerprint: _fingerprint),
-        _document(
-          'import-one',
-          snapshots: [
-            _source([_public]),
-          ],
-        ),
-        _document(
+        _importedTu('import-one'),
+        _importedTu(
           'import-two',
-          snapshots: [
-            _source([_public.toLowerCase().split('').join(' ')]),
-          ],
+          files: [_public.toLowerCase().split('').join(' ')],
         ),
         _document(
           'older',
@@ -1227,30 +1056,15 @@ void main() {
             _source([other]),
           ],
         ),
-        _document(
-          'conflicting',
-          snapshots: [
-            _source([_public, other]),
-          ],
-        ),
-        _document(
-          'other',
-          snapshots: [
-            _source([other]),
-          ],
-        ),
+        _importedTu('conflicting', files: [_public, other]),
+        _importedTu('other', files: [other]),
         _document('corrupt'),
       ]);
       await db.customStatement(
         "UPDATE archive_documents SET payload_json='broken' WHERE card_id='corrupt'",
       );
       read.values.clear();
-      final rows = await repository
-          .watchArchiveRowsForRead(
-            fingerprint: _fingerprint,
-            tuReaderFingerprints: {},
-          )
-          .first;
+      final rows = await _readRows(repository).first;
       expect(
         rows.map((row) => row.card!.id),
         unorderedEquals(['saved', 'import-one', 'import-two']),
@@ -1264,12 +1078,10 @@ void main() {
           reason: 'Unrelated archive payload crossed the SQLite boundary',
         );
       }
-      final broken = await repository
-          .watchArchiveRowsForRead(
-            fingerprint: 'legacy-corrupt',
-            tuReaderFingerprints: {},
-          )
-          .first;
+      final broken = await _readRows(
+        repository,
+        fingerprint: 'legacy-corrupt',
+      ).first;
       expect(broken.single.documentReadIssue, isA<FormatException>());
     },
   );
@@ -1280,10 +1092,7 @@ void main() {
       _document('unrelated'),
     ]);
     final events = StreamIterator(
-      repository.watchArchiveRowsForRead(
-        fingerprint: 'felica:test',
-        tuReaderFingerprints: {},
-      ),
+      _readRows(repository, fingerprint: 'felica:test'),
     );
     addTearDown(events.cancel);
     expect(await events.moveNext(), isTrue);
@@ -1323,19 +1132,7 @@ void main() {
   test('restores a raw CU identity without a primary fingerprint and accepts legacy escaped JSON keys', () async {
     final raw = 'ABCD123400000000000000001234567890ABCDE0${'00' * 10}9000';
     await repository.importDocuments([
-      _document(
-        'cu',
-        snapshots: [
-          {
-            'apps': [
-              {'app_id': 7, 'selected_aid': 'A00000000386980701'},
-            ],
-            'raw': [
-              {'app_id': 7, 'rec_no': 0, 'sfi': '21', 'hex': raw},
-            ],
-          },
-        ],
-      ),
+      _importedCu('cu', raw, sfi: '21'),
       _document(
         'damaged-evidence',
         snapshots: [
@@ -1361,3 +1158,70 @@ void main() {
     expect(rows.single.importedRecords.single['note'], 'private-ledger-cu');
   });
 }
+
+CardArchiveDocument _importedTu(
+  String id, {
+  List<String> files = const [_public],
+  String? fingerprint,
+  String cardType = 'china_tunion',
+}) => _document(
+  id,
+  fingerprint: fingerprint,
+  cardType: cardType,
+  snapshots: [_source(files)],
+);
+
+CardArchiveDocument _importedCu(String id, String raw, {Object sfi = 21}) =>
+    _document(
+      id,
+      snapshots: [
+        {
+          'apps': [
+            {'app_id': 7, 'selected_aid': 'A00000000386980701'},
+          ],
+          'raw': [
+            {'app_id': 7, 'rec_no': 0, 'sfi': sfi, 'hex': raw},
+          ],
+        },
+      ],
+    );
+
+CardSessionSnapshot _nativeCu(String raw, {String? notes}) =>
+    CardSessionSnapshot(
+      extensions: {
+        'applicationEvidence': [
+          {
+            'appId': 'cu',
+            'confirmed': true,
+            'payload': {
+              'kind': 'parsed_card',
+              'selectedAid': 'A00000000386980701',
+              'records': [
+                {'sfi': 21, 'rawHex': raw},
+              ],
+            },
+          },
+        ],
+        'notes': ?notes,
+      },
+    );
+
+Stream<List<ArchiveRows>> _readRows(
+  CardRepository repo, {
+  String fingerprint = _fingerprint,
+}) => repo.watchArchiveRowsForRead(
+  fingerprint: fingerprint,
+  tuReaderFingerprints: {},
+);
+
+Future<List<String>> _matchingIds(CardRepository repo) async => [
+  for (final row in await _readRows(repo).first) row.card!.id,
+];
+
+CardArchiveDocument _datedDocument(String id, int readAt) =>
+    _document(id).copyWith(
+      card: _document(id).card.copyWith(
+        lastReadAt: Value(readAt),
+        sessionDataJson: const Value('{"private":"unneeded"}'),
+      ),
+    );

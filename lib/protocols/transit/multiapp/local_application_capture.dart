@@ -40,13 +40,7 @@ Map<String, dynamic> captureLocalApplication(ReadResult wallet) {
     'rawInfo': ?info.rawInfo,
     if (wallet.extras.slots.isNotEmpty)
       'observations': captureLocalObservations(wallet.extras.slots),
-    'records': [
-      for (final record in wallet.records)
-        if (info.isMacauPass)
-          captureMacauPassRecord(record)
-        else
-          captureLocalRecord(record),
-    ],
+    'records': captureWalletRecords(wallet.records, macau: info.isMacauPass),
   };
 }
 
@@ -62,6 +56,20 @@ Object? _freezeSlots(Object? value) => switch (value) {
   List values => [for (final v in values) _freezeSlots(v)],
   _ => value,
 };
+
+List<Map<String, dynamic>> captureWalletRecords(
+  List<ApduRecord> records, {
+  required bool macau,
+}) => records.map(macau ? captureMacauPassRecord : captureLocalRecord).toList();
+
+List<ApduRecord> restoreWalletRecords(Object? data, {required bool macau}) => [
+  if (data is List)
+    for (final row in data.whereType<Map>())
+      if (macau)
+        ?restoreMacauPassApplicationRecord(row)
+      else
+        restoreApplicationRecord(row),
+];
 
 Map<String, dynamic> captureMacauPassRecord(ApduRecord record) => {
   'profile': 'macau',
@@ -89,11 +97,7 @@ ApduRecord? restoreMacauPassApplicationRecord(Map row) {
 
 List<int>? macauPassRecordBody(Map row) {
   final body = row['rawBody'] ?? row['response'];
-  if (body is! List ||
-      body.length != 23 ||
-      !body.every((byte) => byte is int && byte >= 0 && byte <= 255)) {
-    return null;
-  }
+  if (body is! List || body.length != 23 || !body.every(_isByte)) return null;
   return body.cast<int>();
 }
 
@@ -140,12 +144,10 @@ ReadResult? restoreLocalApplication(
   if (data['issuerCode'] case final String c) info.issuerCode = c;
 
   if (data['remainingTrips'] case final int n) info.remainingTrips = n;
-  if (data['expiryDate'] case final String d) {
-    info.expiryDate = DateTime.tryParse(d);
-  }
-  if (data['issueDate'] case final String d) {
-    info.issueDate = DateTime.tryParse(d);
-  }
+  DateTime? date(Object? value) =>
+      value is String ? DateTime.tryParse(value) : null;
+  info.expiryDate = date(data['expiryDate']);
+  info.issueDate = date(data['issueDate']);
   info.rawInfo = _bytes(data['rawInfo']);
   final extras = CardExtras();
   if (data['observations'] case final Map values) {
@@ -168,11 +170,9 @@ ReadResult? restoreLocalApplication(
       ..isWHCTC = profiles.contains('wuhan')
       ..isYCT = profiles.contains('yangcheng');
   }
-  if (data['startDate'] case final String date) {
-    info.startDate = DateTime.tryParse(date);
-  } else if (info.isWHCTC && !data.containsKey('startDate')) {
-    info.startDate = WuhanTongCard.startDateFromInfoFile(info.rawInfo);
-  }
+  info.startDate = info.isWHCTC && !data.containsKey('startDate')
+      ? WuhanTongCard.startDateFromInfoFile(info.rawInfo)
+      : date(data['startDate']);
   if (data['balanceFen'] case final int stored) {
     final minor = info.isMacauPass
         ? MacauPassCard.capturedBalanceMinor(stored, data['macauVersion'])
@@ -184,20 +184,14 @@ ReadResult? restoreLocalApplication(
     extras: extras,
     readError: readError,
     transportFailure: transportFailure,
-    records: [
-      if (data['records'] case final List rows)
-        for (final row in rows.whereType<Map>())
-          if (info.isMacauPass)
-            ?restoreMacauPassApplicationRecord(row)
-          else
-            restoreApplicationRecord(row),
-    ],
+    records: restoreWalletRecords(data['records'], macau: info.isMacauPass),
   );
 }
 
 ApduRecord restoreApplicationRecord(Map row) {
   String? text(String key) => row[key] is String ? row[key] as String : null;
-  int number(String key) => row[key] is int ? row[key] as int : 0;
+  int? optionalNumber(String key) => row[key] is int ? row[key] as int : null;
+  int number(String key) => optionalNumber(key) ?? 0;
   final raw = _bytes(row['rawBody']);
   final timestamp = number('timestamp');
   return ApduRecord()
@@ -210,12 +204,10 @@ ApduRecord restoreApplicationRecord(Map row) {
     ..statusCode = number('statusCode')
     ..posType = number('posType')
     ..balanceDelta = number('balanceDelta')
-    ..tripDelta = row['tripDelta'] is int ? row['tripDelta'] as int : null
+    ..tripDelta = optionalNumber('tripDelta')
     ..cityCode = number('cityCode')
     ..terminalHex = text('terminalHex')
-    ..terminalCarrier = row['terminalCarrier'] is int
-        ? row['terminalCarrier'] as int
-        : null
+    ..terminalCarrier = optionalNumber('terminalCarrier')
     ..terminalStation = text('terminalStation')
     ..isMetro = row['isMetro'] == true
     ..isBus = row['isBus'] == true
@@ -231,9 +223,9 @@ ApduRecord restoreApplicationRecord(Map row) {
     ..response = _bytes(row['response']) ?? raw;
 }
 
+bool _isByte(Object? b) => b is int && b >= 0 && b <= 255;
+
 Uint8List? _bytes(Object? data) {
-  if (data is! List || !data.every((b) => b is int && b >= 0 && b <= 255)) {
-    return null;
-  }
+  if (data is! List || !data.every(_isByte)) return null;
   return Uint8List.fromList(data.cast<int>());
 }

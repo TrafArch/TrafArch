@@ -20,12 +20,7 @@ extension _GalleryInformation on _GalleryViewState {
               align: TextAlign.center,
             ),
             _gap(6),
-            _text(
-              subtitle,
-              role: GalleryTypography.label,
-              color: t.muted,
-              align: TextAlign.center,
-            ),
+            _mutedLabel(subtitle, align: TextAlign.center),
           ],
         ),
       );
@@ -51,7 +46,7 @@ extension _GalleryInformation on _GalleryViewState {
     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
     leading: Icon(icon, color: t.onTone),
     title: _text(title, role: GalleryTypography.body, weight: FontWeight.w500),
-    subtitle: _text(value, role: GalleryTypography.caption, color: t.muted),
+    subtitle: _caption(value),
     // 仅在显式指定 copyLabel 时提供复制按键；反馈与隐私政策等入口不再展示。
     trailing: copyLabel == null
         ? null
@@ -79,26 +74,16 @@ extension _GalleryInformation on _GalleryViewState {
       '一起改进 TrafArch',
       '使用中遇到问题，或有新的建议？\n可以通过以下渠道联系我们。',
     ),
-    _panel(
-      Column(
-        children: [
-          _contactRow(
-            'QQ 群',
-            AppSupport.qqGroup,
-            Icons.groups_outlined,
-            link: AppSupport.qqJoin,
-          ),
-          const Divider(),
-          _contactRow(
-            '邮箱',
-            AppSupport.email,
-            Icons.email_outlined,
-            email: true,
-          ),
-        ],
+    _panelRows([
+      _contactRow(
+        'QQ 群',
+        AppSupport.qqGroup,
+        Icons.groups_outlined,
+        link: AppSupport.qqJoin,
       ),
-      padding: EdgeInsets.zero,
-    ),
+      const Divider(),
+      _contactRow('邮箱', AppSupport.email, Icons.email_outlined, email: true),
+    ]),
     _gap(18),
     _button(
       _openingLink == AppSupport.survey ? '正在打开问卷…' : '填写反馈问卷',
@@ -107,21 +92,10 @@ extension _GalleryInformation on _GalleryViewState {
       icon: Icons.edit_note_outlined,
     ),
     _gap(8),
-    _text(
-      '问卷在 Edge 或 Chrome 的应用内浏览器中打开',
-      role: GalleryTypography.caption,
-      color: t.muted,
-      align: TextAlign.center,
-    ),
+    _caption('问卷在 Edge 或 Chrome 的应用内浏览器中打开', align: TextAlign.center),
     ..._contactError(),
     _sectionTitle('描述问题时可以提供'),
-    _panel(
-      _text(
-        '出现问题的页面、操作步骤和期望结果。\n如需附上截图或日志，请先遮挡卡号与行程等个人信息。',
-        role: GalleryTypography.label,
-        color: t.muted,
-      ),
-    ),
+    _panel(_mutedLabel('出现问题的页面、操作步骤和期望结果。\n如需附上截图或日志，请先遮挡卡号与行程等个人信息。')),
   ]);
 
   Widget _acknowledgements() => _list([
@@ -138,32 +112,25 @@ extension _GalleryInformation on _GalleryViewState {
       ),
     ),
     _gap(14),
-    _panel(
-      Column(
-        children: [
-          _contactRow(
-            '读卡识途数据源',
-            AppSupport.tripReader,
-            Icons.public,
-            copyLabel: '项目地址',
-          ),
-          const Divider(),
-          _contactRow(
-            'HaoTian22 社区补充数据',
-            AppSupport.community,
-            Icons.public,
-            copyLabel: '社区项目地址',
-          ),
-        ],
+    _panelRows([
+      _contactRow(
+        '读卡识途数据源',
+        AppSupport.tripReader,
+        Icons.public,
+        copyLabel: '项目地址',
       ),
-      padding: EdgeInsets.zero,
-    ),
+      const Divider(),
+      _contactRow(
+        'HaoTian22 社区补充数据',
+        AppSupport.community,
+        Icons.public,
+        copyLabel: '社区项目地址',
+      ),
+    ]),
     ..._contactError(),
     _gap(20),
-    _text(
+    _caption(
       '数据以 CC BY 4.0（知识共享署名 4.0 国际）许可协议开放使用。\n资料由开发者按城市整理后随应用提供，保留原始编码与来源。',
-      role: GalleryTypography.caption,
-      color: t.muted,
     ),
   ]);
 
@@ -206,34 +173,23 @@ extension _GalleryInformation on _GalleryViewState {
           itemCount: 1 + (snapshot.data?.length ?? 0),
           itemBuilder: (context, index) {
             if (index == 0) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _header('开放源代码许可', back: true),
-                  _text(
-                    '${AppInfo.appName} ${AppInfo.version}',
-                    role: GalleryTypography.body,
-                    color: t.muted,
-                  ),
-                  _gap(6),
-                  _text(
-                    '点击软件条目查看许可证类型与完整正文',
-                    role: GalleryTypography.caption,
-                    color: t.muted,
-                  ),
-                  _gap(16),
-                  if (snapshot.hasError)
-                    _button('重新加载许可', _reloadLicenses)
-                  else if (!snapshot.hasData)
-                    const Center(child: CircularProgressIndicator())
-                  else if (snapshot.data!.isEmpty)
-                    _text(
-                      '未找到许可记录',
-                      role: GalleryTypography.label,
-                      color: t.muted,
-                    ),
-                ],
-              );
+              return _stretchColumn([
+                _header('开放源代码许可', back: true),
+                _text(
+                  '${AppInfo.appName} ${AppInfo.version}',
+                  role: GalleryTypography.body,
+                  color: t.muted,
+                ),
+                _gap(6),
+                _caption('点击软件条目查看许可证类型与完整正文'),
+                _gap(16),
+                if (snapshot.hasError)
+                  _button('重新加载许可', _reloadLicenses)
+                else if (!snapshot.hasData)
+                  const Center(child: CircularProgressIndicator())
+                else if (snapshot.data!.isEmpty)
+                  _mutedLabel('未找到许可记录'),
+              ]);
             }
             final license = snapshot.data![index - 1];
             // Each registry entry stays a separate row: different versions or
@@ -272,11 +228,7 @@ extension _GalleryInformation on _GalleryViewState {
         24 + MediaQuery.paddingOf(context).bottom,
       ),
       children: [
-        _text(
-          '感谢所有参与 TrafArch 建设的人',
-          role: GalleryTypography.label,
-          color: t.muted,
-        ),
+        _mutedLabel('感谢所有参与 TrafArch 建设的人'),
         _gap(10),
         for (final (index, contributor) in galleryContributors.indexed)
           Padding(
@@ -286,22 +238,15 @@ extension _GalleryInformation on _GalleryViewState {
                 _contributorAvatar(contributor, index, size: 40),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _text(
-                        contributor.name,
-                        role: GalleryTypography.body,
-                        weight: FontWeight.w600,
-                      ),
-                      _gap(2),
-                      _text(
-                        contributor.role,
-                        role: GalleryTypography.caption,
-                        color: t.muted,
-                      ),
-                    ],
-                  ),
+                  child: _leadingColumn([
+                    _text(
+                      contributor.name,
+                      role: GalleryTypography.body,
+                      weight: FontWeight.w600,
+                    ),
+                    _gap(2),
+                    _caption(contributor.role),
+                  ]),
                 ),
                 if (contributor.url case final String url)
                   TextButton(
@@ -337,9 +282,7 @@ extension _GalleryInformation on _GalleryViewState {
         controller: controller,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(16),
-        children: [
-          _text('许可信息不可用', role: GalleryTypography.label, color: t.muted),
-        ],
+        children: [_mutedLabel('许可信息不可用')],
       );
     }
     final paragraphs = _paragraphsFor(license);
@@ -356,7 +299,7 @@ extension _GalleryInformation on _GalleryViewState {
         24 + MediaQuery.paddingOf(context).bottom,
       ),
       children: [
-        _text('软件名称', role: GalleryTypography.caption, color: t.muted),
+        _caption('软件名称'),
         _gap(4),
         SelectableText(
           license.packages.join(', '),

@@ -1,6 +1,3 @@
-import 'dart:io';
-
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
@@ -13,13 +10,14 @@ import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
 import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
-import 'package:transit_card_analyzer/features/trips/trip_journey_evidence.dart';
-import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/hex_fixture.dart';
+import 'support/live_journey_events.dart';
+import 'support/reference_controller.dart';
 import 'support/tu_scenario.dart';
 
 // Screenshot field probes, NOT captured APDU responses or a complete card read.
@@ -40,32 +38,20 @@ import 'support/tu_scenario.dart';
 // these raw keys, without adding the city prefix or changing number bases.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const paths = MethodChannel('plugins.flutter.io/path_provider');
-  late Directory directory;
   late ReferenceDataController reference;
   late KnowledgeBase knowledge;
 
   setUpAll(() async {
-    directory = Directory.systemTemp.createTempSync('trafarch-tianjin7-probe-');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(
-      stationScenario((data) {
+    reference = await openTestReference(
+      'trafarch-tianjin7-probe-',
+      () => stationScenario((data) {
         data.add('1121', '00070018', 'M0.i0.a', '7号线', '甲站');
         data.add('1121', '00070020', 'M0.i0.a', '7号线', '乙站');
       }),
     );
-    await reference.initialize();
     expect(reference.error, isNull);
     knowledge = reference.knowledge!;
     expect(knowledge.loadIssues, isEmpty);
-  });
-
-  tearDownAll(() {
-    reference.dispose();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, null);
-    directory.deleteSync(recursive: true);
   });
 
   for (final syntheticAmountFen in [0, 90, 900]) {
@@ -88,7 +74,7 @@ void main() {
         expect(match.entry?.sourceKey, point.sourceKey);
         expect(match.entry?.system, 'tu');
 
-        final display = _display(reference, Currency.cny);
+        final display = journeyDisplay(reference, Currency.cny);
         final entry = ProcessTripEntry(cycle);
         final info = describeTripEntry(entry, display, remote: false);
         expect(info.title, '${point.status} · ${point.station}');
@@ -163,7 +149,7 @@ void main() {
         }
       }
 
-      final live = _live(view, reference);
+      final live = liveJourneyProbe(view, reference);
       expect(live.stream, hasLength(2));
       expect(
         live.stream.every((entry) => entry is TransactionTripEntry),
@@ -216,7 +202,7 @@ void main() {
   test('截图未给物理槽位时，独立1E两端不凭时间相近补造完整行程', () {
     final card = _card(syntheticAmountFen: 0, includeTransactions: false);
     final view = ScanPresentation(TransitReadOutcome(card), knowledge);
-    final live = _live(view, reference);
+    final live = liveJourneyProbe(view, reference);
     expect(live.stream, hasLength(2));
     expect(live.stream.every((entry) => entry is ProcessTripEntry), isTrue);
     expect(live.events.map((event) => event.endpoint.station), ['乙站', '甲站']);
@@ -309,7 +295,7 @@ TUnionProcessRecord _cycle(_ScreenshotPoint point, int syntheticAmountFen) {
       '${_hex(point.cycleType, 2)}${point.terminal1E}01${point.field}'
       '${_hex(syntheticAmountFen, 8)}${point.recordedBalanceHex}'
       '${point.timestamp}112111131121FFFFFFFF${point.reservedHex}';
-  final raw = _bytes(hex);
+  final raw = fromHex(hex);
   expect(raw, hasLength(48));
   final trip = const TUnionProcessParser().parseCycleTrip(raw);
   expect(trip, isNotNull);
@@ -378,64 +364,5 @@ ParsedCard _card({
   ],
 );
 
-typedef _LiveProbe = ({
-  List<TripEntry> stream,
-  Map<TripEntry, LiveJourneyEvidence> evidence,
-  List<JourneyEvent<TripEntryInfo>> events,
-});
-
-_LiveProbe _live(ScanPresentation view, ReferenceDataController reference) {
-  final rails = [
-    for (final record in view.transitProcessRecords) ?record.railTransit,
-  ];
-  final buses = [
-    for (final record in view.transitProcessRecords) ?record.busTransit,
-  ];
-  final stream = buildTripStream(
-    trips: view.analysis!.trips,
-    rails: rails,
-    buses: buses,
-    processTrips: view.cycleProcessTrips,
-  );
-  final evidence = buildLiveJourneyEvidence(
-    stream: stream,
-    processRecords: view.transitProcessRecords,
-    rails: rails,
-    buses: buses,
-  );
-  final display = _display(reference, view.cardCurrency);
-  return (
-    stream: stream,
-    evidence: evidence,
-    events: [
-      for (final entry in stream)
-        describeJourneyEvent(
-          entry,
-          display,
-          describeTripEntry(entry, display, remote: false),
-          applicationRecordId: evidence[entry]?.applicationRecordId,
-          processPositions: evidence[entry]?.processPositions ?? const {},
-        ),
-    ],
-  );
-}
-
-TripPresentationContext _display(
-  ReferenceDataController reference,
-  Currency currency,
-) => TripPresentationContext(
-  currency: currency,
-  cityNameOf: reference.cityNameOf,
-  resolveStationMatch: reference.resolveStationMatch,
-  resolveCycleStationMatch: reference.resolveCycleStationMatch,
-  resolveLineName: reference.resolveLineName,
-  resolveBusLocation: reference.resolveBusLocation,
-);
-
 String _hex(int value, int width) =>
     value.toRadixString(16).toUpperCase().padLeft(width, '0');
-
-List<int> _bytes(String hex) => [
-  for (var index = 0; index < hex.length; index += 2)
-    int.parse(hex.substring(index, index + 2), radix: 16),
-];

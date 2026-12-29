@@ -72,7 +72,6 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   Color get line => roles.outlineSoft;
   Color get outlineSoft => roles.outlineSoft;
   Color get outline => roles.outline;
-  Color get outlineStrong => roles.outlineStrong;
 
   Color get raised => roles.surfaceElevated;
   Color get segmentTrack => surfaceContainerLow;
@@ -81,8 +80,6 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   Color get updateCountdownFill => _statusContainer(action);
   Color get successContainer => _statusContainer(ok);
   Color get onSuccessContainer => _onStatusContainer(ok, successContainer);
-  Color get infoContainer => _statusContainer(info);
-  Color get onInfoContainer => _onStatusContainer(info, infoContainer);
   Color get warningContainer => _statusContainer(warn);
   Color get onWarningContainer => _onStatusContainer(warn, warningContainer);
   Color _statusContainer(Color color) =>

@@ -2,6 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/hex_fixture.dart';
+
 // Exact 1E bodies from the complete 19:51 read in
 // transit_card_log_20261030_195428.txt; no card identity is included.
 // The same card also contains normal big-endian EC rail and EP bus records.
@@ -39,7 +41,7 @@ void main() {
   for (final (index, sample) in _epRail.indexed) {
     final (raw, amount, balance) = sample;
     test('沈阳已核实EP轨道记录${index + 1}按小端读取金额和记录余额', () {
-      final trip = parser.parseCycleTrip(_hex(raw))!;
+      final trip = parser.parseCycleTrip(fromHex(raw))!;
       expect(trip.amountFen, amount);
       expect(trip.balanceFen, balance);
       expect(trip.rawHex, raw);
@@ -65,7 +67,7 @@ void main() {
       ),
     ];
     for (final (raw, amount, balance) in samples) {
-      final trip = parser.parseCycleTrip(_hex(raw))!;
+      final trip = parser.parseCycleTrip(fromHex(raw))!;
       expect(trip.amountFen, amount);
       expect(trip.balanceFen, balance);
       expect(trip.rawHex, raw);
@@ -92,7 +94,7 @@ void main() {
       ),
     ];
     for (final (raw, amount, balance) in samples) {
-      final trip = parser.parseCycleTrip(_hex(raw))!;
+      final trip = parser.parseCycleTrip(fromHex(raw))!;
       expect(trip.amountFen, amount);
       expect(trip.balanceFen, balance);
     }
@@ -101,7 +103,7 @@ void main() {
   test('合成边界：缺少独立受理城市终端机构及轨道EP证据时不切换字节序', () {
     // Explicitly synthetic mutations of the observed EP exit. These are
     // rejection cases, not claims about records actually written by a city.
-    final original = _hex(_epRail[1].$1);
+    final original = fromHex(_epRail[1].$1);
     final rejected = <List<int>>[
       [...original]..[0] = 0x02,
       [...original]..[9] = 0x02,
@@ -120,7 +122,7 @@ void main() {
   });
 
   test('合成边界：已确认格式不根据金额大小选择字节序', () {
-    final raw = _hex(_epRail[1].$1)
+    final raw = fromHex(_epRail[1].$1)
       ..setRange(0x11, 0x15, [0x00, 0x00, 0x01, 0x00])
       ..setRange(0x15, 0x19, [0x00, 0x00, 0x02, 0x00]);
     final trip = parser.parseCycleTrip(raw)!;
@@ -129,7 +131,7 @@ void main() {
   });
 
   test('70模板中的已核实沈阳EP轨道仍按小端读取且保留字段体原文', () {
-    final raw = _hex(_epRail[1].$1);
+    final raw = fromHex(_epRail[1].$1);
     final trip = parser.parseCycleTrip([0x70, raw.length, ...raw])!;
     expect(trip.amountFen, 540);
     expect(trip.balanceFen, 1000);
@@ -159,7 +161,7 @@ void main() {
       ),
     ];
     for (final (raw, entry, amount, balance) in samples) {
-      final trip = parser.parseCycleTrip(_hex(raw))!;
+      final trip = parser.parseCycleTrip(fromHex(raw))!;
       expect(trip.typeCode, entry ? 0x15 : 0x16);
       expect(trip.isEntry, entry);
       expect(trip.isConsume, !entry);
@@ -183,7 +185,7 @@ void main() {
   });
 
   test('合成边界：15/16缺少沈阳轨道受理方证据时仍为未知类型', () {
-    final original = _hex(
+    final original = fromHex(
       '160000413101760738010001009F000300000001C20000060E2026093012524222101217221000000000000002BC0000',
     );
     // Synthetic rejection cases: a receiving city, application, terminal or
@@ -211,8 +213,3 @@ void main() {
     }
   });
 }
-
-List<int> _hex(String value) => [
-  for (var i = 0; i < value.length; i += 2)
-    int.parse(value.substring(i, i + 2), radix: 16),
-];

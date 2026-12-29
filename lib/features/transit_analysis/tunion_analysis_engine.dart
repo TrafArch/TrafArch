@@ -1,3 +1,4 @@
+import '../../shared/card_clock.dart';
 import '../../protocols/transit/card_parser.dart';
 import '../../protocols/transit/tunion/tunion_trip_matcher.dart';
 import '../archive/domain/card_types.dart';
@@ -14,6 +15,7 @@ import 'tunion_card_identifier.dart';
 import 'balance_interpretation.dart';
 import 'balance_reconstruction.dart';
 import 'cu_transaction_analysis.dart';
+import 'src/journey_links.dart';
 import 'tunion_record_context.dart';
 
 /// 分析引擎：识别 → 行程聚合 → 符合性检查 → 异常检测。
@@ -37,14 +39,14 @@ class AnalysisEngine {
     identity ??= identifier.identify(card.info);
     final currency = _resolveCurrency(card.info);
     final trips = _buildTrips(card, identity, currency, walletMirrors);
+    final (future, anomalies) = _detectAnomalies(card, identity, at);
     return CardAnalysisResult(
       identity: identity,
       wallet: WalletSummary.of(card.info, at, currency: currency),
       currency: currency,
       trips: trips,
-      compliance: _checkCompliance(card, at, currency),
-      anomalies: _detectAnomalies(card, identity, at),
-      generatedAt: at,
+      compliance: _checkCompliance(card, at, currency, future),
+      anomalies: anomalies,
     );
   }
 
@@ -116,22 +118,13 @@ class AnalysisEngine {
               paidExits.contains(txn) &&
               !sameTunionDate(txn.time, cycle.time)),
     );
-    final rideAnnotations = _buildRideAnnotations(
-      card,
-      identity,
-      cycles,
-      cycleLinks,
-    );
+    final homeCity = identity.cityCode ?? card.info.cityCode;
+    final rideAnnotations = _buildRideAnnotations(homeCity, cycles, cycleLinks);
     // 0x1A 按进入/离开两侧补充，未匹配侧保持独立展示。
-    final entryFallbacks = _buildEntryFallbacks(
-      card,
-      identity,
-      sides,
-      sideLinks,
-    );
+    final entryFallbacks = _buildEntryFallbacks(homeCity, sides, sideLinks);
     // 交易后余额由当前钱包沿连续账本倒推；1E 保留原始记录余额，
     // 不能覆盖已证明的交易后余额，也不能在断链后恢复推算。
-    final balanceMatches = _buildBalanceMatches(card);
+    final balanceMatches = _buildBalanceMatches(card.transactions, cycles);
     final interpretation = BalanceInterpretation.fromParsedCard(card);
     final balances = reconstructTransactionBalances(
       card.transactions,
@@ -212,7 +205,7 @@ class AnalysisEngine {
         previousShanghaiMetro = null;
       }
       // 已配对过程记录给出受理城市，不能用发卡城市的终端规则覆盖它。
-      final knownCity = recordCity ?? identity.cityCode ?? card.info.cityCode;
+      final knownCity = recordCity ?? homeCity;
       final location = terminalDecoder.decode(
         txn.terminalId,
         cityCode: knownCity,
@@ -229,9 +222,7 @@ class AnalysisEngine {
           : location;
       final acceptedCity = recordCity ?? (loc == null ? null : terminalCity);
       final cityCode = acceptedCity ?? (shanghaiLocal == null ? null : '2900');
-      final cityName = cityCode == null
-          ? null
-          : knowledge.cities.lookup(cityCode)?.name;
+      final cityName = _cityName(cityCode);
       // 公交走独立的完整编码查询与城市规则，不套用轨道片段匹配。
       final isBus = annotation != null
           ? isTunionBusCycle(annotation.record)
@@ -240,10 +231,7 @@ class AnalysisEngine {
           ? (annotation != null
                 ? resolveTunionBusLocation(
                     stations: knowledge.stationCodes,
-                    cityCode:
-                        annotation.cityCode ??
-                        identity.cityCode ??
-                        card.info.cityCode,
+                    cityCode: annotation.cityCode ?? homeCity,
                     field: annotation.record.lineStationCode,
                     context: busContextForCycle(annotation.record),
                   ).withSupplement(busSupplements[annotation.record])
@@ -332,10 +320,10 @@ class AnalysisEngine {
       // 复合消费（0x09）配对命中时以行程状态短名（出站 / 进站 / 上车 /
       // 下车…）替代类型名展示；未配对保持 null（展示层不替换，不猜测）。
       final rideStatusName = txn.isCompositeConsume
-          ? annotation?.record.statusShortName ??
-                fallback?.statusName ??
-                inferredRideStatus
+          ? explicitStatus ?? inferredRideStatus
           : null;
+      final sideIndex = sideLinks[index];
+      final side = sideIndex == null ? null : sides[sideIndex];
       return TransitTrip(
         time: txn.time,
         wallClockUsesUtcCarrier: txn.wallClockUsesUtcCarrier,
@@ -393,15 +381,12 @@ class AnalysisEngine {
             : 'shanghai-cu-ledger-inference',
         isEntry:
             annotation?.record.isEntry ??
-            (sideLinks[index] == null
-                ? inferredRideStatus == '进站'
-                : sides[sideLinks[index]!].isEntry),
+            side?.isEntry ??
+            inferredRideStatus == '进站',
         displayProcessKey: cycleLinks[index] == null
             ? null
             : cycleDisplayKey(cycles[cycleLinks[index]!]),
-        displayApplicationKey: sideLinks[index] == null
-            ? null
-            : sides[sideLinks[index]!].key,
+        displayApplicationKey: side?.key,
         // 快照由 matchedProcess 的余额恢复来源，不能保存仅分钟级的注解
         // 为余额证据，否则钱包倒推结果可能在恢复时被误标为记录余额。
         matchedProcessTrip: balanceMatches[txn],
@@ -485,10 +470,7 @@ class AnalysisEngine {
     );
   }
 
-  String? _lookupTerminalLineName(
-    TerminalLocation? loc,
-    String? city,
-  ) {
+  String? _lookupTerminalLineName(TerminalLocation? loc, String? city) {
     final line = loc?.lineCode;
     if (line == null || city == null) return null;
     final match = knowledge.stationCodes.matchTuLineByCardValue(
@@ -503,10 +485,12 @@ class AnalysisEngine {
         );
   }
 
+  String? _cityName(String? code) =>
+      code == null || code.isEmpty ? null : knowledge.cities.lookup(code)?.name;
+
   /// 消费共享顺序关联结果，补齐站点与分类，不改变基础时间、金额或余额。
   Map<int, _RideAnnotation> _buildRideAnnotations(
-    ParsedCard card,
-    CardIdentity identity,
+    String? homeCity,
     List<TUnionTripRecord> cycles,
     Map<int, int> links,
   ) {
@@ -515,11 +499,8 @@ class AnalysisEngine {
       final trip = cycles[link.value];
       // 原 m793j 的受理城市修正只作用于派生城市（查询 / 展示）；记录原始
       // 城市仍保留在 matchedProcessTrip，作为来源证据。
-      final recordCity = normalizeTunionAcquirerCity(
-        trip.cityCode,
-        rawCity36: cycleCityPair(trip, 36),
-      );
-      final cityCode = recordCity ?? identity.cityCode ?? card.info.cityCode;
+      final recordCity = cycleAcquirerCity(trip);
+      final cityCode = recordCity ?? homeCity;
       // 公交在聚合时用独立查询；轨道先走原始完整键 / 城市专用布局 /
       // 终端别名，全部未命中时才保留既有片段匹配兜底。
       // Industry 00's Beijing exception requires this record's acquirer city;
@@ -528,16 +509,12 @@ class AnalysisEngine {
       final match = isTunionBusCycle(trip)
           ? StationMatch.unmatched
           : _matchRailCycle(trip, matchCity);
-      {
-        byKey[link.key] = _RideAnnotation(
-          record: trip,
-          match: match,
-          cityCode: recordCity,
-          cityName: cityCode == null || cityCode.isEmpty
-              ? null
-              : knowledge.cities.lookup(cityCode)?.name,
-        );
-      }
+      byKey[link.key] = (
+        record: trip,
+        match: match,
+        cityCode: recordCity,
+        cityName: _cityName(cityCode),
+      );
     }
     return byKey;
   }
@@ -546,15 +523,14 @@ class AnalysisEngine {
   /// 且两侧唯一才接受。两文件没有可证明时间偏差的关联流水号，不能仅凭
   /// 同分钟（或终端片段）把不同秒的记录作为该交易的记录余额。
   Map<TUnionTransaction, TUnionTripRecord> _buildBalanceMatches(
-    ParsedCard card,
+    List<TUnionTransaction> transactions,
+    List<TUnionTripRecord> cycles,
   ) {
     final candidates = <TUnionTransaction, List<TUnionTripRecord>>{};
     final uses = <TUnionTripRecord, int>{};
-    for (final txn in card.transactions) {
+    for (final txn in transactions) {
       final matches = <TUnionTripRecord>[];
-      for (final record in card.transitProcessRecords) {
-        final trip = record.trip;
-        if (record.sfi != 0x1E || trip == null) continue;
+      for (final trip in cycles) {
         final compatible = txn.isRecharge
             ? trip.isRecharge
             : txn.isConsume &&
@@ -590,70 +566,47 @@ class AnalysisEngine {
 
   /// 0x1A 进出站/上下车逐侧增强；金额不是展示关联条件，1E 优先、1A 补缺。
   Map<int, _EntryFallback> _buildEntryFallbacks(
-    ParsedCard card,
-    CardIdentity identity,
+    String? homeCity,
     List<TunionApplicationSide> sides,
     Map<int, int> links,
   ) {
     final byKey = <int, _EntryFallback>{};
     for (final link in links.entries) {
       final side = sides[link.value];
-      final entry = side.isEntry;
-      final rail = side.rail;
-      final bus = side.bus;
-      String? entryCityCode;
-      String? entryStationId;
-      DateTime? entryTime;
-      final String statusName;
-      if (rail != null) {
-        entryCityCode = entry ? rail.entryCityCode : rail.exitCityCode;
-        entryStationId = entry ? rail.entryStationId : rail.exitStationId;
-        entryTime = side.time;
-        statusName = entry ? '进站' : '出站';
-      } else if (bus != null) {
-        entryCityCode = entry ? bus.entryCityCode : bus.exitCityCode;
-        entryStationId = entry ? bus.entryStationCode : bus.exitStationCode;
-        entryTime = side.time;
-        statusName = entry ? '上车' : '下车';
-      } else {
-        continue;
-      }
-      if (entryTime == null) continue;
-      final cityCode = entryCityCode ?? identity.cityCode ?? card.info.cityCode;
-      final railMatch = rail == null || entryStationId == null
+      final time = side.time;
+      if (time == null) continue;
+      final city = side.cityCode ?? homeCity;
+      final station = side.railStation;
+      final match = station == null
           ? null
           : knowledge.stationCodes.matchTuStationByCardId(
-              rawStationId: entryStationId,
-              cityCode: cityCode,
-              lineValue: entry ? rail.entryLineCode : rail.exitLineCode,
+              rawStationId: station,
+              cityCode: city,
+              lineValue: side.railLine,
             );
-      {
-        byKey[link.key] = _EntryFallback(
-          cityName: cityCode == null || cityCode.isEmpty
-              ? null
-              : knowledge.cities.lookup(cityCode)?.name,
-          cityCode: entryCityCode,
-          stationLabel: entryStationId,
-          lineCode: entry
-              ? bus?.entryLineCode ?? rail?.entryLineCode?.toString()
-              : bus?.exitLineCode ?? rail?.exitLineCode?.toString(),
-          stationMatch: railMatch,
-          busLocation: bus == null
-              ? null
-              : resolveTunionBusLocation(
-                  stations: knowledge.stationCodes,
-                  cityCode: cityCode,
-                  field: busRecordLocationField(
-                    entry ? bus.entryLineCode : bus.exitLineCode,
-                    entry ? bus.entryStationCode : bus.exitStationCode,
-                    entry ? bus.entryOperatorCode : bus.exitOperatorCode,
-                  ),
-                  context: TunionBusDecodeContext(transactionTime: entryTime),
+      byKey[link.key] = (
+        cityName: _cityName(city),
+        cityCode: side.cityCode,
+        stationLabel: side.rail != null ? station : side.busStation,
+        lineCode: side.busLine ?? side.railLine?.toString(),
+        stationMatch: match,
+        busLocation: side.bus == null
+            ? null
+            : resolveTunionBusLocation(
+                stations: knowledge.stationCodes,
+                cityCode: city,
+                field: busRecordLocationField(
+                  side.busLine,
+                  side.busStation,
+                  side.busOperator,
                 ),
-          statusName: statusName,
-          isBus: bus != null,
-        );
-      }
+                context: TunionBusDecodeContext(transactionTime: time),
+              ),
+        statusName: side.rail != null
+            ? (side.isEntry ? '进站' : '出站')
+            : (side.isEntry ? '上车' : '下车'),
+        isBus: side.bus != null,
+      );
     }
     return byKey;
   }
@@ -673,156 +626,115 @@ class AnalysisEngine {
     ParsedCard card,
     DateTime now,
     Currency currency,
+    int future,
   ) {
     final info = card.info;
+    final eff = info.effectiveDate;
+    final exp = info.expireDate;
+    ComplianceItem observed(
+      String id,
+      String? observation,
+      String missing, {
+      ComplianceStatus absent = ComplianceStatus.warn,
+    }) => ComplianceItem(
+      id: id,
+      status: observation == null ? absent : ComplianceStatus.pass,
+      detail: observation ?? missing,
+    );
+
+    final balance = info.balanceFen;
     final items = <ComplianceItem>[
       ComplianceItem(
         id: 'app-selected',
-        title: '应用选择',
         status: ComplianceStatus.pass,
         detail: card.selectedAidHex.isEmpty
             ? '已选中应用（AID 未知）'
             : '已选中应用 ${card.selectedAidHex}',
       ),
-      ComplianceItem(
-        id: 'file-public',
-        title: '公共应用信息文件 (SFI 0x15)',
-        status: info.issuerId == null
-            ? ComplianceStatus.warn
-            : ComplianceStatus.pass,
-        detail: info.issuerId == null
-            ? '未读到发卡机构标识等字段'
-            : '发卡机构标识 ${info.issuerId}',
+      observed(
+        'file-public',
+        info.issuerId == null ? null : '发卡机构标识 ${info.issuerId}',
+        '未读到发卡机构标识等字段',
       ),
-      ComplianceItem(
-        id: 'file-management',
-        title: '管理信息文件 (SFI 0x17)',
-        status: info.cityCode == null
-            ? ComplianceStatus.warn
-            : ComplianceStatus.pass,
-        detail: info.cityCode == null ? '未读到城市代码' : '城市代码 ${info.cityCode}',
+      observed(
+        'file-management',
+        info.cityCode == null ? null : '城市代码 ${info.cityCode}',
+        '未读到城市代码',
       ),
-      ComplianceItem(
-        id: 'file-holder',
-        title: '持卡人基本信息文件 (SFI 0x16)',
-        status: info.cardTypeId == null
-            ? ComplianceStatus.info
-            : ComplianceStatus.pass,
-        detail: info.cardTypeId == null
-            ? '未读到（部分卡种无此文件）'
-            : '卡类型标识 ${info.cardTypeId}',
+      observed(
+        'file-holder',
+        info.cardTypeId == null ? null : '卡类型标识 ${info.cardTypeId}',
+        '未读到（部分卡种无此文件）',
+        absent: ComplianceStatus.info,
       ),
-      ComplianceItem(
-        id: 'balance',
-        title: '余额读取 (GET BALANCE)',
-        status: info.balanceFen == null
-            ? ComplianceStatus.warn
-            : ComplianceStatus.pass,
-        detail: info.balanceFen == null
-            ? '未读到余额'
-            : '余额 ${(info.balanceFen! / 100).toStringAsFixed(2)} ${currency.unit}',
+      observed(
+        'balance',
+        balance == null
+            ? null
+            : '余额 ${(balance / 100).toStringAsFixed(2)} ${currency.unit}',
+        '未读到余额',
       ),
-      ComplianceItem(
-        id: 'transactions',
-        title: '交易明细文件 (SFI 0x18)',
-        status: card.transactions.isEmpty
-            ? ComplianceStatus.info
-            : ComplianceStatus.pass,
-        detail: card.transactions.isEmpty
-            ? '无交易记录或未读到'
-            : '共 ${card.transactions.length} 条记录',
+      observed(
+        'transactions',
+        card.transactions.isEmpty ? null : '共 ${card.transactions.length} 条记录',
+        '无交易记录或未读到',
+        absent: ComplianceStatus.info,
       ),
-    ];
-
-    final eff = info.effectiveDate;
-    final exp = info.expireDate;
-    if (eff == null || exp == null) {
-      items.add(
+      if (eff == null || exp == null)
         const ComplianceItem(
           id: 'date-consistency',
-          title: '日期一致性',
           status: ComplianceStatus.warn,
           detail: '生效/失效日期字段不全',
-        ),
-      );
-    } else if (eff.isAfter(exp)) {
-      items.add(
+        )
+      else if (eff.isAfter(exp))
         ComplianceItem(
           id: 'date-consistency',
-          title: '日期一致性',
           status: ComplianceStatus.fail,
-          detail: '生效日期 ${_fmtDate(eff)} 晚于失效日期 ${_fmtDate(exp)}',
-        ),
-      );
-    } else {
-      items.add(
+          detail: '生效日期 ${cardDateText(eff)} 晚于失效日期 ${cardDateText(exp)}',
+        )
+      else
         ComplianceItem(
           id: 'date-consistency',
-          title: '日期一致性',
           status: ComplianceStatus.pass,
-          detail: '${_fmtDate(eff)} ~ ${_fmtDate(exp)}',
+          detail: '${cardDateText(eff)} ~ ${cardDateText(exp)}',
         ),
-      );
-    }
-
-    if (exp == null) {
-      items.add(
+      if (exp == null)
         const ComplianceItem(
           id: 'not-expired',
-          title: '卡片有效性',
           status: ComplianceStatus.info,
           detail: '无失效日期，无法判断',
-        ),
-      );
-    } else if (exp.isBefore(now)) {
-      items.add(
+        )
+      else if (exp.isBefore(now))
         ComplianceItem(
           id: 'not-expired',
-          title: '卡片有效性',
           status: ComplianceStatus.fail,
-          detail: '已过期（失效日期 ${_fmtDate(exp)}）',
-        ),
-      );
-    } else {
-      items.add(
+          detail: '已过期（失效日期 ${cardDateText(exp)}）',
+        )
+      else
         const ComplianceItem(
           id: 'not-expired',
-          title: '卡片有效性',
           status: ComplianceStatus.pass,
           detail: '有效期内',
         ),
-      );
-    }
-
-    final future = card.transactions.where((t) => t.time.isAfter(now)).length;
-    if (card.transactions.isEmpty) {
-      items.add(
+      if (card.transactions.isEmpty)
         const ComplianceItem(
           id: 'txn-time',
-          title: '交易时间合理性',
           status: ComplianceStatus.info,
           detail: '无交易记录',
-        ),
-      );
-    } else if (future > 0) {
-      items.add(
+        )
+      else if (future > 0)
         ComplianceItem(
           id: 'txn-time',
-          title: '交易时间合理性',
           status: ComplianceStatus.warn,
           detail: '$future 条交易时间晚于当前时间',
-        ),
-      );
-    } else {
-      items.add(
+        )
+      else
         const ComplianceItem(
           id: 'txn-time',
-          title: '交易时间合理性',
           status: ComplianceStatus.pass,
           detail: '交易时间均正常',
         ),
-      );
-    }
+    ];
 
     final scored = items
         .where((i) => i.status != ComplianceStatus.info)
@@ -836,138 +748,79 @@ class AnalysisEngine {
     return ComplianceReport(items: items, scorePercent: score);
   }
 
-  List<Anomaly> _detectAnomalies(
+  // Count future transactions once for both the compliance check and warnings.
+  (int, List<Anomaly>) _detectAnomalies(
     ParsedCard card,
     CardIdentity identity,
     DateTime now,
   ) {
     final info = card.info;
-    final out = <Anomaly>[];
-
-    if (info.expireDate != null && info.expireDate!.isBefore(now)) {
-      out.add(
+    final eff = info.effectiveDate;
+    final exp = info.expireDate;
+    final seen = <int>{};
+    final duplicated = <int>{};
+    var negative = 0;
+    var zeroConsume = 0;
+    var before = 0;
+    var future = 0;
+    for (final t in card.transactions) {
+      if (t.time.isAfter(now)) future++;
+      if (t.amountFen < 0) negative++;
+      if (t.isConsume && t.amountFen == 0) zeroConsume++;
+      if (!seen.add(t.sequence)) duplicated.add(t.sequence);
+      if (eff != null && t.time.isBefore(eff)) before++;
+    }
+    Anomaly warning(String code, String message) =>
+        Anomaly(code: code, severity: AnomalySeverity.warn, message: message);
+    Anomaly note(String code, String message) =>
+        Anomaly(code: code, severity: AnomalySeverity.info, message: message);
+    final anomalies = [
+      if (exp != null && exp.isBefore(now))
         Anomaly(
           code: 'card-expired',
           severity: AnomalySeverity.critical,
-          message: '卡片已过期（失效日期 ${_fmtDate(info.expireDate!)}）',
+          message: '卡片已过期（失效日期 ${cardDateText(exp)}）',
         ),
-      );
-    }
-    if (info.effectiveDate != null && info.effectiveDate!.isAfter(now)) {
-      out.add(
+      if (eff != null && eff.isAfter(now))
         const Anomaly(
           code: 'effective-in-future',
           severity: AnomalySeverity.warn,
           message: '生效日期晚于当前日期，数据可疑',
         ),
-      );
-    }
-    if (identity.cityCode != null &&
-        info.cityCode != null &&
-        identity.cityCode != info.cityCode) {
-      out.add(
-        Anomaly(
-          code: 'identity-conflict',
-          severity: AnomalySeverity.warn,
-          message:
-              '识别证据冲突：指纹库城市(${identity.cityCode}) '
+      if (identity.cityCode != null &&
+          info.cityCode != null &&
+          identity.cityCode != info.cityCode)
+        warning(
+          'identity-conflict',
+          '识别证据冲突：指纹库城市(${identity.cityCode}) '
               '与卡片城市代码(${info.cityCode}) 不一致',
         ),
-      );
-    }
-    if (info.balanceFen != null && info.balanceFen! < 0) {
-      out.add(
+      if (info.balanceFen != null && info.balanceFen! < 0)
         const Anomaly(
           code: 'negative-balance',
           severity: AnomalySeverity.warn,
           message: '余额为负值，数据可疑',
         ),
-      );
-    }
-    final negative = card.transactions.where((t) => t.amountFen < 0).length;
-    if (negative > 0) {
-      out.add(
-        Anomaly(
-          code: 'negative-amount',
-          severity: AnomalySeverity.warn,
-          message: '发现 $negative 条金额为负的交易记录',
-        ),
-      );
-    }
-    final zeroConsume = card.transactions
-        .where((t) => t.isConsume && t.amountFen == 0)
-        .length;
-    if (zeroConsume > 0) {
-      out.add(
-        Anomaly(
-          code: 'zero-consume',
-          severity: AnomalySeverity.info,
-          message: '存在 $zeroConsume 条金额为 0 的消费记录',
-        ),
-      );
-    }
-    final seen = <int>{};
-    final duplicated = <int>{};
-    for (final t in card.transactions) {
-      if (!seen.add(t.sequence)) duplicated.add(t.sequence);
-    }
-    if (duplicated.isNotEmpty) {
-      out.add(
-        Anomaly(
-          code: 'duplicate-sequence',
-          severity: AnomalySeverity.info,
-          message: '交易序号重复: ${duplicated.join(', ')}',
-        ),
-      );
-    }
-    final eff = info.effectiveDate;
-    if (eff != null) {
-      final before = card.transactions
-          .where((t) => t.time.isBefore(eff))
-          .length;
-      if (before > 0) {
-        out.add(
-          Anomaly(
-            code: 'txn-before-effective',
-            severity: AnomalySeverity.info,
-            message: '$before 条交易记录早于卡片生效日期',
-          ),
-        );
-      }
-    }
-    final future = card.transactions.where((t) => t.time.isAfter(now)).length;
-    if (future > 0) {
-      out.add(
-        Anomaly(
-          code: 'txn-in-future',
-          severity: AnomalySeverity.warn,
-          message: '发现 $future 条交易时间晚于当前时间',
-        ),
-      );
-    }
-    return out;
+      if (negative > 0) warning('negative-amount', '发现 $negative 条金额为负的交易记录'),
+      if (zeroConsume > 0) note('zero-consume', '存在 $zeroConsume 条金额为 0 的消费记录'),
+      if (duplicated.isNotEmpty)
+        note('duplicate-sequence', '交易序号重复: ${duplicated.join(', ')}'),
+      if (before > 0) note('txn-before-effective', '$before 条交易记录早于卡片生效日期'),
+      if (future > 0) warning('txn-in-future', '发现 $future 条交易时间晚于当前时间'),
+    ];
+    return (future, anomalies);
   }
-
-  static String _fmtDate(DateTime d) =>
-      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 }
 
 /// 0x1E 行程注解（内部用）：配对的 0x1E 记录、站点代码表匹配置信结果
 /// （未命中时为 [StationMatch.unmatched]）、修正后的受理城市（记录未写
 /// 城市时为 null，原始值仍在 [record]）与城市名。
-class _RideAnnotation {
-  final TUnionTripRecord record;
-  final StationMatch match;
-  final String? cityCode;
-  final String? cityName;
-
-  const _RideAnnotation({
-    required this.record,
-    required this.match,
-    this.cityCode,
-    this.cityName,
-  });
-}
+typedef _RideAnnotation = ({
+  TUnionTripRecord record,
+  StationMatch match,
+  String? cityCode,
+  String? cityName,
+});
 
 class _CuTerminal {
   _CuTerminal.fromLookup(this.carrier, ReferenceMatch<StationCodeEntry> result)
@@ -998,24 +851,13 @@ class _CuTerminal {
 /// （记录中的站点 ID，线路库接入前保持原始值；未写入时为 null）与
 /// 行程状态短名（"进站" / "上车"，复合消费标题展示用）；[isBus]
 /// 标识注解来源是否为记录 2（公共汽电车），供展示层屏蔽线路 / 站点匹配。
-class _EntryFallback {
-  final String? cityName;
-  final String? cityCode;
-  final String? stationLabel;
-  final String statusName;
-  final bool isBus;
-  final String? lineCode;
-  final TunionBusLocation? busLocation;
-  final StationMatch? stationMatch;
-
-  const _EntryFallback({
-    this.cityName,
-    this.cityCode,
-    this.stationLabel,
-    required this.statusName,
-    this.isBus = false,
-    this.lineCode,
-    this.busLocation,
-    this.stationMatch,
-  });
-}
+typedef _EntryFallback = ({
+  String? cityName,
+  String? cityCode,
+  String? stationLabel,
+  String statusName,
+  bool isBus,
+  String? lineCode,
+  TunionBusLocation? busLocation,
+  StationMatch? stationMatch,
+});

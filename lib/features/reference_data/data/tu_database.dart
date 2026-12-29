@@ -35,7 +35,6 @@ class TuDatabase {
     }
   }
 
-  int get userVersion => 1;
   void close() {
     package.close();
     users?.close();

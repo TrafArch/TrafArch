@@ -16,6 +16,7 @@ import 'beijing_df1001_scan.dart';
 import 'mot_bmac_scan.dart';
 import 'registered_local_wallets.dart';
 import 'tu_cu_wallet_scan.dart';
+import 'src/wallet_capture.dart';
 
 abstract class LocalCardReaderCallback {
   void onProgress(int percent);
@@ -121,108 +122,64 @@ class LocalCardReader {
       if (stopped != null) return;
       final name = _walletNames[id]!;
       onStage?.call(name);
-      final info = CardInfo();
-      final records = <ApduRecord>[];
-      final extras = CardExtras();
-      bool confirmed = false;
-      Object? error;
-      TransportFailure? failure;
+      final capture = WalletCapture();
+      final WalletCapture(:info, :records, :extras) = capture;
+      var confirmed = false;
       try {
         confirmed = await select(info, records, extras);
-        if (!confirmed) {
-          record(
-            ApplicationEvidence(
-              appId: id,
-              displayName: name,
-              state: ApplicationProbeState.selectRejected,
-              probed: true,
-              records: List.unmodifiable(records),
-            ),
-          );
-          return;
-        }
-        await readWallet(info, records, extras);
+        if (confirmed) await readWallet(info, records, extras);
       } on Exception catch (e) {
-        error = e;
-        failure = e is ApduTransportException
-            ? e.failure
-            : e is TransportFailure
-            ? e
-            : null;
+        capture.fail(e);
         confirmed = confirmed || info.isLocalCard;
         callback.onError(e.toString());
       }
-      if (!confirmed) {
+
+      // An empty Macau purse can still confirm selection. Keep the application
+      // evidence but don't let it displace a later usable wallet.
+      final selectedOnly =
+          confirmed &&
+          id == 'macau' &&
+          !records.any(
+            (row) =>
+                MacauPassCard.amountMinor(row) != null ||
+                row.timestamp.millisecondsSinceEpoch != 0,
+          ) &&
+          info.cardNumber.isEmpty &&
+          info.observedBalance == null;
+      if (!confirmed || selectedOnly) {
         record(
           ApplicationEvidence(
             appId: id,
             displayName: name,
-            state: ApplicationProbeState.failed,
+            state: selectedOnly
+                ? ApplicationProbeState.confirmed
+                : capture.error == null
+                ? ApplicationProbeState.selectRejected
+                : ApplicationProbeState.failed,
             probed: true,
+            confirmed: confirmed,
             records: List.unmodifiable(records),
-            readError: error,
-            transportFailure: failure,
+            payload: selectedOnly ? capture.snapshot() : null,
+            readError: capture.error,
+            transportFailure: capture.failure,
           ),
         );
         return;
       }
-      if (id == 'macau') {
-        final decodedRow = records.any(
-          (row) =>
-              MacauPassCard.amountMinor(row) != null ||
-              row.timestamp.millisecondsSinceEpoch != 0,
-        );
-        if (info.cardNumber.isEmpty &&
-            info.observedBalance == null &&
-            !decodedRow) {
-          record(
-            ApplicationEvidence(
-              appId: id,
-              displayName: name,
-              state: ApplicationProbeState.confirmed,
-              probed: true,
-              confirmed: true,
-              records: List.unmodifiable(records),
-              payload: ReadResult(
-                info: info,
-                records: List.unmodifiable(records),
-                extras: extras,
-                readError: error,
-                transportFailure: failure,
-              ),
-              readError: error,
-              transportFailure: failure,
-            ),
-          );
-          return;
-        }
-      }
-      error ??= extras.slots['$id.recordIssue'];
+      capture.error ??= extras.slots['$id.recordIssue'];
       if (identityOnly) {
-        if (info.cardNumber.isEmpty) error ??= '应用卡号未读取';
+        if (info.cardNumber.isEmpty) capture.error ??= '应用卡号未读取';
       } else if (info.observedBalance == null) {
-        error ??= '钱包余额未读取';
+        capture.error ??= '钱包余额未读取';
       }
-      final result = ReadResult(
-        info: info,
-        records: List.unmodifiable(records),
-        extras: extras,
-        readError: error,
-        transportFailure: failure,
-      );
       record(
-        ApplicationEvidence.succeeded(
+        capture.succeeded(
           id,
           name,
           cardNumber: info.cardNumber.isEmpty ? null : info.cardNumber,
-          balanceFen: info.observedBalance,
           recordCount: id == 'macau'
               ? records.where((r) => r.label == '澳门通交易记录').length
-              : result.trips.length,
-          records: result.records,
-          readError: error,
-          transportFailure: failure,
-          payload: result,
+              : null,
         ),
       );
     }

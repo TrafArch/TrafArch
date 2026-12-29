@@ -1,3 +1,4 @@
+import '../../protocols/bytes.dart' show formatHexByte;
 import '../../protocols/transit/city_union/city_union_models.dart';
 import '../reference_data/data/city_union_lookup_rules.dart';
 import '../reference_data/domain/reference_match.dart';
@@ -17,22 +18,14 @@ enum CuTripSourceFilter {
 
 List<TripCardPresentation<CuTripSourceFilter>> describeCuTrips(
   List<CuTransactionView> transactions, {
-  String? Function(String?)? cityNameOf,
-  bool Function(CuTransactionView)? isRemote,
-  Map<CuTransactionView, String> sourceLabels = const {},
   Set<CuTransactionView>? amountsInFen,
-  String currencySymbol = '¥',
 }) {
   final links = completeQingdaoMetroLinks(transactions);
   return [
     for (final transaction in transactions)
       describeCuTrip(
         transaction,
-        cityName: cityNameOf?.call(transaction.regionCode),
-        remote: isRemote?.call(transaction) ?? false,
-        savedSource: sourceLabels[transaction],
         amountInFen: amountsInFen?.contains(transaction) ?? true,
-        currencySymbol: currencySymbol,
         showQingdaoMetroLink: links.contains(transaction.qingdaoMetro?.id),
       ),
   ];
@@ -42,11 +35,8 @@ List<TripCardPresentation<CuTripSourceFilter>> describeCuTrips(
 /// carrier establishes the mode, never entry/exit direction or a fare unit.
 TripCardPresentation<CuTripSourceFilter> describeCuTrip(
   CuTransactionView transaction, {
-  String? cityName,
-  bool remote = false,
   String? savedSource,
   bool amountInFen = true,
-  String currencySymbol = '¥',
   bool showQingdaoMetroLink = true,
 }) {
   final record = transaction.record;
@@ -72,12 +62,10 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
       : mode == TripModeFilter.bus
       ? formatJourneyBusLine(location?.line)
       : location?.line;
-  final city =
-      cityName ??
-      (transaction.regionCode == null ? null : '地区 ${transaction.regionCode}');
-  final amountText = amountInFen
-      ? transaction.amountText(symbol: currencySymbol)
-      : null;
+  final city = transaction.regionCode == null
+      ? null
+      : '地区 ${transaction.regionCode}';
+  final amountText = amountInFen ? transaction.amountText() : null;
   final info = TripEntryInfo(
     sourceLabel: transaction.sourceLabel,
     title: isRecharge
@@ -101,9 +89,6 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
             ReferenceMatchStatus.unknown => const ['未匹配'],
             ReferenceMatchStatus.matched => const [],
           },
-    remoteCityText: metro == null && remote
-        ? '${cityName ?? '未知城市'}（${transaction.regionCode}）'
-        : null,
     rawHex: record.rawHex,
     fields: [
       if (savedSource != null) ('保存来源', savedSource),
@@ -119,8 +104,7 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
       if (location?.stationCode case final code?) ('站点原始编码', code),
       (
         '交易类型',
-        '0x${record.transactionType.toRadixString(16).toUpperCase().padLeft(2, '0')}'
-            ' · ${record.transactionTypeName}',
+        '0x${formatHexByte(record.transactionType)} · ${record.transactionTypeName}',
       ),
       ('交易金额', amountText ?? '未知'),
       ('金额原始字段', record.amountHex),
@@ -141,7 +125,7 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
     },
     mode: mode,
     dateText: transaction.recordedDay ?? '日期未知',
-    remote: metro == null && remote,
+    remote: false,
     journeyEvent: JourneyEvent(
       payload: info,
       mode: mode,

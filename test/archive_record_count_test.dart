@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
-import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_record_count.dart';
@@ -11,7 +10,6 @@ import 'package:transit_card_analyzer/features/archive/application/cu_archive_pr
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
-import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/shanghai_archive_mirrored_records.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
@@ -22,6 +20,9 @@ import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_mo
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_file_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
+
+import 'support/archive_fixtures.dart';
+import 'support/archive_memory.dart';
 
 class _ReadCount extends SnapshotDecodeResult {
   _ReadCount(SnapshotDecodeResult value)
@@ -184,18 +185,11 @@ void main() {
   });
 
   test('replaying a field import preserves genuine repeated rows without inflation', () async {
-    final db = AppDatabase(NativeDatabase.memory());
-    addTearDown(db.close);
-    final repository = CardRepository(db);
-    final document = CardArchiveDocument(
-      card: _card(),
-      batches: [],
-      fieldObservationTimes: {},
-      importedRecords: [
-        {'station_code': '0001', 'amount': '-1.00'},
-        {'station_code': '0001', 'amount': '-1.00'},
-      ],
-    );
+    final (_, repository) = memoryArchive();
+    final document = _fieldDocument([
+      {'station_code': '0001', 'amount': '-1.00'},
+      {'station_code': '0001', 'amount': '-1.00'},
+    ]);
     await repository.importDocuments([document]);
     await repository.importDocuments([document]);
     final count = ArchiveRecordCount.fromHistory(
@@ -207,9 +201,7 @@ void main() {
   test(
     'displaced scalar summaries contribute their retained records',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repository = CardRepository(db);
+      final (_, repository) = memoryArchive();
       for (final sequence in [1, 2]) {
         await repository.importDocuments([
           CardArchiveDocument(
@@ -243,14 +235,9 @@ void main() {
   test(
     'observation-only snapshots do not turn a known latest count into zero',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repository = CardRepository(db);
-      await repository.saveIdentity(
-        fingerprint: 'summary-only',
-        identity: const CardArchiveIdentity(cardType: 'china_tunion'),
-        transactionCount: 10,
-      );
+      final (_, repository) = memoryArchive();
+      await const ArchiveTestWallet('summary-only')
+          .save(repository, transactionCount: 10);
       final history = (await ArchiveHistory(repository).loadAll()).single;
       final count = ArchiveRecordCount.fromHistory(history);
       expect(count.savedRecordCount, isNull);
@@ -272,9 +259,7 @@ void main() {
   test(
     'summary stream follows batch-only additions, removal and card deletion',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repository = CardRepository(db);
+      final (db, repository) = memoryArchive();
       final iterator = StreamIterator(watchArchiveCardSummaries(repository));
       addTearDown(iterator.cancel);
       expect(await iterator.moveNext(), isTrue);
@@ -288,10 +273,7 @@ void main() {
         fieldObservationTimes: {},
       );
       await repository.importDocuments([original]);
-      expect(
-        await iterator.moveNext().timeout(const Duration(seconds: 3)),
-        isTrue,
-      );
+      expect(await _nextSummary(iterator), isTrue);
       expect(iterator.current.single.recordCount.savedRecordCount, 1);
 
       await db
@@ -299,27 +281,18 @@ void main() {
           .insert(
             _batch('two', CardSessionSnapshot(trips: [_trip(2)]).encode()),
           );
-      expect(
-        await iterator.moveNext().timeout(const Duration(seconds: 3)),
-        isTrue,
-      );
+      expect(await _nextSummary(iterator), isTrue);
       expect(iterator.current.single.recordCount.savedRecordCount, 2);
       expect(iterator.current.single.card.transactionCount, 10);
 
       await (db.delete(
         db.cardReadBatches,
       )..where((table) => table.id.equals('two'))).go();
-      expect(
-        await iterator.moveNext().timeout(const Duration(seconds: 3)),
-        isTrue,
-      );
+      expect(await _nextSummary(iterator), isTrue);
       expect(iterator.current.single.recordCount.savedRecordCount, 1);
 
       await repository.deleteCard('card');
-      expect(
-        await iterator.moveNext().timeout(const Duration(seconds: 3)),
-        isTrue,
-      );
+      expect(await _nextSummary(iterator), isTrue);
       expect(iterator.current, isEmpty);
     },
   );
@@ -327,22 +300,15 @@ void main() {
   test(
     'field-only imports refresh a summary stream without duplicate emissions',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repository = CardRepository(db);
+      final (_, repository) = memoryArchive();
       final iterator = StreamIterator(watchArchiveCardSummaries(repository));
       addTearDown(iterator.cancel);
       await iterator.moveNext();
-      final original = CardArchiveDocument(
-        card: _card(),
-        batches: [],
-        fieldObservationTimes: {},
-        importedRecords: [
-          {'amount': '-1.00'},
-        ],
-      );
+      final original = _fieldDocument([
+        {'amount': '-1.00'},
+      ]);
       await repository.importDocuments([original]);
-      await iterator.moveNext().timeout(const Duration(seconds: 3));
+      await _nextSummary(iterator);
       expect(iterator.current.single.recordCount.savedRecordCount, 1);
       await repository.importDocuments([
         original.copyWith(
@@ -352,12 +318,12 @@ void main() {
           ],
         ),
       ]);
-      await iterator.moveNext().timeout(const Duration(seconds: 3));
+      await _nextSummary(iterator);
       expect(iterator.current.single.recordCount.savedRecordCount, 2);
 
       await repository.importDocuments([original]);
       await repository.renameCard('card', '已改名');
-      await iterator.moveNext().timeout(const Duration(seconds: 3));
+      await _nextSummary(iterator);
       expect(iterator.current.single.card.customName, '已改名');
       expect(iterator.current.single.recordCount.savedRecordCount, 2);
     },
@@ -367,38 +333,27 @@ void main() {
     test(
       '${malformed ? 'malformed' : 'unsupported'} canonical documents keep other card summaries available',
       () async {
-        final db = AppDatabase(NativeDatabase.memory());
-        addTearDown(db.close);
-        final repository = CardRepository(db);
-        final damaged = CardArchiveDocument(
+        final (db, repository) = memoryArchive();
+        final damaged = _fieldDocument(
+          [
+            {'amount': '-2.00'},
+          ],
           card: _card(count: 10).copyWith(
             id: 'damaged',
             cardFingerprint: 'fingerprint-damaged',
             officialName: const Value('损坏档案卡'),
           ),
-          batches: [],
-          fieldObservationTimes: {},
-          importedRecords: [
-            {'amount': '-2.00'},
-          ],
         );
         await repository.importDocuments([
-          CardArchiveDocument(
-            card: _card(),
-            batches: [],
-            fieldObservationTimes: {},
-            importedRecords: [
-              {'amount': '-1.00'},
-            ],
-          ),
+          _fieldDocument([
+            {'amount': '-1.00'},
+          ]),
           damaged,
         ]);
-        await db.customStatement(
-          'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
-          [
-            malformed ? '{broken' : '{"format":"trafarch.card","version":99}',
-            'damaged',
-          ],
+        await overwriteArchivePayload(
+          db,
+          malformed ? '{broken' : '{"format":"trafarch.card","version":99}',
+          'damaged',
         );
 
         final summaries = await watchArchiveCardSummaries(repository).first
@@ -425,9 +380,7 @@ void main() {
   test(
     'clean canonical rows agree with detail and export even with stale indexes',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repository = CardRepository(db);
+      final (db, repository) = memoryArchive();
       final original = CardArchiveDocument(
         card: _card(),
         batches: [
@@ -467,21 +420,14 @@ void main() {
   test(
     'one out-of-range CU display time keeps other card summaries available',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repository = CardRepository(db);
+      final (_, repository) = memoryArchive();
       final projection = captureCuProjection([_cu()]);
       ((projection['transactions'] as List).single as Map)['timeUtcMillis'] =
           8640000000000000;
       await repository.importDocuments([
-        CardArchiveDocument(
-          card: _card(),
-          batches: [],
-          fieldObservationTimes: {},
-          importedRecords: [
-            {'amount': '-1.00'},
-          ],
-        ),
+        _fieldDocument([
+          {'amount': '-1.00'},
+        ]),
         CardArchiveDocument(
           card: _card(
             snapshot: CardSessionSnapshot(
@@ -636,39 +582,22 @@ TUnionTripRecord _process(int sequence) => TUnionTripRecord(
 );
 
 CuTransactionView _cu({int recordNumber = 1, int sfi = 0x06}) =>
-    CuTransactionView(
-      record: CityUnionFileParser.parseWalletRecord(
-        sfi,
-        [
-          0,
-          1,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          1,
-          6,
-          0x20,
-          0,
-          0x11,
-          0x0A,
-          1,
-          0,
-          0x20,
-          0x24,
-          9,
-          0x20,
-          0x12,
-          0,
-          0,
-        ],
-        kind: CityUnionTransactionKind.foreignConsumption,
-        recordNumber: recordNumber,
-      ),
-      transactionTime: DateTime.utc(2024, 9, 20, 4),
-      regionCode: '2000',
+    capturedCuConsumption(
+      sfi: sfi,
+      recordNumber: recordNumber,
       carrier: 2,
       location: ReferenceMatch(ReferenceMatchStatus.unknown, []),
     );
+
+CardArchiveDocument _fieldDocument(
+  List<Map<String, dynamic>> fields, {
+  SavedCard? card,
+}) => CardArchiveDocument(
+  card: card ?? _card(),
+  batches: [],
+  fieldObservationTimes: {},
+  importedRecords: fields,
+);
+
+Future<bool> _nextSummary(StreamIterator<List<ArchiveCardSummary>> iterator) =>
+    iterator.moveNext().timeout(const Duration(seconds: 3));

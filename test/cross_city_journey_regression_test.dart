@@ -1,22 +1,17 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:transit_card_analyzer/features/archive/application/archive_application_display.dart';
-import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
-import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
 import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
-import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
-import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
-import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 
+import 'support/archive_captures.dart';
+import 'support/live_journey_events.dart';
+import 'support/reference_controller.dart';
+import 'support/trip_cycle_replay.dart';
 import 'support/tu_scenario.dart';
 
 // Exact 1E slots 15/16 from transit_card_log_20261027_230916.txt, without
@@ -32,24 +27,14 @@ const _reportedHex = {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const paths = MethodChannel('plugins.flutter.io/path_provider');
-  late Directory directory;
   late ReferenceDataController reference;
 
   setUpAll(() async {
-    directory = Directory.systemTemp.createTempSync('trafarch-cross-city-');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(stationScenario(transferExample));
-    await reference.initialize();
+    reference = await openTestReference(
+      'trafarch-cross-city-',
+      () => stationScenario(transferExample),
+    );
     expect(reference.knowledge!.loadIssues, isEmpty);
-  });
-
-  tearDownAll(() {
-    reference.dispose();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, null);
-    directory.deleteSync(recursive: true);
   });
 
   test(
@@ -60,33 +45,10 @@ void main() {
         2: '040000413101908075010089001000000000000000000005DC20261030155834337003493370FFFFFFFF000000000000',
         3: '080000413101984302010004001400000000000000000005DC20261030143450331001663310FFFFFFFF000000000000',
       };
-      final records = [
-        for (final slot in hex.entries)
-          TUnionProcessRecord(
-            sfi: 0x1E,
-            recordNumber: slot.key,
-            recordName: '循环记录${slot.key}',
-            raw: _bytes(slot.value),
-            trip: const TUnionProcessParser().parseCycleTrip(
-              _bytes(slot.value),
-            ),
-          ),
-      ];
+      final records = parseReportedCycles(hex);
       final positions = buildProcessJourneyPositions(records);
-      final display = _display(reference);
-      final events = [
-        for (final record in records)
-          describeJourneyEvent(
-            ProcessTripEntry(record.trip!),
-            display,
-            describeTripEntry(
-              ProcessTripEntry(record.trip!),
-              display,
-              remote: false,
-            ),
-            processPositions: positions[record.trip!]!,
-          ),
-      ];
+      final display = journeyDisplay(reference, Currency.cny);
+      final events = liveCycleEvents(records, display, positions);
       final journeys = projectJourneys(events);
       expect(journeys, hasLength(1));
       final journey = journeys.single;
@@ -108,22 +70,10 @@ void main() {
   );
 
   test('reported Shaoxing entry and Hangzhou exit form one live journey', () {
-    final records = _reportedRecords();
+    final records = parseReportedCycles(_reportedHex);
     final positions = buildProcessJourneyPositions(records);
-    final display = _display(reference);
-    final events = [
-      for (final source in records)
-        describeJourneyEvent(
-          ProcessTripEntry(source.trip!),
-          display,
-          describeTripEntry(
-            ProcessTripEntry(source.trip!),
-            display,
-            remote: false,
-          ),
-          processPositions: positions[source.trip!]!,
-        ),
-    ];
+    final display = journeyDisplay(reference, Currency.cny);
+    final events = liveCycleEvents(records, display, positions);
     expect(events.first.processPositions, {'live': 15});
     expect(events.last.processPositions, {'live': 16});
     expect(events.map((event) => event.cityCode), ['3310', '3370']);
@@ -138,9 +88,14 @@ void main() {
   test(
     'saved reported endpoints pair after JSON restore without rewriting cities',
     () {
-      final records = _savedRecords(reference);
+      final records = savedCycleRecords(
+        reference,
+        parseReportedCycles(_reportedHex),
+        capture: 'saved-capture',
+        version: 11,
+      );
       final before = jsonEncode([for (final record in records) record.fields]);
-      final projection = presentArchiveTrips(records, onDiagnostics: (_) {});
+      final projection = presentRecordsOnly(records);
       final events = [
         for (final entry in projection.entries) entry.journeyEvent!,
       ];
@@ -159,20 +114,8 @@ void main() {
   for (final mode in [TripModeFilter.rail, TripModeFilter.bus]) {
     test('$mode consecutive transactions may pair across known cities', () {
       final journeys = projectJourneys([
-        _event(
-          role: JourneyEventRole.exit,
-          city: '3310',
-          minute: 25,
-          sequence: 42,
-          mode: mode,
-        ),
-        _event(
-          role: JourneyEventRole.entry,
-          city: '3370',
-          minute: 10,
-          sequence: 41,
-          mode: mode,
-        ),
+        _event(.exit, '3310', 25, sequence: 42, mode: mode),
+        _event(.entry, '3370', 10, sequence: 41, mode: mode),
       ]);
       expect(journeys, hasLength(1));
       expect(journeys.single.state, JourneyState.completed);
@@ -183,18 +126,8 @@ void main() {
 
   test('a shared application record may contain two accepting cities', () {
     final journeys = projectJourneys([
-      _event(
-        role: JourneyEventRole.entry,
-        city: '3370',
-        minute: 10,
-        application: 'same-application',
-      ),
-      _event(
-        role: JourneyEventRole.exit,
-        city: '3310',
-        minute: 25,
-        application: 'same-application',
-      ),
+      _event(.entry, '3370', 10, application: 'same-application'),
+      _event(.exit, '3310', 25, application: 'same-application'),
     ]);
     expect(journeys, hasLength(1));
     expect(journeys.single.state, JourneyState.completed);
@@ -203,88 +136,25 @@ void main() {
   });
 
   for (final (name, exit) in [
-    (
-      'unknown city',
-      _event(role: JourneyEventRole.exit, city: null, minute: 25, sequence: 42),
-    ),
-    (
-      'zero city',
-      _event(
-        role: JourneyEventRole.exit,
-        city: '0000',
-        minute: 25,
-        sequence: 42,
-      ),
-    ),
-    (
-      'blank city',
-      _event(
-        role: JourneyEventRole.exit,
-        city: 'FFFF',
-        minute: 25,
-        sequence: 42,
-      ),
-    ),
+    ('unknown city', _event(.exit, null, 25, sequence: 42)),
+    ('zero city', _event(.exit, '0000', 25, sequence: 42)),
+    ('blank city', _event(.exit, 'FFFF', 25, sequence: 42)),
     (
       'different wallet',
-      _event(
-        role: JourneyEventRole.exit,
-        city: '3310',
-        minute: 25,
-        sequence: 42,
-        scope: 'other-wallet',
-      ),
+      _event(.exit, '3310', 25, sequence: 42, scope: 'other-wallet'),
     ),
     (
       'different capture',
-      _event(
-        role: JourneyEventRole.exit,
-        city: '3310',
-        minute: 25,
-        sequence: 42,
-        source: 'other-capture',
-      ),
+      _event(.exit, '3310', 25, sequence: 42, source: 'other-capture'),
     ),
-    (
-      'missing sequence',
-      _event(role: JourneyEventRole.exit, city: '3310', minute: 25),
-    ),
-    (
-      'sequence gap',
-      _event(
-        role: JourneyEventRole.exit,
-        city: '3310',
-        minute: 25,
-        sequence: 43,
-      ),
-    ),
-    (
-      'backwards clock',
-      _event(
-        role: JourneyEventRole.exit,
-        city: '3310',
-        minute: 5,
-        sequence: 42,
-      ),
-    ),
-    (
-      'over 24 hours',
-      _event(
-        role: JourneyEventRole.exit,
-        city: '3310',
-        minute: 1500,
-        sequence: 42,
-      ),
-    ),
+    ('missing sequence', _event(.exit, '3310', 25)),
+    ('sequence gap', _event(.exit, '3310', 25, sequence: 43)),
+    ('backwards clock', _event(.exit, '3310', 5, sequence: 42)),
+    ('over 24 hours', _event(.exit, '3310', 1500, sequence: 42)),
   ]) {
     test('cross city $name cannot establish a journey', () {
       final journeys = projectJourneys([
-        _event(
-          role: JourneyEventRole.entry,
-          city: '3370',
-          minute: 10,
-          sequence: 41,
-        ),
+        _event(.entry, '3370', 10, sequence: 41),
         exit,
       ]);
       expect(journeys, hasLength(2));
@@ -298,17 +168,11 @@ void main() {
   for (final line in <String?>[null, '', ' ', '200路']) {
     test('cross city buses with exit route $line do not pair with 100路', () {
       final journeys = projectJourneys([
+        _event(.entry, '3370', 10, sequence: 41, mode: TripModeFilter.bus),
         _event(
-          role: JourneyEventRole.entry,
-          city: '3370',
-          minute: 10,
-          sequence: 41,
-          mode: TripModeFilter.bus,
-        ),
-        _event(
-          role: JourneyEventRole.exit,
-          city: '3310',
-          minute: 25,
+          .exit,
+          '3310',
+          25,
           sequence: 42,
           mode: TripModeFilter.bus,
           line: line,
@@ -321,19 +185,9 @@ void main() {
   for (final minute in <int?>[15, null]) {
     test('cross city journey cannot skip an intervening event at $minute', () {
       final journeys = projectJourneys([
-        _event(
-          role: JourneyEventRole.exit,
-          city: '3310',
-          minute: 25,
-          sequence: 42,
-        ),
-        _event(role: JourneyEventRole.unknown, city: '3310', minute: minute),
-        _event(
-          role: JourneyEventRole.entry,
-          city: '3370',
-          minute: 10,
-          sequence: 41,
-        ),
+        _event(.exit, '3310', 25, sequence: 42),
+        _event(.unknown, '3310', minute),
+        _event(.entry, '3370', 10, sequence: 41),
       ]);
       expect(journeys, hasLength(3));
       expect(
@@ -360,82 +214,10 @@ void _expectReportedJourney<T>(JourneyPresentation<T> journey) {
   });
 }
 
-List<TUnionProcessRecord> _reportedRecords() => [
-  for (final entry in _reportedHex.entries)
-    TUnionProcessRecord(
-      sfi: 0x1E,
-      recordNumber: entry.key,
-      recordName: '循环记录${entry.key}',
-      raw: _bytes(entry.value),
-      trip: const TUnionProcessParser().parseCycleTrip(_bytes(entry.value)),
-    ),
-];
-
-List<int> _bytes(String hex) => [
-  for (var i = 0; i < hex.length; i += 2)
-    int.parse(hex.substring(i, i + 2), radix: 16),
-];
-
-List<ArchiveHistoryRecord> _savedRecords(ReferenceDataController reference) {
-  const context = ArchiveContext(
-    systemId: 'TU',
-    applicationId: 'A000000632010105',
-    currencyCode: 'CNY',
-    minorUnitDigits: 2,
-    clockBasis: 'captured-local',
-    timeZoneOffsetMinutes: 480,
-  );
-  final records = _reportedRecords();
-  final snapshot = CardSessionSnapshot(
-    context: context,
-    processTrips: [for (final record in records) record.trip!],
-  );
-  final json = snapshot.encode();
-  final restored = CardSessionSnapshot.decode(json)!;
-  expect(restored.encode(), json);
-  final cycle =
-      (jsonDecode(restored.encode()) as Map<String, dynamic>)['cycle'] as List;
-  return [
-    for (var i = 0; i < records.length; i++)
-      ArchiveHistoryRecord(
-        kind: ArchiveRecordKind.process,
-        fields: {
-          ...Map<String, dynamic>.from(cycle[i] as Map),
-          'capturedDisplay': captureProcessDisplay(
-            reference.knowledge!,
-            records[i].trip!,
-          ),
-        },
-        context: context,
-        cardCityCode: '3370',
-        sources: [
-          ArchiveRecordSource('saved-capture', 'cycle[$i]', 11, {
-            'record': {
-              'sfi': 0x1E,
-              'recordNumber': records[i].recordNumber,
-              'recordNumberIsReliable': true,
-              'rawHex': records[i].trip!.rawHex,
-            },
-          }),
-        ],
-      ),
-  ];
-}
-
-TripPresentationContext _display(ReferenceDataController reference) =>
-    TripPresentationContext(
-      currency: Currency.cny,
-      cityNameOf: reference.cityNameOf,
-      resolveStationMatch: reference.resolveStationMatch,
-      resolveCycleStationMatch: reference.resolveCycleStationMatch,
-      resolveLineName: reference.resolveLineName,
-      resolveBusLocation: reference.resolveBusLocation,
-    );
-
-JourneyEvent<TripEntryInfo> _event({
-  required JourneyEventRole role,
-  required String? city,
-  required int? minute,
+JourneyEvent<TripEntryInfo> _event(
+  JourneyEventRole role,
+  String? city,
+  int? minute, {
   int? sequence,
   TripModeFilter mode = TripModeFilter.rail,
   String? line = '100路',

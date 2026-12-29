@@ -1,43 +1,37 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/gallery_capture.dart';
+import 'support/gallery_fixture.dart';
+import 'support/platform_channels.dart';
 
 void main() {
   late GalleryController controller;
 
   setUp(() {
-    controller = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    controller = sampleGalleryController();
   });
 
   tearDown(() => controller.dispose());
 
   Future<void> pumpSheet(WidgetTester tester, [GalleryRecord? trip]) async {
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(const Size(412, 892));
     controller.hasRead = true;
     controller.navigate(GalleryPage.trips);
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: controller));
     if (trip != null) {
       controller.showOverlay(GalleryOverlay.trip, trip: trip);
       await tester.pumpAndSettle();
     } else {
-      await tester.tap(find.text('陆家嘴'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('陆家嘴'));
     }
     expect(controller.overlay, GalleryOverlay.trip);
     expect(
@@ -50,25 +44,22 @@ void main() {
     );
   }
 
-  final surface = find.byKey(const ValueKey('gallery-modal-surface'));
-  Finder inDetail(String value) =>
-      find.descendant(of: surface, matching: find.text(value));
+  final surface = find.byValueKey('gallery-modal-surface');
+  Finder inDetail(String value) => surface.descendant(find.text(value));
 
   testWidgets('行程详情可从拖动条和顶部内容下滑收起，短拖动回弹', (tester) async {
     await pumpSheet(tester);
     final initialTop = tester.getTopLeft(surface).dy;
-    await tester.drag(
-      find.byKey(const ValueKey('gallery-sheet-handle')),
+    await tester.dragAndSettle(
+      find.byValueKey('gallery-sheet-handle'),
       const Offset(0, 25),
     );
-    await tester.pumpAndSettle();
     expect(controller.overlay, GalleryOverlay.trip);
     expect(tester.getTopLeft(surface).dy, closeTo(initialTop, 1));
-    await tester.drag(
-      find.byKey(const ValueKey('gallery-sheet-handle')),
+    await tester.dragAndSettle(
+      find.byValueKey('gallery-sheet-handle'),
       const Offset(0, 240),
     );
-    await tester.pumpAndSettle();
     expect(surface, findsNothing);
 
     controller.showOverlay(GalleryOverlay.trip, trip: controller.trips.first);
@@ -88,9 +79,7 @@ void main() {
           ('0x18', null, index.toString().padLeft(12, '0')),
       ],
     });
-    final scrollable = find
-        .descendant(of: surface, matching: find.byType(Scrollable))
-        .first;
+    final scrollable = surface.descendant(find.byType(Scrollable)).first;
     final position = tester.state<ScrollableState>(scrollable).position;
     position.jumpTo(180);
     await tester.pump();
@@ -116,9 +105,7 @@ void main() {
       },
     ];
     await pumpSheet(tester);
-    final scrollable = find
-        .descendant(of: surface, matching: find.byType(Scrollable))
-        .first;
+    final scrollable = surface.descendant(find.byType(Scrollable)).first;
     ScrollPosition position() =>
         tester.state<ScrollableState>(scrollable).position;
     final route = controller.navigationStack.last;
@@ -134,10 +121,8 @@ void main() {
       expect(controller.navigationStack.last, same(route));
       expect(position().pixels, closeTo(offset, .1));
     }
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('陆家嘴'));
-    await tester.pumpAndSettle();
+    await tester.popAndSettle();
+    await tester.tapAndSettle(find.text('陆家嘴'));
     expect(position().pixels, 0);
     expect(tester.takeException(), isNull);
   });
@@ -150,9 +135,7 @@ void main() {
           ('0x18', null, index.toString().padLeft(12, '0')),
       ],
     });
-    final scrollable = find
-        .descendant(of: surface, matching: find.byType(Scrollable))
-        .first;
+    final scrollable = surface.descendant(find.byType(Scrollable)).first;
     ScrollPosition position() =>
         tester.state<ScrollableState>(scrollable).position;
     for (final size in const [Size(1200, 900), Size(412, 892)]) {
@@ -220,16 +203,13 @@ void main() {
         card.id: [trip],
       }
       ..navigate(GalleryPage.trips);
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
+    tester.useGallerySize(const Size(412, 892));
+    await tester.mountAndSettle(
       RepaintBoundary(
         key: boundary,
         child: GalleryApp(controller: controller),
       ),
     );
-    await tester.pumpAndSettle();
     const labels = [
       '日期',
       '记录来源',
@@ -243,23 +223,19 @@ void main() {
     List<String>? first;
     for (final archived in [false, true]) {
       if (archived) {
-        await tester.tap(find.byKey(const ValueKey('nav-cards')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(ValueKey('wallet-card-${card.id}')));
-        await tester.pumpAndSettle();
+        await tester.tapAndSettle(find.byValueKey('nav-cards'));
+        await tester.tapAndSettle(find.byValueKey('wallet-card-${card.id}'));
         expect(find.text('最近交易'), findsOneWidget);
       }
       final source = archived ? 'wallet' : 'trip';
       final station = find.text('陆家嘴');
-      final endpoints = find.byKey(const ValueKey('trip-endpoints'));
-      final ticket = find
-          .ancestor(of: endpoints, matching: find.byType(InkWell))
-          .first;
+      final endpoints = find.byValueKey('trip-endpoints');
+      final ticket = endpoints.ancestor(find.byType(InkWell)).first;
       void expectListTicket() {
         expect(surface, findsNothing);
         for (final value in ['徐家汇', '陆家嘴', '08:07', '08:42', '上海', '−¥4.00']) {
           expect(
-            find.descendant(of: ticket, matching: find.text(value)),
+            ticket.descendant(find.text(value)),
             findsOneWidget,
             reason: value,
           );
@@ -270,7 +246,7 @@ void main() {
           'trip-direction-arrow',
         ]) {
           expect(
-            find.descendant(of: endpoints, matching: find.byKey(ValueKey(key))),
+            endpoints.descendant(find.byKey(ValueKey(key))),
             findsOneWidget,
             reason: key,
           );
@@ -288,7 +264,7 @@ void main() {
           'trip-exit-line-badge',
         ]) {
           expect(
-            find.descendant(of: surface, matching: find.byKey(ValueKey(key))),
+            surface.descendant(find.byKey(ValueKey(key))),
             findsOneWidget,
             reason: key,
           );
@@ -306,14 +282,10 @@ void main() {
         ]) {
           expect(inDetail(label), findsWidgets, reason: label);
         }
-        final divider = find.descendant(
-          of: surface,
-          matching: find.byType(Divider),
-        );
+        final divider = surface.descendant(find.byType(Divider));
         expect(divider, findsOneWidget);
-        final firstRow = find.descendant(
-          of: surface,
-          matching: find.byKey(const ValueKey('trip-detail-field-日期')),
+        final firstRow = surface.descendant(
+          find.byValueKey('trip-detail-field-日期'),
         );
         expect(
           tester.getTopLeft(firstRow).dy - tester.getBottomLeft(divider).dy,
@@ -321,9 +293,7 @@ void main() {
         );
         expect(tester.widget<Container>(firstRow).decoration, isNull);
         final texts = tester
-            .widgetList<Text>(
-              find.descendant(of: surface, matching: find.byType(Text)),
-            )
+            .widgetList<Text>(surface.descendant(find.byType(Text)))
             .map((item) => item.data)
             .whereType<String>()
             .toList();
@@ -345,19 +315,17 @@ void main() {
 
       const phone = Size(412, 892);
       const wide = Size(1200, 900);
-      final handle = find.byKey(const ValueKey('gallery-sheet-handle'));
+      final handle = find.byValueKey('gallery-sheet-handle');
       // Open independently from each layout, then resize the same route in
       // both directions. The ticket behind the modal remains in the tree.
       for (final start in [phone, wide]) {
         tester.view.physicalSize = start;
         await tester.pumpAndSettle();
-        await tester.ensureVisible(station);
-        await tester.pumpAndSettle();
+        await tester.ensureVisibleAndSettle(station);
         expectListTicket();
         final layout = start == phone ? 'sheet' : 'drawer';
         await capture('$source-$layout-list', ticket);
-        await tester.tap(station);
-        await tester.pumpAndSettle();
+        await tester.tapAndSettle(station);
         final route = controller.navigationStack.last;
         for (final size in [
           start,
@@ -380,15 +348,12 @@ void main() {
           expect(tester.takeException(), isNull);
         }
         await capture('$source-$layout', surface);
-        await tester.ensureVisible(inDetail('0000AB345602'));
-        await tester.pumpAndSettle();
+        await tester.ensureVisibleAndSettle(inDetail('0000AB345602'));
         expect(inDetail('0000AB345602').hitTestable(), findsOneWidget);
         if (archived) {
           await tester.binding.handlePopRoute();
         } else {
-          await tester.tap(
-            find.descendant(of: surface, matching: find.byTooltip('关闭')),
-          );
+          await tester.tap(surface.descendant(find.byTooltip('关闭')));
         }
         await tester.pumpAndSettle();
         expectListTicket();
@@ -448,10 +413,7 @@ void main() {
         'terminal': '000088',
       },
     });
-    final path = find.descendant(
-      of: surface,
-      matching: find.byKey(const ValueKey('trip-endpoints')),
-    );
+    final path = surface.descendant(find.byValueKey('trip-endpoints'));
     for (final size in const [
       Size(412, 892),
       Size(1200, 700),
@@ -492,10 +454,7 @@ void main() {
     }
     expect(inDetail('交通方式'), findsNothing);
     expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('trip-detail-field-交易后余额')),
-        matching: find.text('未知'),
-      ),
+      find.byValueKey('trip-detail-field-交易后余额').descendant(find.text('未知')),
       findsOneWidget,
     );
   });
@@ -518,41 +477,18 @@ void main() {
     tester.view.viewPadding = const FakeViewPadding(bottom: 24);
     tester.view.padding = const FakeViewPadding(bottom: 24);
     addTearDown(tester.view.reset);
-    final calls = <MethodCall>[];
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
-      (call) async {
-        calls.add(call);
-        return null;
-      },
-    );
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        null,
-      ),
-    );
+    final style = interceptSystemStyle(tester);
 
     controller.hasRead = true;
     controller.navigate(GalleryPage.trips);
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('陆家嘴'));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: controller));
+    await tester.tapAndSettle(find.text('陆家嘴'));
 
-    final surface = find.byKey(const ValueKey('gallery-modal-surface'));
+    final surface = find.byValueKey('gallery-modal-surface');
     expect(surface, findsOneWidget);
     expect(tester.getRect(surface).bottom, tester.view.physicalSize.height);
     final fill = tester.widget<Material>(surface).color!;
-    final style =
-        calls
-                .lastWhere(
-                  (call) =>
-                      call.method == 'SystemChrome.setSystemUIOverlayStyle',
-                )
-                .arguments
-            as Map<dynamic, dynamic>;
-    expect(style['systemNavigationBarColor'], fill.toARGB32());
+    expect(style()['systemNavigationBarColor'], fill.toARGB32());
   });
 
   testWidgets('行程详情半模态按内容定高，短明细不留大片空白，长明细到上限才滚动', (tester) async {
@@ -566,8 +502,7 @@ void main() {
     expect(inDetail('交易金额'), findsOneWidget);
 
     // 放大字号后内容变高，仍按内容增长，并在 90% 上限内滚动。
-    tester.platformDispatcher.textScaleFactorTestValue = 2.2;
-    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    tester.useGalleryTextScale(2.2);
     await tester.pumpAndSettle();
     final tall = tester.getRect(surface);
     expect(tall.height, greaterThan(short.height));

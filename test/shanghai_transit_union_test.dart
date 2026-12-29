@@ -11,45 +11,40 @@ import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
+import 'support/hex_fixture.dart';
+import 'support/local_wallet_fixture.dart';
+
 const _shanghaiSerial = '3104770000000000001';
 
-CjT331PublicInfo _publicInfo({
-  String serial = _shanghaiSerial,
-  String? cityCode = '3100',
-  String rawHex = '86 98 20 00',
-}) => CjT331PublicInfo(
-  issuerCode: '8698',
-  cityCode: cityCode,
-  applicationSerialNumber: serial,
-  fields: const [],
-  rawHex: rawHex,
-);
+CjT331PublicInfo _publicInfo({String rawHex = '86 98 20 00'}) =>
+    CjT331PublicInfo(
+      issuerCode: '8698',
+      cityCode: '3100',
+      applicationSerialNumber: _shanghaiSerial,
+      fields: const [],
+      rawHex: rawHex,
+    );
 
-ParsedCard _tuCard({
-  String serial = _shanghaiSerial,
-  int? balanceFen = 1000,
-  List<TUnionTransaction> transactions = const [],
-}) => ParsedCard(
+ParsedCard _tuCard({String serial = _shanghaiSerial}) => ParsedCard(
   parserId: CardParserIds.tunion,
   parserName: '交通联合',
   info: TUnionCardInfo(
     issuerId: '0200290012345678',
     applicationSerial: serial,
-    balanceFen: balanceFen,
+    balanceFen: 1000,
   ),
-  transactions: transactions,
+  transactions: const [],
   selectedAidHex: 'A000000632010105',
 );
 
-ParsedCard _cuCard({CjT331PublicInfo? public, int? balanceFen = 500}) =>
-    ParsedCard(
-      parserId: CardParserIds.cityUnion,
-      parserName: '城市一卡通',
-      info: const TUnionCardInfo().withBalance(balanceFen),
-      transactions: const [],
-      cityUnionFiles: [?public],
-      selectedAidHex: 'A00000000386980701',
-    );
+ParsedCard _cuCard({CjT331PublicInfo? public}) => ParsedCard(
+  parserId: CardParserIds.cityUnion,
+  parserName: '城市一卡通',
+  info: const TUnionCardInfo().withBalance(500),
+  transactions: const [],
+  cityUnionFiles: [?public],
+  selectedAidHex: 'A00000000386980701',
+);
 
 ShanghaiTransitApplication _application({
   required String system,
@@ -58,7 +53,6 @@ ShanghaiTransitApplication _application({
   bool dataComplete = false,
   ParsedCard? card,
   TUnionCardInfo? identity,
-  List<ApduRecord> records = const [],
 }) => ShanghaiTransitApplication(
   system: system,
   confirmed: confirmed,
@@ -71,7 +65,23 @@ ShanghaiTransitApplication _application({
   cardInfo: CardInfo()
     ..cardNumber =
         card?.info.applicationSerial ?? identity?.applicationSerial ?? '',
-  records: List<ApduRecord>.of(records),
+  records: <ApduRecord>[],
+);
+
+ShanghaiTransitApplication _readTu() => _application(
+  system: ShanghaiTransitUnionIds.tuSystem,
+  confirmed: true,
+  readSucceeded: true,
+  dataComplete: true,
+  card: _tuCard(),
+);
+
+ShanghaiTransitApplication _readCu({bool complete = true}) => _application(
+  system: ShanghaiTransitUnionIds.cuSystem,
+  confirmed: true,
+  readSucceeded: true,
+  dataComplete: complete,
+  card: _cuCard(public: _publicInfo()),
 );
 
 void main() {
@@ -103,14 +113,8 @@ void main() {
       final link = _GateLink(serial: serial);
       final result = (await LocalCardReader(link.call).read())!;
       expect(result.parsedCard.parserId, CardParserIds.cityUnion);
-      expect(
-        result.applications.singleWhere((a) => a.appId == 'cu').confirmed,
-        isTrue,
-      );
-      expect(
-        result.applications.singleWhere((a) => a.appId == 'tu').cardNumber,
-        isNull,
-      );
+      expect(result.applications.singleApp('cu').confirmed, isTrue);
+      expect(result.applications.singleApp('tu').cardNumber, isNull);
       expect(link.cuSelects, 1);
       expect(link.cuReads, 1);
     });
@@ -129,16 +133,18 @@ void main() {
         failureCommand: failure,
       );
       final result = (await LocalCardReader(link.call).read())!;
-      final cu = result.applications.singleWhere((a) => a.appId == 'cu');
+      final cu = result.applications.singleApp('cu');
       final stoppedInCu = const {
         '805C000204',
         '805C000104',
         '00B201C417',
       }.contains(failure);
-      final tu = result.applications.singleWhere((a) => a.appId == 'tu');
+      final tu = result.applications.singleApp('tu');
       expect(tu.probed, !stoppedInCu);
-      expect(result.parsedCard.parserId,
-          stoppedInCu ? CardParserIds.cityUnion : CardParserIds.tunion);
+      expect(
+        result.parsedCard.parserId,
+        stoppedInCu ? CardParserIds.cityUnion : CardParserIds.tunion,
+      );
       if (!stoppedInCu) {
         expect(result.parsedCard.info.applicationSerial, link.serial);
       }
@@ -152,7 +158,7 @@ void main() {
         expect(result.readResult.info.observedBalance, cu.balanceFen);
       }
       expect(
-        result.applications.singleWhere((a) => a.appId == 'macau').state,
+        result.applications.singleApp('macau').state,
         ApplicationProbeState.selectRejected,
       );
       expect(link.callsAfterFailure, 0);
@@ -192,24 +198,21 @@ void main() {
     final link = _GateLink(serial: '03104970200000000001');
     final commands = <String>[];
     final result = (await LocalCardReader((apdu) async {
-      final command = apdu
-          .map((b) => b.toRadixString(16).padLeft(2, '0'))
-          .join()
-          .toUpperCase();
+      final command = toHex(apdu);
       if (link.selected == 'CU') {
         commands.add(command);
         if (command == '00B095001E') {
-          return _hexReply(
+          return okHex(
             '869823000126000001022000112233445566778820240101203012310000',
           );
         }
         if (command == '00B201D417') {
-          return _hexReply('00040000000000006406A1B2C3D4E5F620240504113000');
+          return okHex('00040000000000006406A1B2C3D4E5F620240504113000');
         }
       }
       return link.call(apdu);
     }).read())!;
-    final cu = result.applications.singleWhere((a) => a.appId == 'cu');
+    final cu = result.applications.singleApp('cu');
     expect(
       result.parsedCard.cityUnionFiles
           .whereType<CjT331PublicInfo>()
@@ -242,20 +245,8 @@ void main() {
 
     test('不完整侧保留证据但不算双标，汇总不修改侧内对象', () {
       for (final complete in [false, true]) {
-        final tu = _application(
-          system: ShanghaiTransitUnionIds.tuSystem,
-          confirmed: true,
-          readSucceeded: true,
-          dataComplete: true,
-          card: _tuCard(),
-        );
-        final cu = _application(
-          system: ShanghaiTransitUnionIds.cuSystem,
-          confirmed: true,
-          readSucceeded: true,
-          dataComplete: complete,
-          card: _cuCard(public: _publicInfo()),
-        );
+        final tu = _readTu();
+        final cu = _readCu(complete: complete);
         tu.cardInfo.isTU = true;
         cu.cardInfo.isCU = true;
         final result = ShanghaiTransitUnionResult.build(tu: tu, cu: cu);
@@ -274,20 +265,8 @@ void main() {
       }
     });
     test('TU + CU 均可用 → bothAvailable，两套数据同时保留', () {
-      final tu = _application(
-        system: ShanghaiTransitUnionIds.tuSystem,
-        confirmed: true,
-        readSucceeded: true,
-        dataComplete: true,
-        card: _tuCard(),
-      );
-      final cu = _application(
-        system: ShanghaiTransitUnionIds.cuSystem,
-        confirmed: true,
-        readSucceeded: true,
-        dataComplete: true,
-        card: _cuCard(public: _publicInfo()),
-      );
+      final tu = _readTu();
+      final cu = _readCu();
 
       final result = ShanghaiTransitUnionResult.build(tu: tu, cu: cu);
 
@@ -304,13 +283,7 @@ void main() {
     });
 
     test('仅 TU 可用 → tuOnlyAvailable，仍成立为上海卡', () {
-      final tu = _application(
-        system: ShanghaiTransitUnionIds.tuSystem,
-        confirmed: true,
-        readSucceeded: true,
-        dataComplete: true,
-        card: _tuCard(),
-      );
+      final tu = _readTu();
       final cu = _application(
         system: ShanghaiTransitUnionIds.cuSystem,
         confirmed: false,
@@ -327,17 +300,8 @@ void main() {
     });
 
     test('仅 CU 可用：保留辅助前缀但不认定上海 TU', () {
-      final tu = _application(
-        system: ShanghaiTransitUnionIds.tuSystem,
-        confirmed: false,
-      );
-      final cu = _application(
-        system: ShanghaiTransitUnionIds.cuSystem,
-        confirmed: true,
-        readSucceeded: true,
-        dataComplete: true,
-        card: _cuCard(public: _publicInfo()),
-      );
+      final tu = _application(system: ShanghaiTransitUnionIds.tuSystem);
+      final cu = _readCu();
 
       final result = ShanghaiTransitUnionResult.build(tu: tu, cu: cu);
 
@@ -357,10 +321,7 @@ void main() {
           issuerId: '0200290012345678',
         ),
       );
-      final cu = _application(
-        system: ShanghaiTransitUnionIds.cuSystem,
-        confirmed: false,
-      );
+      final cu = _application(system: ShanghaiTransitUnionIds.cuSystem);
 
       final result = ShanghaiTransitUnionResult.build(tu: tu, cu: cu);
 
@@ -376,10 +337,7 @@ void main() {
         confirmed: false,
         identity: const TUnionCardInfo(applicationSerial: _shanghaiSerial),
       );
-      final cu = _application(
-        system: ShanghaiTransitUnionIds.cuSystem,
-        confirmed: false,
-      );
+      final cu = _application(system: ShanghaiTransitUnionIds.cuSystem);
 
       final result = ShanghaiTransitUnionResult.build(tu: tu, cu: cu);
 
@@ -471,10 +429,10 @@ void main() {
   });
 
   group('ShanghaiTransitTripMerger', () {
-    ApduRecord record({
-      required String label,
-      required DateTime time,
-      required String terminal,
+    ApduRecord record(
+      String label,
+      DateTime time, {
+      String terminal = '000000001234',
       int balanceDelta = 0,
     }) => ApduRecord()
       ..type = 2
@@ -483,26 +441,17 @@ void main() {
       ..terminalHex = terminal
       ..balanceDelta = balanceDelta;
 
-    test('同一笔交易（分钟 + 终端号一致）只保留 TU 记录', () {
-      final tu = [
-        record(
-          label: 'TU 0x18#1',
-          time: DateTime(2026, 3, 1, 8, 30, 12),
-          terminal: '3100000000001234',
-          balanceDelta: -200,
-        ),
-      ];
-      final cu = [
-        record(
-          label: 'CU 0x18#2',
-          time: DateTime(2026, 3, 1, 8, 30, 55),
-          terminal: '000000001234',
-        ),
-      ];
+    ApduRecord tuRecord({int balanceDelta = -200, DateTime? time}) => record(
+      'TU 0x18#1',
+      time ?? DateTime(2026, 3, 1, 8, 30, 12),
+      terminal: '3100000000001234',
+      balanceDelta: balanceDelta,
+    );
 
+    test('同一笔交易（分钟 + 终端号一致）只保留 TU 记录', () {
       final merge = ShanghaiTransitTripMerger.merge(
-        tuRecords: tu,
-        cuRecords: cu,
+        tuRecords: [tuRecord()],
+        cuRecords: [record('CU 0x18#2', DateTime(2026, 3, 1, 8, 30, 55))],
       );
 
       expect(merge.records, hasLength(1));
@@ -512,36 +461,23 @@ void main() {
 
     test('交易类型矛盾 / 时间不同 / 终端不可判定时不判重', () {
       final tu = [
+        tuRecord(),
         record(
-          label: 'TU 0x18#1',
-          time: DateTime(2026, 3, 1, 8, 30, 12),
-          terminal: '3100000000001234',
-          balanceDelta: -200,
-        ),
-        record(
-          label: 'TU 0x18#2',
-          time: DateTime(2026, 3, 1, 9, 0, 1),
+          'TU 0x18#2',
+          DateTime(2026, 3, 1, 9, 0, 1),
           terminal: '3100000000001234',
           balanceDelta: -300,
         ),
       ];
       final cu = [
         // 类型矛盾（充值 vs 消费）
-        record(
-          label: 'CU 0x10#3',
-          time: DateTime(2026, 3, 1, 8, 30, 40),
-          terminal: '000000001234',
-        ),
+        record('CU 0x10#3', DateTime(2026, 3, 1, 8, 30, 40)),
         // 时间不同
-        record(
-          label: 'CU 0x18#4',
-          time: DateTime(2026, 3, 1, 10, 0, 0),
-          terminal: '000000001234',
-        ),
+        record('CU 0x18#4', DateTime(2026, 3, 1, 10, 0, 0)),
         // 终端号未写入
         record(
-          label: 'CU 0x18#5',
-          time: DateTime(2026, 3, 1, 9, 0, 30),
+          'CU 0x18#5',
+          DateTime(2026, 3, 1, 9, 0, 30),
           terminal: '000000000000',
         ),
       ];
@@ -558,21 +494,10 @@ void main() {
     for (final sfi in ['06', '1A']) {
       test('CU 0x$sfi 异地消费只与同笔 TU 消费去重，不与充值去重', () {
         final time = DateTime(2026, 3, 1, 8, 30, 12);
-        final cu = record(
-          label: 'CU 0x$sfi#1',
-          time: time,
-          terminal: '000000001234',
-        );
+        final cu = record('CU 0x$sfi#1', time);
         for (final delta in [-200, 200]) {
           final merge = ShanghaiTransitTripMerger.merge(
-            tuRecords: [
-              record(
-                label: 'TU 0x18#1',
-                time: time,
-                terminal: '3100000000001234',
-                balanceDelta: delta,
-              ),
-            ],
+            tuRecords: [tuRecord(time: time, balanceDelta: delta)],
             cuRecords: [cu],
           );
           expect(merge.duplicateCount, delta < 0 ? 1 : 0);
@@ -583,14 +508,6 @@ void main() {
   });
 
   test('同一 APDU 通道先读 CU 再读 TU，保留双应用独立数据', () async {
-    List<int> bytes(String hex) => [
-      for (var i = 0; i < hex.length; i += 2)
-        int.parse(hex.substring(i, i + 2), radix: 16),
-    ];
-    String hex(List<int> data) => data
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join()
-        .toUpperCase();
     String compact(String raw) => raw.replaceAll(' ', '');
 
     const tuPublic =
@@ -607,18 +524,18 @@ void main() {
       ..[10] = 1;
     final replies = <String, Map<String, List<int>>>{
       'TU': {
-        '00B0950000': bytes(tuPublic),
+        '00B0950000': fromHex(tuPublic),
         '00B0960000': holder,
         '00B0970000': management,
-        '805C000204': bytes('00002710'),
-        '00B201C500': bytes(tuTransaction),
+        '805C000204': fromHex('00002710'),
+        '00B201C500': fromHex(tuTransaction),
       },
       'CU': {
-        '00B095001E': bytes(cuPublic),
-        '00B201C417': bytes(cuTransaction),
-        '00B2018417': bytes(cuRecharge),
-        '00B2013417': bytes(cuForeign),
-        '805C000204': bytes('000001F4'),
+        '00B095001E': fromHex(cuPublic),
+        '00B201C417': fromHex(cuTransaction),
+        '00B2018417': fromHex(cuRecharge),
+        '00B2013417': fromHex(cuForeign),
+        '805C000204': fromHex('000001F4'),
       },
     };
     const mf = '00A40000023F0000';
@@ -628,7 +545,7 @@ void main() {
     final successfulReads = <String>[];
     String? selected;
     final parser = LocalCardReader((apdu) async {
-      final command = hex(apdu);
+      final command = toHex(apdu);
       commands.add(command);
       if (command == mf) {
         selected = null;
@@ -666,8 +583,8 @@ void main() {
     expect(commands[cuStart - 1], mf);
     expect(commands.indexOf(tuSelect), greaterThan(cuStart));
     expect(commands.where((cmd) => cmd == tuSelect), hasLength(1));
-    final tuEvidence = result.applications.singleWhere((a) => a.appId == 'tu');
-    final cuEvidence = result.applications.singleWhere((a) => a.appId == 'cu');
+    final tuEvidence = result.applications.singleApp('tu');
+    final cuEvidence = result.applications.singleApp('cu');
     final tu = tuEvidence.payload! as ParsedCard;
     final cu = cuEvidence.payload! as ParsedCard;
     final merged = result.parsedCard;
@@ -717,7 +634,7 @@ void main() {
     expect(scan.result, isNull);
     for (final id in ['tu', 'cu', 'macau', 'suzhou_cika', 'tft']) {
       expect(
-        scan.applications.singleWhere((a) => a.appId == id).state,
+        scan.applications.singleApp(id).state,
         ApplicationProbeState.selectRejected,
       );
     }
@@ -745,47 +662,40 @@ class _GateLink {
   bool failed = false;
 
   Future<List<int>> call(List<int> apdu) async {
-    final hex = apdu
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join()
-        .toUpperCase();
+    final hex = toHex(apdu);
     commands.add(hex);
     if (failed) callsAfterFailure++;
     if (hex == failureCommand) {
       failed = true;
       throw _tagLost;
     }
-    List<int> ok(String data) => [
-      for (var i = 0; i < data.length; i += 2)
-        int.parse(data.substring(i, i + 2), radix: 16),
-      0x90,
-      0,
-    ];
     if (hex == '00A40000023F0000') {
       selected = null;
-      return ok('');
+      return okHex('');
     }
     if (_contains(apdu, _tuWalletAid) && serial != null) {
       selected = 'TU';
-      return ok('');
+      return okHex('');
     }
     if (_contains(apdu, _cuAid)) {
       cuSelects++;
       if (failCu) return [0x6A, 0x82];
       selected = 'CU';
-      return ok('');
+      return okHex('');
     }
     if (selected == 'TU' && hex == '00B0950000') {
       tuReads++;
-      return ok('02002900123456780101${serial!}2024010120291231AABB');
+      return okHex(tuPublicFile(serial!));
     }
     if (selected == 'CU' && hex == '00B095001E') {
       cuReads++;
-      return ok('869820000126000001022000112233445566778820240101203012310000');
+      return okHex(
+        '869820000126000001022000112233445566778820240101203012310000',
+      );
     }
     if (apdu[1] == 0x5C) {
       if (selected == 'TU' && rejectBalance) return [0x69, 0x85];
-      return ok('000001F4');
+      return okHex('000001F4');
     }
     return [0x6A, 0x82];
   }
@@ -800,13 +710,6 @@ const _tagLost = TransportFailure(
 const _tuWalletAid = <int>[0xA0, 0x00, 0x00, 0x06, 0x32, 0x01, 0x01, 0x05];
 
 const _cuAid = <int>[0xA0, 0x00, 0x00, 0x00, 0x03, 0x86, 0x98, 0x07, 0x01];
-
-List<int> _hexReply(String hex) => [
-  for (var i = 0; i < hex.length; i += 2)
-    int.parse(hex.substring(i, i + 2), radix: 16),
-  0x90,
-  0x00,
-];
 
 bool _contains(List<int> apdu, List<int> pattern) {
   if (pattern.isEmpty || apdu.length < pattern.length) return false;

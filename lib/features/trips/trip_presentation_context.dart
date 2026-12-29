@@ -1,3 +1,7 @@
+import '../../protocols/transit/tunion/tunion_models.dart';
+import '../../protocols/transit/tunion/tunion_trip_matcher.dart';
+import '../transit_analysis/src/journey_links.dart';
+import '../transit_analysis/tunion_record_context.dart';
 import '../transit_analysis/tunion_analysis_models.dart';
 import '../transit_analysis/shanghai_balance_display.dart';
 import '../reference_data/domain/station_codes.dart';
@@ -42,4 +46,35 @@ class TripPresentationContext {
   final CycleStationLookup resolveCycleStationMatch;
   final String? Function(String?, String?) resolveLineName;
   final BusLocationLookup resolveBusLocation;
+}
+
+/// Keep lookup inputs identical in the trip sheet and ticket. Only the caller
+/// can decide whether placeholder cities are displayable or absent evidence.
+extension TripStationQueries on TripPresentationContext {
+  StationMatch cycleStation(TUnionTripRecord record) =>
+      resolveCycleStationMatch(
+        cycleAcquirerCity(record),
+        record.lineStationCode,
+        terminalId: record.terminalId,
+        time: record.time,
+        appType: record.appTypeCode,
+      );
+
+  TunionBusLocation cycleBus(TUnionTripRecord record) => resolveBusLocation(
+    record.cityCode,
+    record.lineStationCode,
+    context: busContextForCycle(record),
+  );
+
+  TunionBusLocation busSide(TunionApplicationSide side, String? city) {
+    final amount = side.amountFen;
+    return resolveBusLocation(
+      city,
+      busRecordLocationField(side.busLine, side.busStation, side.busOperator),
+      context: TunionBusDecodeContext(
+        transactionTime: side.time,
+        amountFen: amount == null ? null : -amount,
+      ),
+    );
+  }
 }

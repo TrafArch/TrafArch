@@ -8,33 +8,11 @@ import 'local_hex.dart';
 class CardAid {
   static final List<int> balanceCheck = const [0x80, 0x5C, 0x00, 0x02, 0x04];
   static final List<int> balanceCheck3 = const [0x80, 0x5C, 0x00, 0x01, 0x04];
-  static final List<int> selectMf = const [
-    0x00,
-    0xA4,
-    0x00,
-    0x00,
-    0x02,
-    0x3F,
-    0x00,
-  ];
-  static final List<int> select1001 = const [
-    0x00,
-    0xA4,
-    0x00,
-    0x00,
-    0x02,
-    0x10,
-    0x01,
-  ];
-  static final List<int> select1002 = const [
-    0x00,
-    0xA4,
-    0x00,
-    0x00,
-    0x02,
-    0x10,
-    0x02,
-  ];
+  // SELECT by two-byte file identifier, no Le (Case 3).
+  static const _selectFile = [0x00, 0xA4, 0x00, 0x00, 0x02];
+  static final List<int> selectMf = const [..._selectFile, 0x3F, 0x00];
+  static final List<int> select1001 = const [..._selectFile, 0x10, 0x01];
+  static final List<int> select1002 = const [..._selectFile, 0x10, 0x02];
 
   /// Suzhou citizen card default PIN 123456, encoded as BCD.
   static final List<int> suzhouPinVerify = const [

@@ -8,9 +8,9 @@ import 'package:transit_card_analyzer/features/reference_data/domain/station_cod
 import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_engine.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
-import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/reference_trip.dart';
 import 'support/tu_scenario.dart';
 
 void main() {
@@ -57,6 +57,19 @@ void main() {
 
   tearDownAll(() => db.close());
 
+  TransitTrip analyze(String city, String terminal, String field) {
+    final card = referenceCycle(
+      'tu runtime wiring',
+      DateTime(2026, 10, 20, 12),
+      city: city,
+      terminal: terminal,
+      field: field,
+      app: 1,
+      info: const TUnionCardInfo(),
+    );
+    return AnalysisEngine(knowledge).analyze(card).trips.single;
+  }
+
   test('Shenzhen operator prefixes preserve dated bus route decoding', () {
     final hit = resolveTunionBusLocation(
       stations: knowledge.stationCodes,
@@ -74,35 +87,20 @@ void main() {
   });
 
   test('Chengdu terminal layout is used by the trip engine', () {
-    final trip = _analyze(
-      knowledge,
-      cityCode: '6510',
-      terminalId: '6510000000000000',
-      field: '00001021000000',
-    );
+    final trip = analyze('6510', '6510000000000000', '00001021000000');
     expect(trip.lineLabel, '10号线');
     expect(trip.stationLabel, '甲站');
     expect(trip.stationConfidence, StationMatchConfidence.exact);
   });
 
   test('Fuzhou process layout is used by the trip engine', () {
-    final trip = _analyze(
-      knowledge,
-      cityCode: '3910',
-      terminalId: '3910000000000000',
-      field: '00010011000000',
-    );
+    final trip = analyze('3910', '3910000000000000', '00010011000000');
     expect(trip.lineLabel, '1号线');
     expect(trip.stationLabel, '乙站');
   });
 
   test('Qingdao conflicting line labels stay ambiguous in the trip engine', () {
-    final trip = _analyze(
-      knowledge,
-      cityCode: '4520',
-      terminalId: '4520000011210000',
-      field: '00000000000000',
-    );
+    final trip = analyze('4520', '4520000011210000', '00000000000000');
     expect(trip.stationConfidence, StationMatchConfidence.ambiguous);
     expect(trip.lineLabel, isNull);
     expect(trip.stationLabel, isNot('丙站'));
@@ -110,88 +108,22 @@ void main() {
   });
 
   test('Hefei process terminal hits M0.S.a exactly', () {
-    final trip = _analyze(
-      knowledge,
-      cityCode: '3610',
-      terminalId: '0000413106085352',
-      field: '00000101000000',
-    );
+    final trip = analyze('3610', '0000413106085352', '00000101000000');
     expect(trip.stationLabel, '铜陵新村');
     expect(trip.stationConfidence, StationMatchConfidence.exact);
   }, skip: '收到针对合肥铜陵新村站名的 bug 反馈并要求修复时恢复');
 
   test('Taiyuan basic terminal resolves the rail station', () {
     final time = DateTime(2026, 10, 20, 12);
-    final trip = AnalysisEngine(knowledge)
-        .analyze(
-          ParsedCard(
-            parserName: 'tu runtime wiring',
-            selectedAidHex: 'A000000632010105',
-            info: const TUnionCardInfo(cityCode: '1610'),
-            transactions: [
-              TUnionTransaction(
-                sequence: 1,
-                overdraftLimitFen: 0,
-                amountFen: 100,
-                rawType: 9,
-                terminalId: '413180000003',
-                time: time,
-              ),
-            ],
-          ),
-        )
-        .trips
-        .single;
+    final card = referenceCard(
+      'tu runtime wiring',
+      time,
+      info: const TUnionCardInfo(cityCode: '1610'),
+      terminal: '413180000003',
+    );
+    final trip = AnalysisEngine(knowledge).analyze(card).trips.single;
     expect(trip.lineLabel, '2号线');
     expect(trip.stationLabel, '丁站');
     expect(trip.stationConfidence, StationMatchConfidence.exact);
   });
-}
-
-TransitTrip _analyze(
-  KnowledgeBase knowledge, {
-  required String cityCode,
-  required String terminalId,
-  required String field,
-}) {
-  final time = DateTime(2026, 10, 20, 12);
-  final trip = TUnionTripRecord(
-    typeCode: 6,
-    terminalId: terminalId,
-    appTypeCode: 1,
-    lineStationCode: field,
-    amountFen: 100,
-    balanceFen: 10000,
-    time: time,
-    cityCode: cityCode,
-  );
-  return AnalysisEngine(knowledge)
-      .analyze(
-        ParsedCard(
-          parserName: 'tu runtime wiring',
-          selectedAidHex: 'A000000632010105',
-          info: const TUnionCardInfo(),
-          transactions: [
-            TUnionTransaction(
-              sequence: 1,
-              overdraftLimitFen: 0,
-              amountFen: 100,
-              rawType: 9,
-              terminalId: '000000000001',
-              time: time,
-            ),
-          ],
-          transitProcessRecords: [
-            TUnionProcessRecord(
-              sfi: 0x1E,
-              recordNumber: 1,
-              recordName: 'synthetic 1E',
-              raw: const [],
-              trip: trip,
-            ),
-          ],
-        ),
-      )
-      .trips
-      .single;
 }

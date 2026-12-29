@@ -2,16 +2,16 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/scan/application/card_read_coordinator.dart';
-import 'package:transit_card_analyzer/features/scan/application/scan_controller.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/settings/application/diagnostic_export.dart';
-import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
-import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/raw_data_category.dart';
+
+import 'support/app_log_fixture.dart';
+import 'support/app_scan_fixture.dart';
 
 // Synthetic identities and process bytes; no real passenger information.
 const _process = [
@@ -50,17 +50,9 @@ const _process = [
 
 void main() {
   test('扫描日志和完整JSON保存卡号卡名卡种、分类原始APDU及全部过程记录', () async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     final channel = _Channel();
-    final scan = ScanController(
-      channel: channel,
-      felicaChannel: const MethodChannelFelicaChannel(),
-      coordinator: _Coordinator(),
-      logEvent: (_) {},
-      diagnostics: logger,
-    );
-    addTearDown(scan.dispose);
+    final scan = testScan(channel, _Coordinator(), diagnostics: logger);
     await scan.scanOnce();
     final session = (await logger.readSessions()).single;
     expect(session.cardInfo?['cardNumber'], '123456');
@@ -84,40 +76,16 @@ void main() {
       expect(frames[i]['response'], isA<Map>());
       expect(frames[i]['protocolStage'], '合成TU读取');
     }
-    expect(
-      apduGroups.singleWhere(
-        (g) => g['category'] == 'file1A',
-      )['frames'][0]['sfi'],
-      0x1A,
-    );
-    expect(
-      apduGroups.singleWhere(
-        (g) => g['category'] == 'file1E',
-      )['frames'][0]['recordNumber'],
-      7,
-    );
+    expect(exportedGroup(apduGroups, 'file1A')['frames'][0]['sfi'], 0x1A);
+    expect(exportedGroup(apduGroups, 'file1E')['frames'][0]['recordNumber'], 7);
     final processes = (exported['processRecords'] as List).cast<Map>();
+    expect(exportedGroup(processes, 'rail1A')['records'][0]['raw'], [1, 2]);
+    expect(exportedGroup(processes, 'bus1A')['records'][0]['rawHex'], '03 04');
     expect(
-      processes.singleWhere(
-        (g) => g['category'] == 'rail1A',
-      )['records'][0]['raw'],
-      [1, 2],
-    );
-    expect(
-      processes.singleWhere(
-        (g) => g['category'] == 'bus1A',
-      )['records'][0]['rawHex'],
-      '03 04',
-    );
-    expect(
-      processes.singleWhere(
-        (g) => g['category'] == 'other1A',
-      )['records'][0]['recordNumber'],
+      exportedGroup(processes, 'other1A')['records'][0]['recordNumber'],
       0,
     );
-    final cycle =
-        processes.singleWhere((g) => g['category'] == 'cycle1E')['records']
-            as List;
+    final cycle = exportedGroup(processes, 'cycle1E')['records'] as List;
     expect(cycle, hasLength(2));
     expect(cycle[0]['recordNumberIsReliable'], isFalse);
     expect(cycle[0]['isDecoded'], isFalse);

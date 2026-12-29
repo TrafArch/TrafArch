@@ -13,13 +13,9 @@ class SuzhouCard implements LocalWalletReader {
 
   @override
   Future<bool> select(CardInfo info, List<ApduRecord> records) async {
-    final a = await _apdu(CardAid.suxin, 'SELECT SUXIN', records: records);
-    if (a == null) return false;
-    final verified = await _apdu(
-      CardAid.suzhouPinVerify,
-      'SUZHOU PIN VERIFY',
-      records: records,
-    );
+    final send = _apdu.reader(records);
+    if (await send(CardAid.suxin, 'SELECT SUXIN') == null) return false;
+    final verified = await send(CardAid.suzhouPinVerify, 'SUZHOU PIN VERIFY');
     if (verified == null) return false;
     info.isSuzhou = true;
     info.isSuxin = true;
@@ -29,12 +25,7 @@ class SuzhouCard implements LocalWalletReader {
   @override
   Future<void> read(LocalWalletSession session) async {
     await session.readPurse(suxin: true);
-    final stats = await session.read(
-      const [0, 0xB2, 1, 0xCC, 0x32],
-      '0x19 #1',
-      optional: true,
-      length: 50,
-    );
+    final stats = await session.readFile(0x19, 50, record: 1, optional: true);
     if (stats != null) {
       final time = _discountTime(stats);
       if (time != null) {

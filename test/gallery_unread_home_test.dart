@@ -8,33 +8,29 @@ import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
 import 'support/test_database.dart';
 
 void main() {
   testWidgets('首页仅在进入贴卡步骤后布局手机和交通卡，取消后恢复静态图标', (tester) async {
     final controller = GalleryController(GalleryData.live());
     addTearDown(controller.dispose);
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
-    final prompt = find.byKey(const ValueKey('home-read-prompt'));
-    final illustration = find.byKey(const ValueKey('home-read-illustration'));
-    final phone = find.byKey(const ValueKey('home-read-phone'));
-    final card = find.byKey(const ValueKey('home-read-card-position'));
+    await tester.mountAndSettle(GalleryApp(controller: controller));
+    final prompt = find.byValueKey('home-read-prompt');
+    final illustration = find.byValueKey('home-read-illustration');
+    final phone = find.byValueKey('home-read-phone');
+    final card = find.byValueKey('home-read-card-position');
     final original = tester.element(prompt);
     final bounds = tester.getRect(illustration);
     expect(
-      find.descendant(
-        of: illustration,
-        matching: find.byIcon(Icons.nfc_rounded),
-      ),
+      illustration.descendant(find.byIcon(Icons.nfc_rounded)),
       findsOneWidget,
     );
     expect(phone, findsNothing);
     expect(card, findsNothing);
 
-    await tester.tap(find.text('开始读取'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.tapAndPump(find.text('开始读取'), advanceMs: 250);
     await tester.pump(const Duration(milliseconds: 200));
     expect(tester.element(prompt), same(original));
     // The stage translates vertically until its entry settles.
@@ -58,16 +54,16 @@ void main() {
     );
     addTearDown(app.dispose);
     await tester.runAsync(app.init);
-    await tester.pumpWidget(GalleryApp(liveApp: app));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(liveApp: app));
     expect(find.text('开始读取'), findsOneWidget);
     expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('home-read-illustration')),
-        matching: find.byWidgetPredicate(
-          (widget) => widget is Opacity && widget.opacity == 0,
-        ),
-      ),
+      find
+          .byValueKey('home-read-illustration')
+          .descendant(
+            find.byWidgetPredicate(
+              (widget) => widget is Opacity && widget.opacity == 0,
+            ),
+          ),
       findsNothing,
     );
     expect(

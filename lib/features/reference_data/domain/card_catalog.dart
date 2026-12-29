@@ -95,32 +95,27 @@ class IssuerTable {
 
   factory IssuerTable.fromJson(Object? json) {
     final entries = <String, IssuerInfo>{};
+    void add(String id, Map row) {
+      final normalized = normalizeIssuerId(id);
+      entries[normalized] = IssuerInfo(
+        issuerId: normalized,
+        cityCode: row['cityCode']?.toString(),
+        cityName: row['cityName']?.toString(),
+        operatorName: row['operator']?.toString(),
+        cardFamily: row['cardFamily']?.toString(),
+      );
+    }
+
     final raw = json is Map ? (json['entries'] ?? json['issuers']) : json;
     if (raw is List) {
       for (final e in raw) {
         if (e is! Map) continue;
         final id = '${e['issuerId'] ?? ''}';
-        if (id.isEmpty) continue;
-        final normalized = normalizeIssuerId(id);
-        entries[normalized] = IssuerInfo(
-          issuerId: normalized,
-          cityCode: e['cityCode']?.toString(),
-          cityName: e['cityName']?.toString(),
-          operatorName: e['operator']?.toString(),
-          cardFamily: e['cardFamily']?.toString(),
-        );
+        if (id.isNotEmpty) add(id, e);
       }
     } else if (raw is Map) {
       raw.forEach((key, value) {
-        if (value is! Map) return;
-        final normalized = normalizeIssuerId('$key');
-        entries[normalized] = IssuerInfo(
-          issuerId: normalized,
-          cityCode: value['cityCode']?.toString(),
-          cityName: value['cityName']?.toString(),
-          operatorName: value['operator']?.toString(),
-          cardFamily: value['cardFamily']?.toString(),
-        );
+        if (value is Map) add('$key', value);
       });
     }
     return IssuerTable._(entries);
@@ -290,65 +285,42 @@ class CardPrefixTable {
   static const empty = CardPrefixTable._({}, {}, {});
 
   factory CardPrefixTable.fromJson(Object? json) {
-    final entries = <String, CardPrefixInfo>{};
-    final byIssuer = <String, CardPrefixInfo>{};
+    final rows = json is Map ? json['entries'] : json;
     final cardKinds = <String, String>{};
-    if (json is List) return CardPrefixTable.fromJson({'entries': json});
-    if (json is Map) {
-      final raw = json['entries'];
-      if (raw is List) {
-        for (final e in raw) {
-          if (e is! Map) continue;
-          final prefix = '${e['prefix'] ?? ''}'.replaceAll(
-            RegExp(r'[^0-9]'),
-            '',
-          );
-          final name = '${e['cardName'] ?? e['name'] ?? ''}';
-          if (prefix.isEmpty || name.isEmpty) continue;
-          final info = CardPrefixInfo(
-            prefix: prefix,
-            cardName: name,
-            city: e['city']?.toString(),
-            currency: e['currency']?.toString(),
-          );
-          entries[prefix] = info;
-          // 发卡机构代码（issuer）登记为反查键：同一代码多条前缀时保留首条
-          final issuer = '${e['issuer'] ?? ''}'.replaceAll(
-            RegExp(r'[^0-9]'),
-            '',
-          );
-          if (issuer.isNotEmpty) {
-            final issuerKey = issuer.length <= _prefixLength
-                ? issuer
-                : issuer.substring(0, _prefixLength);
-            byIssuer.putIfAbsent(issuerKey, () => info);
-          }
-        }
-      }
-      final kinds = json['cardKinds'];
-      if (kinds is Map) {
-        kinds.forEach((key, value) {
-          final k = '$key'.replaceAll(' ', '').toUpperCase();
-          if (k.isEmpty || value == null) return;
-          cardKinds[k] = '$value';
-        });
-      }
+    final table = CardPrefixTable._fromRows(
+      rows is List ? rows : const [],
+      cardKinds,
+      allowLegacyName: true,
+    );
+    final kinds = json is Map ? json['cardKinds'] : null;
+    if (kinds is Map) {
+      kinds.forEach((key, value) {
+        final k = '$key'.replaceAll(' ', '').toUpperCase();
+        if (k.isEmpty || value == null) return;
+        cardKinds[k] = '$value';
+      });
     }
-    return CardPrefixTable._(entries, byIssuer, cardKinds);
+    return table;
   }
 
-  /// 由「已合并」的卡号前缀条目构建（[mergedEntries] 每项含
-  /// prefix / cardName / city / issuer / currency），叠加 meta 的
-  /// 卡种对照 [cardKinds]；同 prefix 保留首条（调用方按数据库优先排序）。
+  /// 合并条目只识别 cardName。相同前缀沿用最后一条，发行方反查保留首条。
   factory CardPrefixTable.fromMergedEntries(
     Iterable<Map<String, dynamic>> mergedEntries, {
     Map<String, String> cardKinds = const {},
+  }) => CardPrefixTable._fromRows(mergedEntries, cardKinds);
+
+  factory CardPrefixTable._fromRows(
+    Iterable<Object?> rows,
+    Map<String, String> cardKinds, {
+    bool allowLegacyName = false,
   }) {
     final entries = <String, CardPrefixInfo>{};
     final byIssuer = <String, CardPrefixInfo>{};
-    for (final e in mergedEntries) {
+    for (final e in rows) {
+      if (e is! Map) continue;
       final prefix = '${e['prefix'] ?? ''}'.replaceAll(RegExp(r'[^0-9]'), '');
-      final name = '${e['cardName'] ?? ''}';
+      final name =
+          '${e['cardName'] ?? (allowLegacyName ? e['name'] : null) ?? ''}';
       if (prefix.isEmpty || name.isEmpty) continue;
       final info = CardPrefixInfo(
         prefix: prefix,

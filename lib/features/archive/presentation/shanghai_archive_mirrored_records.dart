@@ -4,6 +4,7 @@ import '../../trips/shanghai_mirrored_records.dart';
 import '../application/archive_history.dart';
 import '../application/cu_archive_projection.dart';
 import '../domain/card_session_snapshot.dart';
+import '../domain/captured_archive_time.dart';
 
 /// A CU row can outlast its verified TU counterpart in the same wallet.
 ShanghaiMirroredRecords partitionShanghaiArchiveMirroredRecords({
@@ -174,30 +175,16 @@ DateTime? _capturedCivil(Map fields) {
   if (text is! String || offset is! int || offset < -840 || offset > 840) {
     return null;
   }
-  final match = RegExp(
-    r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.0{1,6})?(Z)?$',
-  ).firstMatch(text);
-  if (match == null ||
+  final clock = archiveCivilClock(text);
+  if (clock == null ||
       (basis != 'utc' && basis != 'parser-local-unverified') ||
-      (basis == 'utc' && (match[7] != 'Z' || offset != 0)) ||
-      (basis == 'parser-local-unverified' && match[7] != null)) {
+      (basis == 'utc' && (clock.zone != 'Z' || offset != 0)) ||
+      (basis == 'parser-local-unverified' && clock.zone != null)) {
     return null;
   }
-  final parts = [for (var i = 1; i <= 6; i++) int.parse(match[i]!)];
-  final civil = DateTime.utc(
-    parts[0],
-    parts[1],
-    parts[2],
-    parts[3],
-    parts[4],
-    parts[5],
-  );
-  if (civil.year != parts[0] ||
-      civil.month != parts[1] ||
-      civil.day != parts[2] ||
-      civil.hour != parts[3] ||
-      civil.minute != parts[4] ||
-      civil.second != parts[5] ||
+  final civil = clock.wall;
+  if (civil.millisecond != 0 ||
+      civil.microsecond != 0 ||
       civil.subtract(Duration(minutes: offset)).millisecondsSinceEpoch !=
           fields['time']) {
     return null;

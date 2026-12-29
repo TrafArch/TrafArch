@@ -15,7 +15,9 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/archive_captures.dart';
 import 'support/archive_field_round_trip.dart';
+import 'support/hex_fixture.dart';
 
 void main() {
   test('字段文件的紧凑日期和时钟按卡内日统计，不把时区当作交易时刻', () {
@@ -268,9 +270,13 @@ void main() {
     final snapshot = CardSessionSnapshot(
       processTrips: [
         TUnionTripRecord(
-          typeCode: 6, terminalId: '0000300000000001', appTypeCode: 2,
-          lineStationCode: '00010002000300', amountFen: 200,
-          balanceFen: 9000, time: DateTime.utc(2026, 10, 1, 8),
+          typeCode: 6,
+          terminalId: '0000300000000001',
+          appTypeCode: 2,
+          lineStationCode: '00010002000300',
+          amountFen: 200,
+          balanceFen: 9000,
+          time: DateTime.utc(2026, 10, 1, 8),
         ),
       ],
       context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
@@ -446,17 +452,29 @@ void main() {
 
   test('武汉通统计已知人民币扣款，排除充值与未知操作', () {
     final card = _fieldHistory([]).card!;
-    final history = ArchiveHistoryResult(card: card, localCardRecords: [
-      for (final (type, amount) in [(0x06, -100), (0x09, -50), (0x02, 300), (0xfe, -200)])
-        LocalCardHistoryRecord(
-          cardType: 'localCardTrips', batchId: 'wuhan',
-          fields: {
-            'profile': 'wuhan', 'timestamp': DateTime.utc(2026, 10).millisecondsSinceEpoch,
-            'recordNumber': 1, 'fileSelector': 0xc4, 'posType': type,
-            'balanceDelta': amount,
-          },
-        ),
-    ]);
+    final history = ArchiveHistoryResult(
+      card: card,
+      localCardRecords: [
+        for (final (type, amount) in [
+          (0x06, -100),
+          (0x09, -50),
+          (0x02, 300),
+          (0xfe, -200),
+        ])
+          LocalCardHistoryRecord(
+            cardType: 'localCardTrips',
+            batchId: 'wuhan',
+            fields: {
+              'profile': 'wuhan',
+              'timestamp': DateTime.utc(2026, 10).millisecondsSinceEpoch,
+              'recordNumber': 1,
+              'fileSelector': 0xc4,
+              'posType': type,
+              'balanceDelta': amount,
+            },
+          ),
+      ],
+    );
     expect(projectGalleryArchiveSpending(history).total, 150);
   });
 
@@ -491,37 +509,57 @@ void main() {
     expect(projectGalleryArchiveSpending(history).total, 0);
     expect(history.localCardRecords, isEmpty);
     expect(projectArchiveRecords([history]), isEmpty);
-    final raw = history.batches.single.decoded.snapshot!.extensions['lingnanTong'] as Map;
+    final raw =
+        history.batches.single.decoded.snapshot!.extensions['lingnanTong']
+            as Map;
     expect((raw['records'] as List).single['rawBody'], List.filled(23, 255));
   });
 
   test('岭南通环形流水换槽后只计一次，同批独立流水保留', () {
     final card = _fieldHistory([]).card!;
     const fare = '000B000000000000640601003006868700641027211308';
-    final raw = [for (var i = 0; i < fare.length; i += 2)
-      int.parse(fare.substring(i, i + 2), radix: 16)];
+    final raw = fromHex(fare);
     CardReadBatch batch(int read, List<int> slots) => CardReadBatch(
       id: 'read-$read',
       cardId: card.id,
       cardFingerprint: card.cardFingerprint,
       readAt: read,
       parseVersion: 1,
-      payloadJson: CardSessionSnapshot(extensions: {
-        'lingnanTong': {
-          'cardNumber': '123',
-          'records': [for (final slot in slots) {
-            'recordNumber': slot, 'rawBody': raw,
-            'timestamp': DateTime.utc(2025, 10, 27, 21, 13).millisecondsSinceEpoch,
-            'amountDelta': -100, 'subtype': 6, 'type': 2,
-          }],
+      payloadJson: CardSessionSnapshot(
+        extensions: {
+          'lingnanTong': {
+            'cardNumber': '123',
+            'records': [
+              for (final slot in slots)
+                {
+                  'recordNumber': slot,
+                  'rawBody': raw,
+                  'timestamp': DateTime.utc(
+                    2025,
+                    10,
+                    27,
+                    21,
+                    13,
+                  ).millisecondsSinceEpoch,
+                  'amountDelta': -100,
+                  'subtype': 6,
+                  'type': 2,
+                },
+            ],
+          },
         },
-      }).encode(),
+      ).encode(),
     );
     for (final count in [1, 2]) {
-      final history = ArchiveHistory.project(ArchiveRows(card: card, batches: [
-        batch(1, [for (var i = 0; i < count; i++) i + 1]),
-        batch(2, [for (var i = 0; i < count; i++) i + 2]),
-      ]));
+      final history = ArchiveHistory.project(
+        ArchiveRows(
+          card: card,
+          batches: [
+            batch(1, [for (var i = 0; i < count; i++) i + 1]),
+            batch(2, [for (var i = 0; i < count; i++) i + 2]),
+          ],
+        ),
+      );
       expect(history.localCardRecords, hasLength(count));
       expect(projectArchiveRecords([history]), hasLength(count));
       expect(projectGalleryArchiveSpending(history).total, 100 * count);
@@ -621,10 +659,7 @@ void main() {
         CardSessionSnapshot(
           processTrips: List.filled(slots, debit),
           trips: [if (linked) _cycleWallet(debit)],
-          context: const ArchiveContext(
-            currencyCode: 'CNY',
-            minorUnitDigits: 2,
-          ),
+          context: cnyContext,
         ).encode();
     final complete = capture(linked: true);
     final partial = capture(linked: false);
@@ -737,10 +772,7 @@ void main() {
                   payloadJson: CardSessionSnapshot(
                     processTrips: trips,
                     trips: [if (i == 1) ?transaction],
-                    context: const ArchiveContext(
-                      currencyCode: 'CNY',
-                      minorUnitDigits: 2,
-                    ),
+                    context: cnyContext,
                   ).encode(),
                 ),
             ],
@@ -1409,10 +1441,7 @@ void main() {
     ]) {
       final data = jsonDecode(
         CardSessionSnapshot(
-          context: const ArchiveContext(
-            currencyCode: 'CNY',
-            minorUnitDigits: 2,
-          ),
+          context: cnyContext,
           trips: [
             for (final entry in [true, false])
               TransitTrip(

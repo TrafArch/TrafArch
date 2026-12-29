@@ -39,6 +39,18 @@ Future<void> prepareGalleryCapture(
   });
 }
 
+/// Use one directory across a group of screenshots, preserving the caller's
+/// frame timing, filename and selected repaint boundary.
+Future<void> Function(WidgetTester, GlobalKey, String) galleryFrameRecorder(
+  String? outputDirectory,
+) =>
+    (tester, boundary, name) => captureGalleryFrame(
+      tester,
+      boundary: boundary,
+      name: name,
+      outputDirectory: outputDirectory,
+    );
+
 /// Render the real widget tree even when no export directory was requested.
 /// PNG writing is optional; rendering failures remain normal test failures.
 Future<void> captureGalleryFrame(

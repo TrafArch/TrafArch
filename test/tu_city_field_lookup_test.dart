@@ -8,6 +8,8 @@ import 'package:transit_card_analyzer/features/reference_data/domain/station_cod
 import 'package:transit_card_analyzer/features/reference_data/domain/tu_cycle_station_resolver.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
 
+import 'support/reference_stations.dart';
+
 void main() {
   late Database db;
   late TuStationRepository repository;
@@ -40,14 +42,7 @@ CREATE TABLE regions(
           {
             'source_field': 'history',
             'source_key': '112100070018',
-            'raw_value': [
-              [
-                {r'$date_literal': '2020-01-01T00:00:00Z'},
-                '*',
-                '*',
-                '历史站名',
-              ],
-            ],
+            'raw_value': previousStation('2020-01-01T00:00:00Z', '历史站名'),
           },
         ],
       }),
@@ -63,12 +58,7 @@ CREATE TABLE regions(
         'INSERT INTO regions(region_code,region_name,table_name) VALUES(?,?,?)',
         [city, name, table],
       );
-      db.execute('''
-CREATE TABLE "$table"(
- station_id INTEGER PRIMARY KEY,transport_type TEXT,line_name TEXT,
- station_name TEXT,system_name TEXT,source_field TEXT,source_key TEXT,
- source_region_code TEXT,source_region_name TEXT,raw_value_json TEXT,confidence TEXT)
-''');
+      createTestStations(db, table);
     }
     repository = TuStationRepository(db);
     lookup = TuLookupService(repository);

@@ -45,37 +45,31 @@ enum FelicaWalletKind {
 }
 
 extension FelicaWalletKindInfo on FelicaWalletKind {
+  // 同一钱包的标识、名称和金额单位必须同步。
+  (String id, String name, String currency, int digits) get _profile =>
+      switch (this) {
+        FelicaWalletKind.suicaJpy => const ('suica.sf', 'Suica 电子货币', 'JPY', 0),
+        FelicaWalletKind.octopusHkd => const (
+          'octopus.main',
+          '八达通钱包',
+          'HKD',
+          2,
+        ),
+        FelicaWalletKind.lingnanRmb => const ('lingnan.rmb', '岭南通钱包', 'CNY', 2),
+        FelicaWalletKind.shenzhenTongRmb => const (
+          'shenzhen_tong.rmb',
+          '深圳通钱包',
+          'CNY',
+          2,
+        ),
+        FelicaWalletKind.unknown => const ('unknown.wallet', '未知钱包', '', 0),
+      };
+
   /// 稳定的钱包标识（用于记录与钱包匹配，展示层不解析该值）。
-  String get walletId => switch (this) {
-    FelicaWalletKind.suicaJpy => 'suica.sf',
-    FelicaWalletKind.octopusHkd => 'octopus.main',
-    FelicaWalletKind.lingnanRmb => 'lingnan.rmb',
-    FelicaWalletKind.shenzhenTongRmb => 'shenzhen_tong.rmb',
-    FelicaWalletKind.unknown => 'unknown.wallet',
-  };
-
-  String get displayName => switch (this) {
-    FelicaWalletKind.suicaJpy => 'Suica 电子货币',
-    FelicaWalletKind.octopusHkd => '八达通钱包',
-    FelicaWalletKind.lingnanRmb => '岭南通钱包',
-    FelicaWalletKind.shenzhenTongRmb => '深圳通钱包',
-    FelicaWalletKind.unknown => '未知钱包',
-  };
-
-  String get currency => switch (this) {
-    FelicaWalletKind.suicaJpy => 'JPY',
-    FelicaWalletKind.octopusHkd => 'HKD',
-    FelicaWalletKind.lingnanRmb || FelicaWalletKind.shenzhenTongRmb => 'CNY',
-    FelicaWalletKind.unknown => '',
-  };
-
-  int get fractionDigits => switch (this) {
-    FelicaWalletKind.suicaJpy => 0,
-    FelicaWalletKind.octopusHkd ||
-    FelicaWalletKind.lingnanRmb ||
-    FelicaWalletKind.shenzhenTongRmb => 2,
-    FelicaWalletKind.unknown => 0,
-  };
+  String get walletId => _profile.$1;
+  String get displayName => _profile.$2;
+  String get currency => _profile.$3;
+  int get fractionDigits => _profile.$4;
 }
 
 /// 单个钱包的读取状态。

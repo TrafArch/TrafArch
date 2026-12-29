@@ -1,3 +1,5 @@
+import '../bytes.dart';
+
 enum ResetProviderSource {
   historicalBytes,
   higherLayerResponse,
@@ -16,7 +18,6 @@ class ResetProviderCandidate {
   const ResetProviderCandidate({
     required this.chipProviderCode,
     required this.icCardProviderCode,
-    required this.source,
     required this.layout,
     required this.byteOffset,
   });
@@ -24,7 +25,6 @@ class ResetProviderCandidate {
   /// Only the observed low byte for [ResetProviderLayout.providerBlockWithoutHighByte].
   final String chipProviderCode;
   final String icCardProviderCode;
-  final ResetProviderSource source;
   final ResetProviderLayout layout;
   final int byteOffset;
 }
@@ -38,6 +38,22 @@ class ResetProviderParser {
   ) sync* {
     final bytes = _decodeHex(hex);
     if (bytes.length < 6) return;
+
+    // 标准块和 MT 块的机构代码偏移不同，都相对于已确认的块起点。
+    ResetProviderCandidate candidate(
+      int start, {
+      bool mt = false,
+      ResetProviderLayout layout = ResetProviderLayout.providerBlock,
+    }) {
+      String code(int offset) =>
+          compactMaskedHex(bytes.sublist(start + offset, start + offset + 2));
+      return ResetProviderCandidate(
+        chipProviderCode: code(mt ? 2 : 0),
+        icCardProviderCode: code(mt ? 6 : 5),
+        layout: layout,
+        byteOffset: start,
+      );
+    }
 
     // PC/SC readers can wrap the same ATS historical bytes in a synthetic ATR.
     final pcscWrapped =
@@ -58,12 +74,9 @@ class ResetProviderParser {
       // range so an unrelated MT-prefixed value such as MTCOS is rejected.
       final chipHighByte = bytes[historyOffset + 2];
       if (chipHighByte != 0x00 && chipHighByte != 0xFF) return;
-      yield _candidate(
-        bytes,
+      yield candidate(
         historyOffset,
-        chipOffset: historyOffset + 2,
-        cardOffset: historyOffset + 6,
-        source: source,
+        mt: true,
         layout: ResetProviderLayout.tUnionHistoricalBytes,
       );
       return;
@@ -84,12 +97,8 @@ class ResetProviderParser {
     if (blockLength >= 7) {
       final hasLegacyMarker = _hasLegacyMarker(bytes, blockOffset + 2);
       if (hasLegacyMarker || legacyAtr) {
-        yield _candidate(
-          bytes,
+        yield candidate(
           blockOffset,
-          chipOffset: blockOffset,
-          cardOffset: blockOffset + 5,
-          source: source,
           layout: hasLegacyMarker
               ? ResetProviderLayout.providerBlock
               : ResetProviderLayout.atr,
@@ -100,19 +109,14 @@ class ResetProviderParser {
 
     // A shifted legacy block only counts inside a 3B… reset frame close to its
     // start; arbitrary payload bytes stay uninterpreted.
-    for (var offset = 0; offset + 7 <= bytes.length; offset++) {
-      if (!_plausibleBlockStart(bytes, offset)) continue;
-      if (bytes[offset + 2] == 0x54 &&
-          bytes[offset + 3] == 0x31 &&
-          bytes[offset + 4] == 0x00) {
-        yield _candidate(
-          bytes,
-          offset,
-          chipOffset: offset,
-          cardOffset: offset + 5,
-          source: source,
-          layout: ResetProviderLayout.providerBlock,
-        );
+    final lastStart = bytes[0] == 0x3B ? 8 : 0;
+    for (
+      var offset = 0;
+      offset <= lastStart && offset + 7 <= bytes.length;
+      offset++
+    ) {
+      if (_hasLegacyMarker(bytes, offset + 2)) {
+        yield candidate(offset);
         return;
       }
     }
@@ -121,28 +125,23 @@ class ResetProviderParser {
     // are only read from a complete block anchored at the start of the reset
     // information (or inside a 3B ATR envelope); partial or shifted matches
     // must never surface as provider codes.
-    for (var offset = 0; offset + 8 <= bytes.length; offset++) {
+    for (
+      var offset = 0;
+      offset <= lastStart && offset + 8 <= bytes.length;
+      offset++
+    ) {
       if (bytes[offset] != 0x4D ||
           bytes[offset + 1] != 0x54 ||
           bytes[offset + 4] != 0x00) {
         continue;
       }
-      if (!_plausibleBlockStart(bytes, offset)) continue;
-      yield _candidate(
-        bytes,
-        offset,
-        chipOffset: offset + 2,
-        cardOffset: offset + 6,
-        source: source,
-        layout: ResetProviderLayout.providerBlock,
-      );
+      yield candidate(offset, mt: true);
     }
 
     if (_hasLegacyMarker(bytes, 1)) {
       yield ResetProviderCandidate(
-        chipProviderCode: _hexByte(bytes[0]),
-        icCardProviderCode: _hexBytes(bytes.sublist(4, 6)),
-        source: source,
+        chipProviderCode: formatHexByte(bytes[0]),
+        icCardProviderCode: compactMaskedHex(bytes.sublist(4, 6)),
         layout: ResetProviderLayout.providerBlockWithoutHighByte,
         byteOffset: 0,
       );
@@ -159,30 +158,6 @@ class ResetProviderParser {
       bytes[offset + 1] == 0x31 &&
       bytes[offset + 2] == 0x00;
 
-  static ResetProviderCandidate _candidate(
-    List<int> bytes,
-    int offset, {
-    required int chipOffset,
-    required int cardOffset,
-    required ResetProviderSource source,
-    required ResetProviderLayout layout,
-  }) => ResetProviderCandidate(
-    chipProviderCode: _hexBytes(bytes.sublist(chipOffset, chipOffset + 2)),
-    icCardProviderCode: _hexBytes(bytes.sublist(cardOffset, cardOffset + 2)),
-    source: source,
-    layout: layout,
-    byteOffset: offset,
-  );
-
-  /// A provider block is trusted at the start of the reset information or
-  /// inside a contactless 3B… ATR envelope; anything shifted into arbitrary
-  /// payload bytes stays uninterpreted.
-  static bool _plausibleBlockStart(List<int> bytes, int offset) {
-    if (offset == 0) return true;
-    if (bytes.isEmpty || bytes[0] != 0x3B) return false;
-    return offset <= 8;
-  }
-
   static List<int> _decodeHex(String? value) {
     if (value == null) return const [];
     final compact = value.replaceAll(RegExp(r'\s+'), '');
@@ -194,9 +169,4 @@ class ResetProviderParser {
   }
 
   static final _hexPattern = RegExp(r'^[0-9A-Fa-f]+$');
-
-  static String _hexBytes(List<int> bytes) => bytes.map(_hexByte).join();
-
-  static String _hexByte(int value) =>
-      (value & 0xFF).toRadixString(16).padLeft(2, '0').toUpperCase();
 }

@@ -10,12 +10,9 @@
       "city": "上海",
       "type": "交通联合卡",
       "valid": "2031-06",
-      "time": "09:41",
-      "place": "上海 交通联合",
       "when": "今天 09:41",
       "count": "交易 12 笔",
-      "face": "blue",
-      "faceImg": null
+      "face": "blue"
     },
     {
       "id": "shenzhen",
@@ -27,12 +24,9 @@
       "city": "深圳",
       "type": "交通联合卡",
       "valid": "2029-12",
-      "time": "昨天 20:12",
-      "place": "深圳 交通联合",
       "when": "昨天 20:12",
       "count": "交易 6 笔",
-      "face": "teal",
-      "faceImg": null
+      "face": "teal"
     },
     {
       "id": "suica",
@@ -44,12 +38,9 @@
       "city": "东京",
       "type": "FeliCa",
       "valid": "—",
-      "time": "10月20日 18:03",
-      "place": "东京 FeliCa",
       "when": "10月20日 18:03",
       "count": "交易 4 笔",
-      "face": "graphite",
-      "faceImg": null
+      "face": "graphite"
     },
     {
       "id": "octopus",
@@ -61,12 +52,9 @@
       "city": "香港",
       "type": "FeliCa",
       "valid": "—",
-      "time": "10月18日 09:12",
-      "place": "香港 FeliCa",
       "when": "10月18日 09:12",
       "count": "交易 2 笔",
-      "face": "amber",
-      "faceImg": null
+      "face": "amber"
     }
   ],
   "trips": [
@@ -307,118 +295,8 @@
   "raw": {
     "shanghai": {
       "sfi18": "0079000000000001900931010007006020261027084200",
-      "sfi1e": "030000310100070060010100020001000100000190000021CA202610270842003100451003654510FFFF",
-      "match": "310100070060"
-    },
-    "shenzhen": {
-      "sfi18": "00360000000000012C0944030007002120261026201200",
-      "sfi1e": "03000044030007002101110001001100020000012C00000C30202610262012004403451003654510FFFF",
-      "match": "440300070021"
+      "sfi1e": "030000310100070060010100020001000100000190000021CA202610270842003100451003654510FFFF"
     }
-  },
-  "rawFields": {
-    "sfi18": [
-      [
-        "record",
-        "Record No.",
-        0,
-        1,
-        "dec"
-      ],
-      [
-        "amount",
-        "Amount",
-        5,
-        8,
-        "hex"
-      ],
-      [
-        "type",
-        "Type",
-        9,
-        9,
-        "hex"
-      ],
-      [
-        "terminal",
-        "Terminal",
-        10,
-        15,
-        "BCD"
-      ],
-      [
-        "time",
-        "Timestamp",
-        16,
-        22,
-        "BCD"
-      ]
-    ],
-    "sfi1e": [
-      [
-        "type",
-        "Type",
-        0,
-        0,
-        "hex"
-      ],
-      [
-        "terminal",
-        "Terminal",
-        1,
-        8,
-        "BCD"
-      ],
-      [
-        "subtype",
-        "Subtype",
-        9,
-        9,
-        "hex"
-      ],
-      [
-        "station",
-        "Line & Station",
-        10,
-        16,
-        ""
-      ],
-      [
-        "amount",
-        "Amount",
-        17,
-        20,
-        "hex"
-      ],
-      [
-        "balance",
-        "Balance",
-        21,
-        24,
-        "hex"
-      ],
-      [
-        "time",
-        "Timestamp",
-        25,
-        31,
-        "BCD"
-      ],
-      [
-        "area",
-        "Area",
-        32,
-        33,
-        "BCD"
-      ],
-      [
-        "institution",
-        "Institution",
-        34,
-        41,
-        "hex"
-      ]
-    ]
   },
   "footprints": [
     {
@@ -485,123 +363,6 @@
       "y": 51
     }
   ],
-  "palettes": {
-    "blue": {
-      "name": "雾蓝",
-      "hue": 215,
-      "swatch": "#52769F",
-      "light": [
-        "#EDF4FD",
-        "#516D91",
-        "#D4E6FC",
-        "#2B4F7A",
-        "#C5DCF6",
-        "#52769F",
-        "#D2E2F5"
-      ],
-      "dark": [
-        "#26384F",
-        "#B7D2F3",
-        "#B7D2F3",
-        "#163254",
-        "#B7D2F3",
-        "#253D5B",
-        "#4A6280"
-      ]
-    },
-    "teal": {
-      "name": "青绿",
-      "hue": 170,
-      "swatch": "#396C61",
-      "light": [
-        "#E4F3ED",
-        "#2D6558",
-        "#CEE9DE",
-        "#174C40",
-        "#B4DCCB",
-        "#376C5A",
-        "#C8E1D6"
-      ],
-      "dark": [
-        "#203D34",
-        "#A4D6C2",
-        "#A4D6C2",
-        "#123A2D",
-        "#A4D6C2",
-        "#244B3D",
-        "#426B5B"
-      ]
-    },
-    "violet": {
-      "name": "藤紫",
-      "hue": 275,
-      "swatch": "#75618F",
-      "light": [
-        "#F1ECF8",
-        "#6B5684",
-        "#E5D9F2",
-        "#513969",
-        "#D9C8EB",
-        "#78608F",
-        "#DED4E9"
-      ],
-      "dark": [
-        "#3C304B",
-        "#D5BDEB",
-        "#D5BDEB",
-        "#3F2855",
-        "#D5BDEB",
-        "#503B63",
-        "#67537B"
-      ]
-    },
-    "rose": {
-      "name": "蔷薇",
-      "hue": 345,
-      "swatch": "#955E73",
-      "light": [
-        "#FBECEF",
-        "#8A5065",
-        "#F3D7E1",
-        "#6D344B",
-        "#E9C2D1",
-        "#965F74",
-        "#ECD3DC"
-      ],
-      "dark": [
-        "#4B2F3B",
-        "#EAB8CD",
-        "#EAB8CD",
-        "#572B3F",
-        "#EAB8CD",
-        "#623D4D",
-        "#795264"
-      ]
-    },
-    "amber": {
-      "name": "麦金",
-      "hue": 40,
-      "swatch": "#856733",
-      "light": [
-        "#F8F0DF",
-        "#78602F",
-        "#EEDFB9",
-        "#5F481C",
-        "#E3CFA0",
-        "#876B38",
-        "#E9DDBE"
-      ],
-      "dark": [
-        "#423823",
-        "#E1C58C",
-        "#E1C58C",
-        "#493810",
-        "#E1C58C",
-        "#55452B",
-        "#6B5A39"
-      ]
-    }
-  },
   "sources": [
     "全部来源",
     "0x18 交易",
@@ -1141,8 +902,7 @@
       204
     ],
     "generation": 1793065260,
-    "expired": false,
-    "acquiredAt": 1793065260
+    "expired": false
   },
   "qrExpired": {
     "raw": [
@@ -1642,8 +1402,7 @@
       204
     ],
     "generation": 1793064660,
-    "expired": true,
-    "acquiredAt": 1793065260
+    "expired": true
   },
   "expert": {
     "card": [

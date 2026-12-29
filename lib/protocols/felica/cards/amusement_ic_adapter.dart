@@ -200,13 +200,7 @@ class AmusementIcAdapter implements FelicaCardAdapter {
       return block;
     } on FelicaProtocolException catch (error) {
       statuses.add(
-        FelicaReadStatus(
-          stage: stage,
-          state: error.readState,
-          message: error.message,
-          rawResponse: error.raw,
-          transportFailure: error.transportFailure,
-        ),
+        statusWithEvidence(stage, error.readState, error.message, error),
       );
       rawBlocks.add(FelicaRawBlock(label: label, error: error.message));
       return null;

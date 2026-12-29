@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../domain/card_archive_document.dart';
 import 'app_database.dart';
+import 'src/archive_queries.dart';
 import 'archive_document_store.dart';
 
 typedef ArchiveDisplayKey = ({String id, String revision});
@@ -201,27 +202,23 @@ class ArchiveDisplayIndex {
       (id: row.read<String>('card_id'), revision: row.read<String>('revision'));
 
   Future<bool> isCurrent(ArchiveDisplayKey key) async =>
-      await db
-          .customSelect(
-            'SELECT 1 FROM archive_display_index WHERE card_id=? AND revision=?',
-            variables: [Variable(key.id), Variable(key.revision)],
-          )
-          .getSingleOrNull() !=
+      await db.archiveRow(
+        'SELECT 1 FROM archive_display_index WHERE card_id=? AND revision=?',
+        [Variable(key.id), Variable(key.revision)],
+      ) !=
       null;
 
   Future<ArchiveDisplaySource?> source(ArchiveDisplayKey key) async {
-    final row = await db
-        .customSelect(
-          '''
+    final row = await db.archiveRow(
+      '''
       SELECT s.card_fingerprint, d.payload_json
       FROM archive_display_index v
       JOIN archive_documents d ON d.card_id=v.card_id
       JOIN saved_cards s ON s.id=v.card_id
       WHERE v.card_id=? AND v.revision=? AND d.dirty=0 AND v.format<>$format
     ''',
-          variables: [Variable(key.id), Variable(key.revision)],
-        )
-        .getSingleOrNull();
+      [Variable(key.id), Variable(key.revision)],
+    );
     if (row == null) return null;
     return (
       key: key,
@@ -283,47 +280,33 @@ class ArchiveDisplayIndex {
       ) END
   ''';
 
+  // Project just the requested columns, especially when reading a header.
+  Future<QueryRow?> _eligibleRow(
+    String columns,
+    String id, [
+    String? revision,
+  ]) => db.archiveRow(
+    '''
+        SELECT $columns FROM archive_display_index v
+        JOIN saved_cards s ON s.id=v.card_id
+        WHERE v.card_id=? AND ${revision == null ? '' : 'v.revision=? AND '}$_eligible
+        ''',
+    [Variable(id), if (revision != null) Variable(revision)],
+  );
+
   Future<String?> header(String id) async {
-    final row = await db
-        .customSelect(
-          '''
-      SELECT v.header FROM archive_display_index v
-      JOIN saved_cards s ON s.id=v.card_id
-      WHERE v.card_id=? AND $_eligible
-    ''',
-          variables: [Variable(id)],
-        )
-        .getSingleOrNull();
+    final row = await _eligibleRow('v.header', id);
     return row?.readNullable<String>('header');
   }
 
   Future<ArchiveDisplayEntry?> read(String id) async {
-    final row = await db
-        .customSelect(
-          '''
-      SELECT v.card_id, v.revision, v.body FROM archive_display_index v
-      JOIN saved_cards s ON s.id=v.card_id
-      WHERE v.card_id=? AND $_eligible
-    ''',
-          variables: [Variable(id)],
-        )
-        .getSingleOrNull();
+    final row = await _eligibleRow('v.card_id, v.revision, v.body', id);
     if (row == null) return null;
     return (key: _key(row), body: row.read<Uint8List>('body'));
   }
 
   Future<bool> matches(ArchiveDisplayKey key) async =>
-      await db
-          .customSelect(
-            '''
-        SELECT 1 FROM archive_display_index v
-        JOIN saved_cards s ON s.id=v.card_id
-        WHERE v.card_id=? AND v.revision=? AND $_eligible
-      ''',
-            variables: [Variable(key.id), Variable(key.revision)],
-          )
-          .getSingleOrNull() !=
-      null;
+      await _eligibleRow('1', key.id, key.revision) != null;
 
   /// Most reports need just this one statement, including mixed wallets
   /// with small unindexed documents. Materialize only the decision per ID,

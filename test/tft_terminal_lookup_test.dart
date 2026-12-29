@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
@@ -16,36 +14,41 @@ import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 
+import 'support/reference_storage.dart';
 import 'support/test_database.dart';
 import 'support/tu_scenario.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  AppDependencies tftApp(AssetBundle bundle) {
+    final app = AppDependencies(
+      channel: _TftReader(),
+      bundle: bundle,
+      database: testDatabase(),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(app.dispose);
+    return app;
+  }
+
   for (final raw in ['["类型","线路"]', '["类型","线路",null]', '{"x":']) {
     test('只安装 TU 时畸形终端附加值不影响读卡，保留独立站名列和余额 $raw', () async {
-      final temp = Directory.systemTemp.createTempSync('trafarch-tft-');
-      const channel = MethodChannel('plugins.flutter.io/path_provider');
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(channel, (_) async => temp.path);
-      addTearDown(() {
-        messenger.setMockMethodCallHandler(channel, null);
-        temp.deleteSync(recursive: true);
-      });
+      useTemporarySupport('trafarch-tft-');
       final fixture = stationScenario((data) {
         data.add(
-          '6510', '000100212401', 'M0.b.a', '原始线路', '原始站名',
+          '6510',
+          '000100212401',
+          'M0.b.a',
+          '原始线路',
+          '原始站名',
           kind: 'bus',
           rawValueJson: raw,
         );
       });
-      final app = AppDependencies(
-        channel: _TftReader(),
-        bundle: StationPackageBundle(rootBundle, {'TU': fixture.packages['TU']!}),
-        database: testDatabase(),
-        settingsStore: MemorySettingsStore(),
+      final app = tftApp(
+        StationPackageBundle(rootBundle, {'TU': fixture.packages['TU']!}),
       );
-      addTearDown(app.dispose);
       await app.scan.scanOnce();
       final knowledge = app.knowledgeBase!;
       expect(knowledge.packageHashes, contains('TU'));
@@ -54,12 +57,14 @@ void main() {
       final capture = app.completedCardCapture!;
       expect(capture.balanceFen, 1000);
       final snapshot = CardSessionSnapshot.decode(capture.sessionDataJson!)!;
-      final trips = (snapshot.extensions['localCardTrips'] as Map)['records'] as List;
+      final trips =
+          (snapshot.extensions['localCardTrips'] as Map)['records'] as List;
       expect(trips, hasLength(3));
       expect(trips.first['terminalStation'], '原始站名');
       expect(trips.first['balanceDelta'], -336);
       final match = knowledge.tuLookup!.resolveBasic(
-        city: '6510', terminal: '000100212401',
+        city: '6510',
+        terminal: '000100212401',
       );
       expect(match.lineName, '原始线路');
       expect(match.entry!.rawValueJson, raw);
@@ -78,25 +83,13 @@ void main() {
     },
   );
   test('TFT scan freezes BRT station, count-purse bus and unknown terminal independently', () async {
-    final temp = Directory.systemTemp.createTempSync('trafarch-tft-');
-    const channel = MethodChannel('plugins.flutter.io/path_provider');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (_) async => temp.path);
-    addTearDown(() {
-      messenger.setMockMethodCallHandler(channel, null);
-      temp.deleteSync(recursive: true);
-    });
-    final app = AppDependencies(
-      channel: _TftReader(),
-      bundle: stationScenario(
+    useTemporarySupport('trafarch-tft-');
+    final app = tftApp(
+      stationScenario(
         (data) =>
             data.add('6510', '000100212401', 'M0.b.a', '', '测试站', kind: 'bus'),
       ),
-      database: testDatabase(),
-      settingsStore: MemorySettingsStore(),
     );
-    addTearDown(app.dispose);
     await app.scan.scanOnce();
     final snapshot = CardSessionSnapshot.decodeResult(
       app.completedCardCapture!.sessionDataJson!,

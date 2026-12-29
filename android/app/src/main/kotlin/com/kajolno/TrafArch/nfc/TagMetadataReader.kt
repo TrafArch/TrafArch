@@ -26,7 +26,7 @@ internal fun TagTechnology.connectChecked(reuse: Boolean = false): Boolean {
 
 /** Metadata and the existing best-effort probes, called only by the session I/O worker. */
 internal class TagMetadataReader {
-    fun read(tag: Tag, access: SessionTagAccess, preferFelica: Boolean = false): TagDiscovery {
+    fun read(tag: Tag, access: SessionTagAccess, preferFelica: Boolean): TagDiscovery {
         access.checkActive()
         val issues = mutableListOf<Map<String, String?>>()
         val uid = tag.id?.toHex() ?: ""
@@ -196,7 +196,7 @@ internal class TagMetadataReader {
         val cardType = identifyCardType(atqa, sak, techs, connected)
         val atsDescription = describeHistoricalBytes(historicalBytes)
 
-        val map = hashMapOf<String, Any?>(
+        val map = hashMapOf(
             "uid" to uid,
             "technologies" to techs,
             "atqa" to atqa,
@@ -291,10 +291,9 @@ internal class TagMetadataReader {
     private fun describeHistoricalBytes(bytesHex: String?): String? {
         val bytes = bytesHex?.split(" ")?.mapNotNull { it.toIntOrNull(16) } ?: return null
         if (bytes.isEmpty()) return null
-        val category = bytes[0]
-        val categoryDesc = when {
-            category == 0x00 -> "状态字节对"
-            category == 0x80 -> "国家/发卡方信息"
+        val categoryDesc = when (val category = bytes[0]) {
+            0x00 -> "状态字节对"
+            0x80 -> "国家/发卡方信息"
             else -> String.format(Locale.US, "类别 0x%02X", category)
         }
         return "历史字节 ${bytes.size} 字节（$categoryDesc；ATS 的 TL/T0 不可见）"

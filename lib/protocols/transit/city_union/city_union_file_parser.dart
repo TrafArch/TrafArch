@@ -1,4 +1,5 @@
 import 'city_union_models.dart';
+import 'cj_t331_fields.dart' as cj;
 import 'cj_t331_public_info_parser.dart';
 import 'cj_t331_wallet_local_consumption_parser.dart';
 import 'cj_t331_wallet_recharge_parser.dart';
@@ -50,33 +51,21 @@ class CityUnionFileParser {
     required CityUnionTransactionKind kind,
     required int recordNumber,
   }) {
-    if (kind == CityUnionTransactionKind.recharge) {
-      return CjT331WalletRechargeParser.parseRecord(
-        data,
-        sourceSfi: sfi,
-        recordNumber: recordNumber,
-      );
-    }
-    final record = CjT331WalletLocalConsumptionParser.parseRecord(
+    // 异地消费沿用表 7 的字段说明，保留实读 SFI 和独立交易角色。
+    return cj.parseWalletRecord(
       data,
+      sfi: kind == CityUnionTransactionKind.recharge
+          ? CityUnionFileIds.walletRecharge
+          : CityUnionFileIds.walletLocalConsumption,
       sourceSfi: sfi,
       recordNumber: recordNumber,
-    );
-    if (kind == CityUnionTransactionKind.consumption) return record;
-    return CjT331WalletOfflineTransaction(
-      sourceSfi: sfi,
-      recordNumber: recordNumber,
-      sequence: record.sequence,
-      sequenceHex: record.sequenceHex,
-      reservedHex: record.reservedHex,
-      amountRaw: record.amountRaw,
-      amountHex: record.amountHex,
-      transactionType: record.transactionType,
-      terminalNumber: record.terminalNumber,
-      transactionDate: record.transactionDate,
-      transactionTime: record.transactionTime,
-      fields: record.fields,
-      rawHex: record.rawHex,
+      create: switch (kind) {
+        CityUnionTransactionKind.recharge => CjT331WalletRecharge.new,
+        CityUnionTransactionKind.consumption =>
+          CjT331WalletLocalConsumption.new,
+        CityUnionTransactionKind.foreignConsumption =>
+          CjT331WalletOfflineTransaction.new,
+      },
     );
   }
 

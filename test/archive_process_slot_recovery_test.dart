@@ -3,10 +3,11 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
-import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
+
+import 'support/archive_captures.dart';
+import 'support/hex_fixture.dart';
 
 // Operation evidence only; no card identity files or card numbers.
 const _aid = 'A000000632010105';
@@ -33,10 +34,7 @@ void main() {
           reliableCapture: reliableCapture,
         );
         final history = _history([payload]);
-        final projection = presentArchiveTrips(
-          history.records,
-          onDiagnostics: (_) {},
-        );
+        final projection = projectRecordsOnly(history);
         final events = [
           for (final entry in projection.entries) entry.journeyEvent!,
         ];
@@ -78,10 +76,7 @@ void main() {
     final history = _history([
       _shanghaiPayload(withTransactions: true, physicalFrames: false),
     ]);
-    final projection = presentArchiveTrips(
-      history.records,
-      onDiagnostics: (_) {},
-    );
+    final projection = projectRecordsOnly(history);
     final journey = projectJourneys([
       for (final entry in projection.entries) entry.journeyEvent!,
     ]).single;
@@ -171,16 +166,16 @@ void main() {
     '其他传输': () => [_select(0), _read(1, transport: 'nfc-f')],
     '错误状态字': () => [
       _select(0),
-      _read(1, response: [..._bytes(_raw), 0x6A, 0x83]),
+      _read(1, response: [...fromHex(_raw), 0x6A, 0x83]),
     ],
     '交换失败即使残留成功字节': () => [_select(0), _read(1, errorCode: 'TAG_LOST')],
     '响应不足48字节': () => [
       _select(0),
-      _read(1, response: [..._bytes(_raw).take(47), 0x90, 0]),
+      _read(1, response: [...fromHex(_raw).take(47), 0x90, 0]),
     ],
     '成功但原始码不同': () => [
       _select(0),
-      _read(1, response: [..._bytes(_differentRaw), 0x90, 0]),
+      _read(1, response: [...fromHex(_differentRaw), 0x90, 0]),
     ],
     '其他SFI': () => [
       _select(0),
@@ -200,13 +195,13 @@ void main() {
     ],
     '兼容TLV包装不能以子项顺序假装物理槽位': () => [
       _select(0),
-      _read(1, response: [0x70, 0x30, ..._bytes(_raw), 0x90, 0]),
+      _read(1, response: [0x70, 0x30, ...fromHex(_raw), 0x90, 0]),
     ],
     '同槽重复成功读取': () => [_select(0), _read(1), _read(2)],
     '同槽成功但原始码冲突': () => [
       _select(0),
       _read(1),
-      _read(2, response: [..._bytes(_differentRaw), 0x90, 0]),
+      _read(2, response: [...fromHex(_differentRaw), 0x90, 0]),
     ],
     '相同HEX位于两个成功物理槽位': () => [
       _select(0),
@@ -278,10 +273,7 @@ void main() {
     final history = _history([
       _payload(_frames(), cycleRaws: [_raw, _raw]),
     ]);
-    final projection = presentArchiveTrips(
-      history.records,
-      onDiagnostics: (_) {},
-    );
+    final projection = projectRecordsOnly(history);
     expect(
       projection.entries.every(
         (entry) => entry.journeyEvent!.processPositions.isEmpty,
@@ -302,7 +294,7 @@ void main() {
             _payload(
               [
                 _select(0),
-                _read(1, response: [..._bytes(raw), 0x90, 0]),
+                _read(1, response: [...fromHex(raw), 0x90, 0]),
               ],
               cycleRaws: [raw],
             ),
@@ -327,7 +319,7 @@ Map<String, dynamic> _select(
   List<int> response = const [0x90, 0],
 }) => _frame(
   index,
-  [cla, 0xA4, 4, 0, aid.length ~/ 2, ..._bytes(aid), 0],
+  [cla, 0xA4, 4, 0, aid.length ~/ 2, ...fromHex(aid), 0],
   response,
   session: session,
 );
@@ -342,7 +334,7 @@ Map<String, dynamic> _read(
 }) => _frame(
   index,
   command,
-  response ?? [..._bytes(_raw), 0x90, 0],
+  response ?? [...fromHex(_raw), 0x90, 0],
   session: session,
   transport: transport,
   errorCode: errorCode,
@@ -412,22 +404,11 @@ String _payload(
   'futureEnvelope': {'raw': '001000'},
 });
 
-ArchiveHistoryResult _history(List<String> payloads) => ArchiveHistory.project(
-  ArchiveRows(
-    card: _card,
-    batches: [
-      for (var index = 0; index < payloads.length; index++)
-        CardReadBatch(
-          id: 'batch-$index',
-          cardId: _card.id,
-          cardFingerprint: _card.cardFingerprint,
-          readAt: index + 1,
-          parseVersion:
-              (jsonDecode(payloads[index]) as Map)['parseVersion'] as int,
-          payloadJson: payloads[index],
-        ),
-    ],
-  ),
+ArchiveHistoryResult _history(List<String> payloads) => historyFromCaptures(
+  _card,
+  payloads,
+  prefix: 'batch',
+  versionAt: (i) => (jsonDecode(payloads[i]) as Map)['parseVersion'] as int,
 );
 
 String _shanghaiPayload({
@@ -436,7 +417,7 @@ String _shanghaiPayload({
   bool physicalFrames = true,
 }) {
   Map<String, dynamic> cycle(String raw) {
-    final record = const TUnionProcessParser().parseCycleTrip(_bytes(raw))!;
+    final record = const TUnionProcessParser().parseCycleTrip(fromHex(raw))!;
     return {
       'typeCode': record.typeCode,
       'terminalId': record.terminalId,
@@ -511,12 +492,12 @@ String _shanghaiPayload({
         _read(
           1,
           command: [0, 0xB2, 1, 0xF4, 0],
-          response: [..._bytes(_shanghaiExit), 0x90, 0],
+          response: [...fromHex(_shanghaiExit), 0x90, 0],
         ),
         _read(
           2,
           command: [0, 0xB2, 2, 0xF4, 0],
-          response: [..._bytes(_shanghaiEntry), 0x90, 0],
+          response: [...fromHex(_shanghaiEntry), 0x90, 0],
         ),
       ],
       for (var index = 0; index < cycles.length; index++)
@@ -542,18 +523,10 @@ String _shanghaiPayload({
 }
 
 Map<String, int> _positions(ArchiveHistoryResult history) =>
-    presentArchiveTrips(
-      history.records,
-      onDiagnostics: (_) {},
-    ).entries.single.journeyEvent!.processPositions;
+    projectRecordsOnly(history).entries.single.journeyEvent!.processPositions;
 
 Map<dynamic, dynamic> _recordEvidence(ArchiveHistoryRecord record) =>
     (record.sources.single.provenance as Map)['record'] as Map;
-
-List<int> _bytes(String hex) => [
-  for (var index = 0; index < hex.length; index += 2)
-    int.parse(hex.substring(index, index + 2), radix: 16),
-];
 
 const _card = SavedCard(
   id: 'slot-test-card',

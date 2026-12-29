@@ -58,11 +58,7 @@ StationMatch resolveTuCycleStation({
   for (final item in [
     ...source.evidence,
     ...station.evidence,
-    StationMatchEvidence(
-      sourceField: entry.sourceField ?? '',
-      sourceKey: entry.sourceKey ?? entry.code,
-      rawValueJson: entry.rawValueJson,
-    ),
+    entry.evidence,
   ]) {
     if (seen.add((item.sourceField, item.sourceKey, item.rawValueJson))) {
       evidence.add(item);

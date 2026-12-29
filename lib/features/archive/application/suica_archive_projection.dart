@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../../protocols/felica/felica_hex.dart';
 import '../../../protocols/felica/parsers/suica_record_parser.dart';
 import '../domain/archive_context.dart';
+import '../../transit_analysis/src/transaction_order.dart';
 import '../../trips/suica_trip_presenter.dart';
 import 'archive_history.dart';
 
@@ -126,23 +127,9 @@ SuicaArchiveProjection projectSuicaArchive(ArchiveHistoryResult history) {
       );
     }
   }
-  final indexed = records.values.indexed.toList();
-  indexed.sort((a, b) {
-    final at = _capturedCivilDate(a.$2);
-    final bt = _capturedCivilDate(b.$2);
-    if (at != null && bt != null) {
-      final order = bt.compareTo(at);
-      if (order != 0) return order;
-    } else if (at != null || bt != null) {
-      return at != null ? -1 : 1;
-    }
-    // Railway records contain a date but no clock time. Their placeholder
-    // midnight cannot order them against shopping records with minute clocks.
-    // Preserve the capture's newest-first stream within each civil date.
-    return a.$1.compareTo(b.$1);
-  });
   return SuicaArchiveProjection(
-    records: List.unmodifiable(indexed.map((entry) => entry.$2)),
+    // Railway records have no clock. Preserve capture order within a civil day.
+    records: newestTransactions(records.values, _capturedCivilDate),
     issues: List.unmodifiable(issues),
     hasCaptures: hasCaptures,
     hasHistoryObservation: hasHistoryObservation,

@@ -8,6 +8,7 @@ import '../domain/card_fingerprint.dart';
 import '../domain/card_session_snapshot.dart';
 import '../domain/card_types.dart';
 import '../domain/pending_card_save.dart';
+import 'src/capture_evidence.dart';
 
 /// Captures parsed fields and frozen display without replaying or rematching.
 PendingCardSave? captureSuicaArchive(
@@ -110,42 +111,11 @@ PendingCardSave? captureSuicaArchive(
               'errorMessage': wallet.errorMessage,
             },
         ],
-        'statuses': [
-          for (final status in card.statuses)
-            {
-              'stage': status.stage,
-              'state': status.state.name,
-              'message': status.message,
-              'rawResponse': status.rawResponse,
-              'failure': status.transportFailure?.toString(),
-            },
-        ],
+        'statuses': archiveFelicaStatuses(card),
       },
     },
     rawEvidence: [
-      for (final issue in metadataIssues)
-        {
-          'kind': 'native_metadata_issue',
-          'sessionId': attemptId,
-          ...issue.toJson(),
-        },
-      for (final frame in frames) frame.toJson(),
-      for (final frame in card.frames)
-        {
-          'kind': 'felica_frame',
-          'stage': frame.stage,
-          'command': frame.command,
-          'response': frame.response,
-          'error': frame.error?.toString(),
-          'failure': frame.transportFailure?.toString(),
-        },
-      for (final block in card.rawBlocks)
-        {
-          'kind': 'felica_block',
-          'label': block.label,
-          'bytes': block.bytes,
-          'error': block.error,
-        },
+      ...archiveEvidence(attemptId, frames, metadataIssues, felica: card),
       for (final tx in card.transactions)
         {
           'kind': 'suica_history',

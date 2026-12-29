@@ -1,3 +1,4 @@
+import '../../../protocols/bytes.dart' show compactHex;
 import '../../../protocols/felica/protocol/felica_response.dart';
 import '../../../protocols/transit/card_parser.dart';
 import '../../../protocols/transit/city_union/city_union_models.dart';
@@ -7,6 +8,7 @@ import '../../../protocols/transit/tunion/tunion_reader.dart';
 import '../../../shared/diagnostics/raw_data_category.dart';
 import '../domain/card_read_outcome.dart';
 import 'macau_diagnostic_fields.dart';
+import 'src/diagnostic_fields.dart';
 
 /// Freeze decoder-owned fields while the acquisition result is still alive.
 /// No current parser or reference data is consulted when an old log is exported.
@@ -58,12 +60,8 @@ Iterable<Map<String, Object?>> captureResponseFields(
   }
 }
 
-String _hex(List<int> bytes) =>
-    bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
 String _compact(String? value) =>
     (value ?? '').replaceAll(RegExp(r'\s'), '').toUpperCase();
-bool _sameHex(List<int> bytes, String? hex) =>
-    hex != null && _hex(bytes) == _compact(hex);
 Map<String, Object?> _decoded(
   String parser,
   Map<String, Object?> fields, {
@@ -85,34 +83,36 @@ Map<String, Object?>? _transit(
   final directory = _compact(frame['selectedDirectory'] as String?);
   final tu = aid == 'A000000632010105';
   final cu = aid == 'A00000000386980701';
+  final ins = command.length < 4 ? null : command[1];
+  final binaryStart = ins == 0xB0 && command[3] == 0;
+  late final bodyHex = compactHex(body);
+  late final commandHex = compactHex(command);
+  bool sameBody(String? value) => value != null && bodyHex == _compact(value);
   if (cu) {
-    final matches = card.cityUnionFiles
+    final file = card.cityUnionFiles
         .where(
           (file) =>
               file.sfi == sfi &&
-              _sameHex(body, file.rawHex) &&
+              sameBody(file.rawHex) &&
               (file is! CityUnionWalletTransaction ||
                   file.recordNumber == coordinate.recordNumber),
         )
-        .toList();
-    if (matches.length == 1) {
-      final file = matches.single;
-      return _decoded(
-        CardParserIds.cityUnion,
-        file.toJson(),
-        state: file.fields.isEmpty
-            ? 'unparsed'
-            : file.errors.isEmpty
-            ? 'decoded'
-            : 'partial',
-      );
-    }
-    return null;
+        .singleOrNull;
+    if (file == null) return null;
+    return _decoded(
+      CardParserIds.cityUnion,
+      file.toJson(),
+      state: file.fields.isEmpty
+          ? 'unparsed'
+          : file.errors.isEmpty
+          ? 'decoded'
+          : 'partial',
+    );
   }
   if (tu && CardParserIds.isTUnionFamily(card.parserId)) {
     // Only whole transparent files use these layouts; offset/chained chunks
     // cannot be interpreted as complete files.
-    if (command.length >= 4 && command[1] == 0xB0 && command[3] == 0) {
+    if (binaryStart) {
       if (sfi == 0x15 && body.length >= 30 ||
           sfi == 0x16 && body.length >= 55 ||
           sfi == 0x17 && body.length >= 11) {
@@ -124,19 +124,16 @@ Map<String, Object?>? _transit(
         return _decoded(card.parserId, _tuInfo(info, sfi!));
       }
     }
-    final processes = card.transitProcessRecords
+    final readRecord = ins == 0xB2 && (command[3] & 7) == 4;
+    final record = card.transitProcessRecords
         .where(
           (r) =>
               r.sfi == sfi &&
               r.recordNumber == coordinate.recordNumber &&
-              _sameHex(body, r.rawHex),
+              sameBody(r.rawHex),
         )
-        .toList();
-    if (command.length > 3 &&
-        command[1] == 0xB2 &&
-        (command[3] & 7) == 4 &&
-        processes.length == 1) {
-      final record = processes.single;
+        .singleOrNull;
+    if (readRecord && record != null) {
       return _decoded(
         card.parserId,
         processFields(record),
@@ -147,35 +144,28 @@ Map<String, Object?>? _transit(
             : 'unparsed',
       );
     }
-    final transactions = card.transactions
+    final tx = card.transactions
         .where(
           (r) =>
               sfi == 0x18 &&
               r.recordNumber == coordinate.recordNumber &&
-              _sameHex(body, r.rawHex),
+              sameBody(r.rawHex),
         )
-        .toList();
-    if (command.length > 3 &&
-        command[1] == 0xB2 &&
-        (command[3] & 7) == 4 &&
-        transactions.length == 1) {
-      final r = transactions.single;
+        .singleOrNull;
+    if (readRecord && tx != null) {
       return _decoded(card.parserId, {
-        'sequence': r.sequence,
-        'overdraftLimitFen': r.overdraftLimitFen,
-        'amountFen': r.amountFen,
-        'typeCode': r.rawType,
-        'typeName': r.typeName,
-        'terminalId': r.terminalId,
-        'time': r.time.toIso8601String(),
+        'sequence': tx.sequence,
+        'overdraftLimitFen': tx.overdraftLimitFen,
+        'amountFen': tx.amountFen,
+        'typeCode': tx.rawType,
+        'typeName': tx.typeName,
+        'terminalId': tx.terminalId,
+        'time': tx.time.toIso8601String(),
       });
     }
     // Same pure numeric decoder as the TU reader. Do not infer currency or
     // conflate the separate overdraft observation with wallet balance.
-    if (command.length >= 4 &&
-        command[1] == 0x5C &&
-        body.length == 4 &&
-        command[2] == 0) {
+    if (ins == 0x5C && body.length == 4 && command[2] == 0) {
       final value = body.fold<int>(0, (v, b) => (v << 8) | b);
       return _decoded(card.parserId, {
         'balanceFen': value,
@@ -184,7 +174,7 @@ Map<String, Object?>? _transit(
     }
     return null;
   }
-  if (tu || cu) return null;
+  if (tu) return null;
   final appId = switch ((directory, aid)) {
     ('1001', _) when stage == 'DF 1001' => 'df1001',
     ('3F00', '') when stage == 'DF 1001' => 'df1001',
@@ -233,12 +223,12 @@ Map<String, Object?>? _transit(
       .where(
         (r) =>
             (r.rawBody ?? r.response) != null &&
-            _sameHex(body, _hex((r.rawBody ?? r.response)!)) &&
+            bodyHex == compactHex((r.rawBody ?? r.response)!) &&
             (r.directory != '1002' || directory == '1002') &&
             (r.directory != 'TFT' || directory != '1002') &&
             (r.commandHex != null ||
                 r.recordNumber > 0 && r.fileSelector > 0) &&
-            (r.commandHex == null || _compact(r.commandHex) == _hex(command)) &&
+            (r.commandHex == null || _compact(r.commandHex) == commandHex) &&
             (r.recordNumber == 0 ||
                 r.recordNumber == coordinate.recordNumber) &&
             (r.fileSelector == 0 ||
@@ -255,9 +245,8 @@ Map<String, Object?>? _transit(
       return _decoded('macau', macauTransactionFields(records.single));
     }
     if (command.length == 5 &&
-        _hex(command.sublist(0, 4)) == '805C0002' &&
-        _sameHex(
-          body,
+        compactHex(command.sublist(0, 4)) == '805C0002' &&
+        sameBody(
           (slots['macau.balanceUnitsHex'] ?? slots['macau.invalidBalanceHex'])
               as String?,
         )) {
@@ -272,7 +261,7 @@ Map<String, Object?>? _transit(
         command[2] == 0x95 &&
         command[3] == 0 &&
         local.info.rawInfo != null &&
-        _sameHex(body, _hex(local.info.rawInfo!))) {
+        bodyHex == compactHex(local.info.rawInfo!)) {
       return _decoded('macau', macauInfoFields(local));
     }
     return null;
@@ -283,52 +272,44 @@ Map<String, Object?>? _transit(
   final slots = local.extras.slots;
   if (local.info.isSZT &&
       aid == '5041592E535A54' &&
-      _hex(command) == '805C000204' &&
+      commandHex == '805C000204' &&
       body.length == 4 &&
       slots['szt.balanceRaw'] is List &&
-      _hex(body) == _hex((slots['szt.balanceRaw'] as List).cast<int>()) &&
+      bodyHex == compactHex((slots['szt.balanceRaw'] as List).cast<int>()) &&
       local.info.observedBalance != null) {
     return _decoded(parser, {
       'balanceFen': local.info.observedBalance,
       'encoding': slots['szt.balanceEncoding'],
-      'rawHex': _hex(body),
+      'rawHex': bodyHex,
       'unsignedHexFen': slots['szt.balanceHexFen'],
       'bcdCandidateFen': slots['szt.balanceBcdFen'],
       'bit31': slots['szt.balanceBit31'],
     });
   }
   if (local.info.isBmac) {
-    if (command.length >= 4 && command[1] == 0xB0 && command[3] == 0) {
-      if (_sameHex(body, slots['bmac.basicRaw'] as String?)) {
+    if (binaryStart) {
+      if (sameBody(slots['bmac.basicRaw'] as String?)) {
         return _decoded(parser, {
           'overdraftRaw': slots['bmac.overdraftRaw'],
           'transactionCount': slots['bmac.transactionCount'],
         });
       }
-      if (_sameHex(body, slots['bmac.busRaw'] as String?)) {
+      if (sameBody(slots['bmac.busRaw'] as String?)) {
         return _decoded(parser, {'bus': slots['bmac.bus']});
       }
     }
-    if (command.length >= 4 &&
-        command[1] == 0x5C &&
-        _sameHex(body, slots['bmac.balanceRaw'] as String?)) {
-      return _decoded(parser, {
-        'balanceMinorUnits': local.info.observedBalance,
-        'currency': local.info.currencyCode,
-      });
+    if (ins == 0x5C && sameBody(slots['bmac.balanceRaw'] as String?)) {
+      return _decoded(parser, localBalanceFields(local));
     }
     final recharges = (slots['bmac.recharges'] as List? ?? const [])
         .where(
           (r) =>
               r is Map &&
               r['recordNumber'] == coordinate.recordNumber &&
-              _sameHex(body, r['rawHex'] as String?),
+              sameBody(r['rawHex'] as String?),
         )
         .toList();
-    if (command.length >= 4 &&
-        command[1] == 0xB2 &&
-        command[3] == 0x9C &&
-        recharges.length == 1) {
+    if (ins == 0xB2 && command[3] == 0x9C && recharges.length == 1) {
       return _decoded(
         parser,
         Map<String, Object?>.from(recharges.single as Map),
@@ -336,19 +317,14 @@ Map<String, Object?>? _transit(
     }
   }
   if (local.info.isLNT &&
-      command.length >= 4 &&
-      command[1] == 0x5C &&
+      ins == 0x5C &&
       slots['lnt.balanceRaw'] is List &&
-      _hex(body) == _hex((slots['lnt.balanceRaw'] as List).cast<int>())) {
-    return _decoded(parser, {
-      'balanceMinorUnits': local.info.observedBalance,
-      'currency': local.info.currencyCode,
-    });
+      bodyHex == compactHex((slots['lnt.balanceRaw'] as List).cast<int>())) {
+    return _decoded(parser, localBalanceFields(local));
   }
-  if (command.length >= 4 &&
-      command[1] == 0xB0 &&
+  if (ins == 0xB0 &&
       local.info.rawInfo != null &&
-      _sameHex(body, _hex(local.info.rawInfo!))) {
+      bodyHex == compactHex(local.info.rawInfo!)) {
     final info = local.info;
     return _decoded(parser, {
       'cardNumber': info.cardNumber,
@@ -492,6 +468,8 @@ Map<String, Object?>? _felica(
 ) {
   final parsed = FelicaResponse.parse(response);
   if (command.length < 2 || parsed.code != command[1] + 1) return null;
+  late final commandHex = compactHex(command);
+  late final responseHex = compactHex(response);
   final card = result.card.systemResults.isEmpty
       ? result.card
       : result.card.systemResults.values
@@ -499,48 +477,38 @@ Map<String, Object?>? _felica(
               (system) => system.frames.any(
                 (frame) =>
                     frame.response != null &&
-                    _hex(frame.command) == _hex(command) &&
-                    _hex(frame.response!) == _hex(response),
+                    compactHex(frame.command) == commandHex &&
+                    compactHex(frame.response!) == responseHex,
               ),
             )
             .singleOrNull;
   if (card == null ||
-      card.idm != null && _compact(card.idm) != _hex(parsed.idm)) {
+      card.idm != null && _compact(card.idm) != compactHex(parsed.idm)) {
     return null;
   }
   // Product data needs a proven block association; retain protocol header for
   // other frames rather than guessing a product field from a byte offset.
+  final readBlocks =
+      parsed.code == 7 &&
+      response.length >= 13 &&
+      response[10] == 0 &&
+      response[11] == 0 &&
+      response.length == 13 + response[12] * 16;
+  late final blocks = {
+    for (var offset = 13; offset + 16 <= response.length; offset += 16)
+      compactHex(response.sublist(offset, offset + 16)),
+  };
   return _decoded('felica.${card.cardProductType.name}', {
     'responseCode': parsed.code,
-    'idm': _hex(parsed.idm),
-    'payloadHex': _hex(parsed.data),
+    'idm': compactHex(parsed.idm),
+    'payloadHex': compactHex(parsed.data),
     'records': [
-      for (final tx in card.transactions)
-        if (parsed.code == 7 &&
-            response.length >= 13 &&
-            response[10] == 0 &&
-            response[11] == 0 &&
-            response.length == 13 + response[12] * 16 &&
-            tx.decoded &&
-            _compact(tx.rawHex).length == 32 &&
-            [
-              for (
-                var offset = 13;
-                offset + 16 <= response.length;
-                offset += 16
-              )
-                _hex(response.sublist(offset, offset + 16)),
-            ].contains(_compact(tx.rawHex)))
-          {
-            'sequence': tx.sequence,
-            'time': tx.time?.toIso8601String(),
-            'amountMinorUnits': tx.amountMinorUnits,
-            'currency': tx.currency,
-            'type': tx.type,
-            'locationCode': tx.locationCode,
-            'amountIsBalance': tx.amountIsBalance,
-            if (tx.suica != null) 'suica': tx.suica!.toJson(),
-          },
+      if (readBlocks)
+        for (final tx in card.transactions)
+          if (tx.decoded &&
+              _compact(tx.rawHex).length == 32 &&
+              blocks.contains(_compact(tx.rawHex)))
+            felicaTransactionFields(tx, parserRecord: false),
     ],
   });
 }

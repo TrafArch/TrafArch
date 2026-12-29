@@ -50,18 +50,7 @@ abstract final class FelicaCommand {
   static List<int> requestService({
     required List<int> idm,
     required List<int> serviceCodes,
-  }) {
-    _requireIdm(idm);
-    if (serviceCodes.isEmpty || serviceCodes.length > 0xFF) {
-      throw ArgumentError('服务码数量非法：${serviceCodes.length}');
-    }
-    return frame([
-      FelicaCommandCode.requestService,
-      ...idm,
-      serviceCodes.length,
-      for (final code in serviceCodes) ...[code & 0xFF, (code >> 8) & 0xFF],
-    ]);
-  }
+  }) => _serviceCommand(idm, serviceCodes);
 
   /// Read Without Encryption。
   ///
@@ -70,26 +59,36 @@ abstract final class FelicaCommand {
     required List<int> idm,
     required List<int> serviceCodes,
     required List<int> blockListElements,
-  }) {
+  }) => _serviceCommand(idm, serviceCodes, blockListElements);
+
+  static List<int> _serviceCommand(
+    List<int> idm,
+    List<int> services, [
+    List<int>? blocks,
+  ]) {
     _requireIdm(idm);
-    if (serviceCodes.isEmpty || serviceCodes.length > 0x08) {
-      throw ArgumentError('服务码数量非法：${serviceCodes.length}');
+    final limit = blocks == null ? 0xFF : 0x08;
+    if (services.isEmpty || services.length > limit) {
+      throw ArgumentError('服务码数量非法：${services.length}');
     }
-    if (blockListElements.isEmpty || blockListElements.length > 0xFF) {
-      throw ArgumentError('块列表元素数量非法：${blockListElements.length}');
+    if (blocks != null && (blocks.isEmpty || blocks.length > 0xFF)) {
+      throw ArgumentError('块列表元素数量非法：${blocks.length}');
     }
-    final payload = <int>[
-      FelicaCommandCode.readWithoutEncryption,
+    return frame([
+      blocks == null
+          ? FelicaCommandCode.requestService
+          : FelicaCommandCode.readWithoutEncryption,
       ...idm,
-      serviceCodes.length,
-      for (final code in serviceCodes) ...[code & 0xFF, (code >> 8) & 0xFF],
-      blockListElements.length,
-      for (final element in blockListElements) ...[
-        (element >> 8) & 0xFF,
-        element & 0xFF,
+      services.length,
+      for (final code in services) ...[code & 0xFF, (code >> 8) & 0xFF],
+      if (blocks != null) ...[
+        blocks.length,
+        for (final element in blocks) ...[
+          (element >> 8) & 0xFF,
+          element & 0xFF,
+        ],
       ],
-    ];
-    return frame(payload);
+    ]);
   }
 
   /// 块列表元素（2 字节短格式，大端）：

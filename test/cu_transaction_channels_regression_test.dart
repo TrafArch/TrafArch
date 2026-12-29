@@ -10,6 +10,8 @@ import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/hex_fixture.dart';
+
 // TripReader 1.7.17 L0/d.smali (case-safe d.1.smali): 28161 P2=84;
 // 28203/28211 compare CU city 2000/2153, then 28228 D4 or 28257 34.
 void main() {
@@ -29,7 +31,7 @@ void main() {
         final cu = CommonUnitCu(
           ApduExchange(
             transceive: (command) async {
-              commands.add(_hex(command));
+              commands.add(toHex(command));
               if (command[1] == 0xA4) return [0x90, 0];
               if (command[1] == 0xB0) {
                 return [
@@ -134,10 +136,10 @@ void main() {
         ApduExchange(
           transceive: (cmd) async {
             if (cmd[1] == 0xA4) return [0x90, 0];
-            if (_hex(cmd) == '00B201D417') {
+            if (toHex(cmd) == '00B201D417') {
               return [..._record('200011023400', type: 2), 0x90, 0];
             }
-            if (_hex(cmd) == '00B201CC00') {
+            if (toHex(cmd) == '00B201CC00') {
               return [
                 ..._record('200011023400'),
                 ...List.filled(9, 0),
@@ -222,8 +224,7 @@ List<int> _record(String terminal, {int type = 6}) => [
   0,
   1,
   type,
-  for (var index = 0; index < terminal.length; index += 2)
-    int.parse(terminal.substring(index, index + 2), radix: 16),
+  ...fromHex(terminal),
   0x20,
   0x24,
   0x09,
@@ -232,8 +233,3 @@ List<int> _record(String terminal, {int type = 6}) => [
   0,
   0,
 ];
-
-String _hex(List<int> bytes) => bytes
-    .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-    .join()
-    .toUpperCase();

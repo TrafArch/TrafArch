@@ -103,21 +103,24 @@ typedef _FaceViewport = ({
 typedef _FaceSample = ({int width, int height, double aspect, Uint8List rgba});
 typedef _FaceFeatures = ({double overall, double title, double body});
 
+Future<ui.Codec> _scaledFaceCodec(ImageDescriptor descriptor, int longestEdge) {
+  final scale = math.min(
+    1.0,
+    longestEdge / math.max(descriptor.width, descriptor.height),
+  );
+  return descriptor.instantiateCodec(
+    targetWidth: math.max(1, (descriptor.width * scale).round()),
+    targetHeight: math.max(1, (descriptor.height * scale).round()),
+  );
+}
+
 Future<_FaceSample?> _decodeFaceSample(Uint8List bytes) async {
   try {
     final buffer = await ImmutableBuffer.fromUint8List(bytes);
     try {
       final descriptor = await ImageDescriptor.encoded(buffer);
       try {
-        const longestEdge = 192;
-        final scale = math.min(
-          1.0,
-          longestEdge / math.max(descriptor.width, descriptor.height),
-        );
-        final codec = await descriptor.instantiateCodec(
-          targetWidth: math.max(1, (descriptor.width * scale).round()),
-          targetHeight: math.max(1, (descriptor.height * scale).round()),
-        );
+        final codec = await _scaledFaceCodec(descriptor, 192);
         try {
           final frame = await codec.getNextFrame();
           try {

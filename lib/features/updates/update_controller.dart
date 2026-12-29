@@ -364,6 +364,11 @@ class UpdateController extends OwnedNotifier {
     );
   }
 
+  void _finishAction() {
+    _installing = false;
+    notifyListeners();
+  }
+
   Future<void> discard() async {
     // An old button can outlive the phase that displayed it. Never remove
     // a candidate during handoff or while Android owns its installation.
@@ -381,8 +386,7 @@ class UpdateController extends OwnedNotifier {
       resumedPermission = false;
       _set(UpdateStage.cleanupFailed, previousFailure ?? '未能删除安装包。请重试删除。');
     } finally {
-      _installing = false;
-      notifyListeners();
+      _finishAction();
     }
   }
 
@@ -444,14 +448,23 @@ class UpdateController extends OwnedNotifier {
     } catch (error) {
       _set(stage, _error(error));
     } finally {
-      _installing = false;
-      notifyListeners();
+      _finishAction();
     }
   }
 
   Future<void> install() => _install(fallback: false);
 
   Future<void> installFallback() => _install(fallback: true);
+
+  bool _interrupted(int visibility) =>
+      !_foreground || !_visible || disposed || visibility != _interruptions;
+
+  // A dismissed or interrupted install keeps the verified package ready.
+  bool _pauseIfInterrupted(int visibility) {
+    if (!_interrupted(visibility)) return false;
+    _set(UpdateStage.ready);
+    return true;
+  }
 
   Future<void> _install({required bool fallback}) async {
     final apk = target;
@@ -468,20 +481,15 @@ class UpdateController extends OwnedNotifier {
     }
     _installing = true;
     final visibility = _interruptions;
-    bool interrupted() =>
-        !_foreground || !_visible || disposed || visibility != _interruptions;
     int? prepared;
     var submitting = false;
     _set(UpdateStage.preparing);
     try {
       await beforeInstall();
-      if (interrupted()) {
-        _set(UpdateStage.ready);
-        return;
-      }
+      if (_pauseIfInterrupted(visibility)) return;
       if (!fallback) {
         resumedPermission = false;
-        await _openInstaller(apk, interrupted);
+        await _openInstaller(apk, visibility);
         return;
       }
       final bool allowed;
@@ -497,18 +505,12 @@ class UpdateController extends OwnedNotifier {
         _set(UpdateStage.permission);
         return;
       }
-      if (interrupted()) {
-        _set(UpdateStage.ready);
-        return;
-      }
+      if (_pauseIfInterrupted(visibility)) return;
       prepared = await platform.stageInstall(apk.toMap());
       // Reading a card or leaving the app during the copy invalidates the
       // original approval. Never commit solely on the earlier safety check.
-      if (!interrupted()) await beforeInstall();
-      if (interrupted()) {
-        _set(UpdateStage.ready);
-        return;
-      }
+      if (!_interrupted(visibility)) await beforeInstall();
+      if (_pauseIfInterrupted(visibility)) return;
       _launchOnReceipt = true;
       sessionBuild = apk.build;
       _pollStep = 0;
@@ -561,26 +563,19 @@ class UpdateController extends OwnedNotifier {
         // unfinished copy here, before releasing the installation guard.
         if (!submitting && _refreshAgain) await refreshInstall();
       }
-      _installing = false;
-      notifyListeners();
+      _finishAction();
     }
     if (!disposed && (hasSession || _refreshAgain)) await refreshInstall();
   }
 
-  Future<void> _openInstaller(
-    ApkTarget apk,
-    bool Function() interrupted,
-  ) async {
+  Future<void> _openInstaller(ApkTarget apk, int visibility) async {
     final token = await platform.prepareInstaller(apk.toMap());
     var handedOff = false;
     try {
       // The APK was rehashed off the UI thread. A card read or a dismissal
       // during that work invalidates the original user action.
-      if (!interrupted()) await beforeInstall();
-      if (interrupted()) {
-        _set(UpdateStage.ready);
-        return;
-      }
+      if (!_interrupted(visibility)) await beforeInstall();
+      if (_pauseIfInterrupted(visibility)) return;
       _set(UpdateStage.external);
       final result = await platform.openInstaller(token);
       handedOff = true;
@@ -718,20 +713,14 @@ class UpdateController extends OwnedNotifier {
     final visibility = _interruptions;
     try {
       await beforeInstall();
-      if (!_visible ||
-          !_foreground ||
-          disposed ||
-          visibility != _interruptions) {
-        return;
-      }
+      if (_interrupted(visibility)) return;
       await platform.confirm(id);
       _set(UpdateStage.waiting);
       _scheduleStatus();
     } catch (error) {
       _set(UpdateStage.confirm, _error(error));
     } finally {
-      _installing = false;
-      notifyListeners();
+      _finishAction();
       if (_refreshAgain && _refreshing == null) _receipt();
     }
   }
@@ -749,8 +738,7 @@ class UpdateController extends OwnedNotifier {
     } catch (error) {
       _set(stage, _error(error));
     } finally {
-      _installing = false;
-      notifyListeners();
+      _finishAction();
     }
   }
 

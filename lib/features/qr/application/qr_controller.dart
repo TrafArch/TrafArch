@@ -7,8 +7,7 @@ import '../../../shared/application/owned_notifier.dart';
 import '../../../shared/diagnostics/diagnostic_event.dart';
 
 class QrController extends OwnedNotifier {
-  QrController({required this.log, this.diagnostics});
-  final void Function(String) log;
+  QrController({this.diagnostics});
   final DiagnosticRecorder? diagnostics;
   JtT1179QrData? _qrData;
 
@@ -32,18 +31,29 @@ class QrController extends OwnedNotifier {
 
   /// 解析二维码原始字节（相机扫描得到的二进制数据）。
   /// 成功时保存解析结果并清除错误；失败时保留原始字节并记录错误。
-  bool parseQrBytes(
-    List<int> bytes, {
-    DateTime? capturedAt,
-    bool recordDiagnostics = true,
-  }) => _parseBytes(
+  bool parseQrBytes(List<int> bytes, {DateTime? capturedAt}) => _parseBytes(
     bytes,
     (capturedAt ?? DateTime.now()).toUtc(),
-    recordDiagnostics: recordDiagnostics,
+    recordDiagnostics: true,
   );
 
   bool restoreQrBytes(List<int> bytes, DateTime? capturedAt) =>
       _parseBytes(bytes, capturedAt, recordDiagnostics: false);
+
+  DiagnosticSessionSink? _startSession() => diagnostics?.startSession(
+    const Uuid().v4(),
+    kind: DiagnosticSessionKind.qr,
+  );
+
+  void _recordFailure(DiagnosticSessionSink? sink, String message) {
+    sink?.event(
+      'parse_failure',
+      level: DiagnosticSeverity.warning,
+      phase: DiagnosticPhase.processing,
+      data: {'parserId': 'jt_t1179_qr', 'message': message},
+    );
+    sink?.end(DiagnosticOutcome.failed);
+  }
 
   bool _parseBytes(
     List<int> bytes,
@@ -52,12 +62,7 @@ class QrController extends OwnedNotifier {
   }) {
     _capturedAt = capturedAt;
     _qrRaw = List<int>.unmodifiable(bytes);
-    final sink = recordDiagnostics
-        ? diagnostics?.startSession(
-            const Uuid().v4(),
-            kind: DiagnosticSessionKind.qr,
-          )
-        : null;
+    final sink = recordDiagnostics ? _startSession() : null;
     sink?.event(
       'qr_source',
       phase: DiagnosticPhase.reading,
@@ -70,24 +75,18 @@ class QrController extends OwnedNotifier {
         try {
           final fields = Map<String, dynamic>.of(_qrData!.toJson());
           final certificate = fields.remove('issuerCertificate');
-          sink!.event(
-            'parser_record',
-            phase: DiagnosticPhase.processing,
-            data: {
-              'parserId': 'jt_t1179_qr',
-              'fieldCategory': 'qrFields',
-              'fields': fields,
-            },
-          );
-          sink.event(
-            'parser_record',
-            phase: DiagnosticPhase.processing,
-            data: {
-              'parserId': 'jt_t1179_certificate',
-              'fieldCategory': 'certificateFields',
-              'fields': certificate,
-            },
-          );
+          void record(String parserId, String category, Object? value) =>
+              sink!.event(
+                'parser_record',
+                phase: DiagnosticPhase.processing,
+                data: {
+                  'parserId': parserId,
+                  'fieldCategory': category,
+                  'fields': value,
+                },
+              );
+          record('jt_t1179_qr', 'qrFields', fields);
+          record('jt_t1179_certificate', 'certificateFields', certificate);
         } catch (_) {
           // Diagnostic serialization must not change the parser result.
           sink?.event(
@@ -98,20 +97,12 @@ class QrController extends OwnedNotifier {
         }
       }
       sink?.end(DiagnosticOutcome.success);
-      if (recordDiagnostics) log('二维码解析成功：${bytes.length} 字节');
       notifyListeners();
       return true;
     } catch (e) {
       _qrData = null;
       _qrError = '$e';
-      sink?.event(
-        'parse_failure',
-        level: DiagnosticSeverity.warning,
-        phase: DiagnosticPhase.processing,
-        data: {'parserId': 'jt_t1179_qr', 'message': _qrError},
-      );
-      sink?.end(DiagnosticOutcome.failed);
-      if (recordDiagnostics) log('二维码解析失败：$e');
+      _recordFailure(sink, _qrError!);
       notifyListeners();
       return false;
     }
@@ -122,22 +113,11 @@ class QrController extends OwnedNotifier {
   bool parseQrText(String input) {
     final bytes = decodeQrText(input);
     if (bytes == null) {
-      final sink = diagnostics?.startSession(
-        const Uuid().v4(),
-        kind: DiagnosticSessionKind.qr,
-      );
-      sink?.event(
-        'parse_failure',
-        level: DiagnosticSeverity.warning,
-        phase: DiagnosticPhase.processing,
-        data: {'parserId': 'jt_t1179_qr', 'message': '输入内容无法识别为 HEX / Base64'},
-      );
-      sink?.end(DiagnosticOutcome.failed);
+      _recordFailure(_startSession(), '输入内容无法识别为 HEX / Base64');
       _capturedAt = null;
       _qrRaw = null;
       _qrData = null;
       _qrError = '无法识别输入内容：请输入十六进制或 Base64 编码的二维码数据';
-      log('二维码解析失败：输入内容无法识别为 HEX / Base64');
       notifyListeners();
       return false;
     }

@@ -6,8 +6,32 @@ import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_journey_evidence.dart';
 import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+
+TripPresentationContext journeyDisplay(
+  ReferenceDataController reference,
+  Currency currency,
+) => TripPresentationContext(
+  currency: currency,
+  cityNameOf: reference.cityNameOf,
+  resolveStationMatch: reference.resolveStationMatch,
+  resolveCycleStationMatch: reference.resolveCycleStationMatch,
+  resolveLineName: reference.resolveLineName,
+  resolveBusLocation: reference.resolveBusLocation,
+);
+
+typedef LiveJourneyProbe = ({
+  List<TripEntry> stream,
+  Map<TripEntry, LiveJourneyEvidence> evidence,
+  List<JourneyEvent<TripEntryInfo>> events,
+});
 
 List<JourneyEvent<TripEntryInfo>> liveJourneyEvents(
+  ScanPresentation view,
+  ReferenceDataController reference,
+) => liveJourneyProbe(view, reference).events;
+
+LiveJourneyProbe liveJourneyProbe(
   ScanPresentation view,
   ReferenceDataController reference,
 ) {
@@ -19,28 +43,42 @@ List<JourneyEvent<TripEntryInfo>> liveJourneyEvents(
     buses: buses,
     processTrips: view.cycleProcessTrips,
   );
+  return presentJourneyStream(
+    view,
+    reference,
+    stream,
+    rails: rails,
+    buses: buses,
+  );
+}
+
+/// Some replays intentionally project only their observed 1A records.
+LiveJourneyProbe presentJourneyStream(
+  ScanPresentation view,
+  ReferenceDataController reference,
+  List<TripEntry> stream, {
+  List<TransitRecord> rails = const [],
+  List<BusTransitRecord> buses = const [],
+}) {
   final evidence = buildLiveJourneyEvidence(
     stream: stream,
     processRecords: view.transitProcessRecords,
     rails: rails,
     buses: buses,
   );
-  final display = TripPresentationContext(
-    currency: view.cardCurrency,
-    cityNameOf: reference.cityNameOf,
-    resolveStationMatch: reference.resolveStationMatch,
-    resolveCycleStationMatch: reference.resolveCycleStationMatch,
-    resolveLineName: reference.resolveLineName,
-    resolveBusLocation: reference.resolveBusLocation,
+  final display = journeyDisplay(reference, view.cardCurrency);
+  return (
+    stream: stream,
+    evidence: evidence,
+    events: [
+      for (final entry in stream)
+        describeJourneyEvent(
+          entry,
+          display,
+          describeTripEntry(entry, display, remote: false),
+          applicationRecordId: evidence[entry]?.applicationRecordId,
+          processPositions: evidence[entry]?.processPositions ?? const {},
+        ),
+    ],
   );
-  return [
-    for (final entry in stream)
-      describeJourneyEvent(
-        entry,
-        display,
-        describeTripEntry(entry, display, remote: false),
-        applicationRecordId: evidence[entry]?.applicationRecordId,
-        processPositions: evidence[entry]?.processPositions ?? const {},
-      ),
-  ];
 }

@@ -10,17 +10,15 @@ import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_view.dart';
 import 'support/gallery_async.dart';
-import 'support/gallery_scroll.dart';
 import 'support/test_database.dart';
 
 void main() {
   for (final leaveSettings in [false, true]) {
     testWidgets('根弹窗或区域外的手动结果仍待查看，退出设置=$leaveSettings', (tester) async {
-      tester.view.physicalSize = const Size(412, 892);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.useGallerySize(const Size(412, 892), dimensionsOnly: true);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final gate = Completer<void>();
       final app = AppDependencies(
@@ -36,28 +34,20 @@ void main() {
       );
       addTearDown(app.dispose);
       await tester.runAsync(app.init);
-      await tester.pumpWidget(
+      await tester.mountAndSettle(
         GalleryApp(
           liveApp: app,
           claimStartupUpdatePrompt: () => true,
           railLineCatalog: GalleryRailLineCatalog.empty(),
         ),
       );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('设置'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byTooltip('设置'));
       final title = find.text('检查交通资料更新');
-      await tester.scrollUntilVisible(
-        title,
-        250,
-        scrollable: galleryVerticalScroll(),
-      );
-      await tester.ensureVisible(title);
-      await tester.pumpAndSettle();
+      await tester.scrollGalleryTo(title, 250);
+      await tester.ensureVisibleAndSettle(title);
       final startup = app.checkReferenceUpdatesAtStartup();
       await tester.tap(title);
-      await pumpUntilGalleryReady(
-        tester,
+      await tester.waitUntil(
         () => app.referenceUpdates.current != null,
         '手动检查加入启动更新',
       );
@@ -76,16 +66,14 @@ void main() {
           ),
         );
       }
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpFromStart(400);
       if (leaveSettings) {
         expect(tester.getTopLeft(title).dy, greaterThan(892));
       } else {
         expect(find.text('发现新版本'), findsOneWidget);
       }
       gate.complete();
-      await pumpUntilGalleryReady(
-        tester,
+      await tester.waitUntil(
         () => app.referenceUpdates.current == null,
         '等待交通资料检查结束',
       );
@@ -93,8 +81,7 @@ void main() {
       await startup;
       expect(app.referenceUpdates.pendingManualCheck, isNotNull);
       if (leaveSettings) {
-        await tester.binding.handlePopRoute();
-        await tester.pumpAndSettle();
+        await tester.popAndSettle();
         expect(find.text('交通资料已更新'), findsOneWidget);
         await tester.tap(find.text('知道了'));
       } else {

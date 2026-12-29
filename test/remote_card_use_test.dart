@@ -3,12 +3,13 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+
+import 'support/archive_captures.dart';
 
 void main() {
   test('实时与历史按各自发卡地区识别异地且忽略未知地区码', () {
@@ -51,7 +52,7 @@ void main() {
         'amountFen': 100,
       };
       final original = jsonEncode(fields);
-      final saved = presentArchiveTrips([
+      final saved = presentRecordsOnly([
         ArchiveHistoryRecord(
           kind: ArchiveRecordKind.process,
           fields: fields,
@@ -59,7 +60,7 @@ void main() {
           context: const ArchiveContext(),
           sources: const [],
         ),
-      ], onDiagnostics: (_) {}).entries.single;
+      ]).entries.single;
       final reason = '发卡地区 $home，刷卡地区 $destination';
       expect(scan.isRemoteUse(destination), expected, reason: reason);
       expect(snapshot.isRemoteUse(destination), expected, reason: reason);

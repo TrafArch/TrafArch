@@ -1,17 +1,8 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:drift/drift.dart' show DatabaseConnection;
-import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
-import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
-import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
-import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
-import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
@@ -19,13 +10,15 @@ import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
-import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
-import 'package:transit_card_analyzer/features/trips/trip_journey_evidence.dart';
-import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
+
+import 'support/archive_captures.dart';
+import 'support/archive_journey_round_trip.dart';
+import 'support/hex_fixture.dart';
+import 'support/live_journey_events.dart';
+import 'support/reference_controller.dart';
 
 // Exact transaction/process bodies from transit_card_log_20261031_213004.txt.
 // Card serial, FCI and holder information are deliberately synthetic/omitted.
@@ -35,6 +28,7 @@ const _transactions = [
   '0001000000000000780941310005705720260819174244',
   '0001000000000003E80240000000000120260814173553',
 ];
+const _balances = [640, 760, 880];
 const _cycles = [
   '064131018087389000020003011037120000000078000002F820260820165722305001423050FFFFFFFF000000000000',
   '0641310605440590000200020410320600000000780000037020260820143845305001423050FFFFFFFF000000000000',
@@ -43,27 +37,19 @@ const _cycles = [
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const paths = MethodChannel('plugins.flutter.io/path_provider');
-  late Directory directory;
   late ReferenceDataController reference;
   late ScanPresentation view;
+  const busModes = ['公共汽电车', '公共汽电车', '公共汽电车'];
+  const busLines = ['301', '204', '8'];
 
   setUpAll(() async {
-    directory = Directory.systemTemp.createTempSync('trafarch-suzhou-bus-');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(rootBundle);
-    await reference.initialize();
+    reference = await openTestReference(
+      'trafarch-suzhou-bus-',
+      () => rootBundle,
+    );
     expect(reference.error, isNull);
     expect(reference.knowledge!.loadIssues, isEmpty);
     view = await _read(reference);
-  });
-
-  tearDownAll(() {
-    reference.dispose();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, null);
-    directory.deleteSync(recursive: true);
   });
 
   test('苏州日志4笔交易和3条公交过程记录经真实读卡器保留原始字段', () {
@@ -91,7 +77,7 @@ void main() {
       for (var i = 1; i <= 18; i++) i,
     ]);
     expect(applications.map((p) => _compact(p.rawHex)), [
-      for (var i = 1; i <= 18; i++) _blankApplication(i).map(_byte).join(),
+      for (var i = 1; i <= 18; i++) toHex(_blankApplication(i)),
     ]);
     expect(
       applications.every((p) => p.railTransit == null && p.busTransit == null),
@@ -102,17 +88,9 @@ void main() {
   test('苏州公交过程关联0x18后仍保留301、204、8路分类与交易后余额', () {
     final trips = view.analysis!.trips;
     expect(trips, hasLength(4));
-    expect(trips.take(3).map((trip) => trip.appTypeName), [
-      '公共汽电车',
-      '公共汽电车',
-      '公共汽电车',
-    ]);
-    expect(trips.take(3).map((trip) => trip.resolvedBusLineLabel), [
-      '301',
-      '204',
-      '8',
-    ]);
-    expect(trips.take(3).map((trip) => trip.balanceAfterFen), [640, 760, 880]);
+    expect(trips.take(3).map((trip) => trip.appTypeName), busModes);
+    expect(trips.take(3).map((trip) => trip.resolvedBusLineLabel), busLines);
+    expect(trips.take(3).map((trip) => trip.balanceAfterFen), _balances);
     expect(
       trips.take(3).every((trip) => trip.displayProcessKey != null),
       isTrue,
@@ -133,46 +111,33 @@ void main() {
     expect(snapshot.encode(), saved.encoded);
     expect(snapshot.trips.map((trip) => trip.rawHex), _transactions);
     expect(snapshot.processTrips.map((trip) => trip.rawHex), _cycles);
-    expect(snapshot.trips.take(3).map((trip) => trip.resolvedBusLineLabel), [
-      '301',
-      '204',
-      '8',
-    ]);
-    expect(snapshot.trips.take(3).map((trip) => trip.appTypeName), [
-      '公共汽电车',
-      '公共汽电车',
-      '公共汽电车',
-    ]);
-    expect(snapshot.trips.take(3).map((trip) => trip.balanceAfterFen), [
-      640,
-      760,
-      880,
-    ]);
+    expect(
+      snapshot.trips.take(3).map((trip) => trip.resolvedBusLineLabel),
+      busLines,
+    );
+    expect(snapshot.trips.take(3).map((trip) => trip.appTypeName), busModes);
+    expect(
+      snapshot.trips.take(3).map((trip) => trip.balanceAfterFen),
+      _balances,
+    );
     final rawApplications = snapshot.rawEvidence.where(
       (record) =>
           record['kind'] == 'tu_process_record' && record['sfi'] == 0x1A,
     );
     expect(
       rawApplications.map((record) => _compact(record['rawHex'] as String?)),
-      [for (var i = 1; i <= 18; i++) _blankApplication(i).map(_byte).join()],
+      [for (var i = 1; i <= 18; i++) toHex(_blankApplication(i))],
     );
     for (final history in [saved.history, saved.restoredHistory]) {
       final originalFields = jsonEncode([
         for (final record in history.records) record.fields,
       ]);
-      final projection = presentArchiveTrips(
-        history.records,
-        batches: history.batches,
-        onDiagnostics: (_) {},
-      );
+      final projection = projectCapturedTrips(history);
       expect(projection.transactionCount, 4);
       expect(projection.entries, hasLength(4));
       _expectBusJourneys(projection.journeys);
       expect(history.batches.single.decoded.rawJson, saved.encoded);
-      expect(
-        jsonEncode([for (final record in history.records) record.fields]),
-        originalFields,
-      );
+      expect(savedRecordFields(history), originalFields);
     }
   });
 
@@ -226,30 +191,8 @@ List<JourneyPresentation<TripEntryInfo>> _journeys(
   );
   // All three process observations are represented by their linked 0x18.
   expect(stream, hasLength(4));
-  final evidence = buildLiveJourneyEvidence(
-    stream: stream,
-    processRecords: view.transitProcessRecords,
-    rails: const [],
-    buses: const [],
-  );
-  final display = TripPresentationContext(
-    currency: view.cardCurrency,
-    cityNameOf: reference.cityNameOf,
-    resolveStationMatch: reference.resolveStationMatch,
-    resolveCycleStationMatch: reference.resolveCycleStationMatch,
-    resolveLineName: reference.resolveLineName,
-    resolveBusLocation: reference.resolveBusLocation,
-  );
-  return projectJourneys([
-    for (final entry in stream)
-      describeJourneyEvent(
-        entry,
-        display,
-        describeTripEntry(entry, display, remote: false),
-        applicationRecordId: evidence[entry]?.applicationRecordId,
-        processPositions: evidence[entry]?.processPositions ?? const {},
-      ),
-  ]);
+  final live = presentJourneyStream(view, reference, stream);
+  return projectJourneys(live.events);
 }
 
 Future<ScanPresentation> _read(
@@ -273,8 +216,8 @@ Map<String, List<int>> _responses({List<String> cycleBodies = _cycles}) {
   final public = List<int>.filled(30, 0)
     ..setRange(0, 8, [1, 0x42, 0x30, 0x50, 0xFF, 0xFF, 0xFF, 0xFF])
     ..setRange(8, 10, [2, 1])
-    ..setRange(10, 20, _hex('03104830000000000001'))
-    ..setRange(20, 28, _hex('2026010120991231'));
+    ..setRange(10, 20, fromHex('03104830000000000001'))
+    ..setRange(20, 28, fromHex('2026010120991231'));
   final management = List<int>.filled(60, 0)..setRange(6, 8, [0x30, 0x50]);
   return <String, List<int>>{
     '00A40000023F0000': [0x6A, 0x82],
@@ -285,16 +228,16 @@ Map<String, List<int>> _responses({List<String> cycleBodies = _cycles}) {
     '805C000204': [0, 0, 2, 0x80, 0x90, 0],
     '00B201C500': [0x6A, 0x86],
     for (final (index, raw) in _transactions.indexed)
-      '00B2${_byte(index + 1)}C400': [..._hex(raw), 0x90, 0],
+      '00B2${hexByte(index + 1)}C400': okHex(raw),
     for (var number = 5; number <= 10; number++)
-      '00B2${_byte(number)}C400': [...List<int>.filled(23, 0), 0x90, 0],
+      '00B2${hexByte(number)}C400': [...List<int>.filled(23, 0), 0x90, 0],
     for (var number = 1; number <= 18; number++)
-      '00B2${_byte(number)}D400': [..._blankApplication(number), 0x90, 0],
+      '00B2${hexByte(number)}D400': [..._blankApplication(number), 0x90, 0],
     '00B201F500': [0x6A, 0x86],
     for (final (index, raw) in cycleBodies.indexed)
-      '00B2${_byte(index + 1)}F400': [..._hex(raw), 0x90, 0],
+      '00B2${hexByte(index + 1)}F400': okHex(raw),
     for (var number = cycleBodies.length + 1; number <= 30; number++)
-      '00B2${_byte(number)}F400': [...List<int>.filled(48, 0), 0x90, 0],
+      '00B2${hexByte(number)}F400': [...List<int>.filled(48, 0), 0x90, 0],
     '00B21FF400': [0x6A, 0x83],
   };
 }
@@ -311,78 +254,22 @@ List<int> _blankApplication(int number) {
 }
 
 List<int> _response(Map<String, List<int>> responses, List<int> command) =>
-    responses[command.map(_byte).join()] ??
+    responses[toHex(command)] ??
     (command.length > 1 && command[1] == 0xA4
         ? const [0x6A, 0x82]
         : const [0x6A, 0x83]);
 
-AppDatabase _memoryDatabase() => AppDatabase(
-  DatabaseConnection(NativeDatabase.memory(), closeStreamsSynchronously: true),
-);
-
-Future<
-  ({
-    String encoded,
-    ArchiveHistoryResult history,
-    ArchiveHistoryResult restoredHistory,
-  })
->
-_saveAndRestore(ScanPresentation view) async {
-  final database = _memoryDatabase();
-  final repository = CardRepository(database);
-  final controller = ArchiveController(
-    repository,
-    const MethodChannelLogExporter(),
-    (_) {},
-  );
-  const attempt = 'synthetic-suzhou-capture';
-  try {
-    controller.stage(
+Future<SavedJourney> _saveAndRestore(ScanPresentation view) =>
+    saveAndRestoreJourney(
       view,
-      attempt,
-      DateTime(2026, 10, 31, 21, 29, 58),
-      const [],
+      attempt: 'synthetic-suzhou-capture',
+      readAt: DateTime(2026, 10, 31, 21, 29, 58),
+      checkStaged: (staged) {
+        expect(
+          staged.trips.take(3).map((trip) => trip.balanceAfterFen),
+          _balances,
+        );
+      },
     );
-    expect(controller.pending, isNotNull);
-    final staged = CardSessionSnapshot.decode(
-      controller.pending!.sessionDataJson!,
-    )!;
-    expect(staged.trips.take(3).map((trip) => trip.balanceAfterFen), [
-      640,
-      760,
-      880,
-    ]);
-    expect(await controller.accept(attempt), isTrue);
-    final card = (await repository.getAllCards()).single;
-    final history = await ArchiveHistory(repository).load(card.id);
-    final encoded = history.batches.single.decoded.rawJson;
-    final rows = await repository.getArchiveRows(card.id);
-    final restored = CardArchiveDocument.decode(
-      CardArchiveDocument(
-        card: rows.card!,
-        batches: rows.batches,
-        fieldObservationTimes: const {},
-      ).encode(),
-    );
-    expect(restored.batches.single.payloadJson, encoded);
-    final restoredHistory = ArchiveHistory.project(
-      ArchiveRows(card: restored.card, batches: restored.batches),
-    );
-    return (
-      encoded: encoded,
-      history: history,
-      restoredHistory: restoredHistory,
-    );
-  } finally {
-    controller.dispose();
-    await database.close();
-  }
-}
 
 String? _compact(String? value) => value?.replaceAll(RegExp(r'\s+'), '');
-String _byte(int value) =>
-    value.toRadixString(16).padLeft(2, '0').toUpperCase();
-List<int> _hex(String value) => [
-  for (var i = 0; i < value.length; i += 2)
-    int.parse(value.substring(i, i + 2), radix: 16),
-];

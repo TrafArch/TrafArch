@@ -8,74 +8,27 @@ import 'package:transit_card_analyzer/protocols/transit/local/cards/macau_pass_c
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 
+import 'support/hex_fixture.dart';
+import 'support/local_wallet_fixture.dart';
+
+List<int> _walletFci(int length, List<int> name, [String extra = '']) =>
+    sw9000([0x6F, length, 0x84, 0x0A, ...name, ...fromHex(extra)]);
+
 void main() {
   test('selects Macau Pass only with the wallet-name FCI evidence', () async {
     final info = CardInfo();
     final card = MacauPassCard(
       ApduExchange(
-        transceive: (_) async => [
-          0x6F,
+        transceive: (_) async => _walletFci(
           0x42,
-          0x84,
-          0x0A,
-          ...MacauPassCard.walletName,
-          0xA5,
-          0x34,
-          0x9F,
-          0x08,
-          0x01,
-          0x02,
-          0x9F,
-          0x0C,
-          0x2D,
-          0x00,
-          0x01,
-          0x08,
-          0x53,
-          0x00,
-          0x00,
-          0x00,
-          0x00,
-          0x01,
-          0x01,
-          0x00,
-          0x00,
-          0xEF,
-          0x90,
-          0xC3,
-          0xC9,
-          0xF5,
-          0x13,
-          0x35,
-          0x76,
-          0x20,
-          0x24,
-          0x01,
-          0x26,
-          0x20,
-          0x24,
-          0x10,
-          0x31,
-          0x55,
-          0x00,
-          0x00,
-          0x00,
-          0x00,
-          0x00,
-          0x00,
-          0x61,
-          0x32,
-          0x76,
-          0x62,
-          0x47,
-          0x01,
-          0x00,
-          0x00,
-          0x00,
-          0x00,
-          0x90,
-          0x00,
-        ],
+          MacauPassCard.walletName,
+          'A5349F0801029F0C2D'
+          '000108530000000001010000EF90C3C9F5133576'
+          '2024012620241031' // 9F0C offsets 20–27
+          '55000000000000'
+          '6132766247' // printed number
+          '0100000000',
+        ),
       ),
     );
 
@@ -97,33 +50,15 @@ void main() {
     final responses = <List<int>>[
       [0x6A, 0x82], // Optional SFI 15.
       [0x00, 0x00, 0x00, 0xA5, 0x90, 0x00],
-      [
-        0x01,
-        0x5F,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x0F,
-        0x09,
-        0x00,
-        0x00,
-        0x00,
-        0x04,
-        0x29,
-        0x98,
-        0x20,
-        0x26,
-        0x07,
-        0x18,
-        0x13,
-        0x16,
-        0x28,
-        0x90,
-        0x00,
-      ],
+      sw9000(
+        walletRecord(
+          sequence: 0x015F,
+          amount: 15,
+          kind: 0x09,
+          terminal: '000000042998',
+          timestamp: '20260718131628',
+        ),
+      ),
       [0x6A, 0x83],
     ];
     final card = MacauPassCard(
@@ -161,17 +96,17 @@ void main() {
     final cmds = <String>[];
     final scan = await _scanWallet(
       (cmd) => switch (cmd) {
-        '00B0950000' => _ok(
+        '00B0950000' => okHex(
           '01020304050607080029000000000000000102AB2023040320430403',
         ),
-        '805C000204' => _ok('000002F3'),
-        '00B201C417' => _ok(_purchase),
-        '00B202C417' => _ok('0014000000000000000900000000000120251002092408'),
-        '00B203C417' => _ok('0003000000000003E80200000000000120250502145922'),
-        '00B204C417' => _ok('00120000000000001E7700000000000120250231120000'),
-        '00B205C417' => _ok('00110000000100001E0600000000000120250502194149'),
-        '00B206C417' => _ok('00' * 23),
-        '00B207C417' => _ok('0001'),
+        '805C000204' => okHex('000002F3'),
+        '00B201C417' => okHex(_purchase),
+        '00B202C417' => okHex('0014000000000000000900000000000120251002092408'),
+        '00B203C417' => okHex('0003000000000003E80200000000000120250502145922'),
+        '00B204C417' => okHex('00120000000000001E7700000000000120250231120000'),
+        '00B205C417' => okHex('00110000000100001E0600000000000120250502194149'),
+        '00B206C417' => okHex('00' * 23),
+        '00B207C417' => okHex('0001'),
         _ => _missingRecord,
       },
       commands: cmds,
@@ -242,9 +177,9 @@ void main() {
   test('仅有澳门通 SELECT 或不可用余额均不生成钱包结果', () async {
     for (final raw in [null, '800002F3', '0002F3']) {
       final scan = await _scanWallet(
-        (cmd) => cmd == '805C000204' && raw != null ? _ok(raw) : _missingFile,
+        (cmd) => cmd == '805C000204' && raw != null ? okHex(raw) : _missingFile,
       );
-      final evidence = scan.applications.singleWhere((e) => e.appId == 'macau');
+      final evidence = scan.applications.singleApp('macau');
       expect(scan.result, isNull);
       expect(evidence.state, ApplicationProbeState.confirmed);
       expect(evidence.balanceFen, isNull);
@@ -256,9 +191,9 @@ void main() {
     final cmds = <String>[];
     final scan = await _scanWallet((cmd) {
       if (cmd == '00B0950000') return _missingFile;
-      if (cmd == '805C000204') return _ok('00000000');
-      if (cmd == '00B21EC417') return _ok(_purchase);
-      return _ok('00' * 23);
+      if (cmd == '805C000204') return okHex('00000000');
+      if (cmd == '00B21EC417') return okHex(_purchase);
+      return okHex('00' * 23);
     }, commands: cmds);
     final wallet = scan.result!.readResult;
     expect(wallet.info.observedBalance, -1000);
@@ -272,7 +207,7 @@ void main() {
     final scan = await _scanWallet(
       (cmd) => switch (cmd) {
         '805C000204' => ++balanceAttempts == 1 ? [0x69, 0x85] : [0, 0, 0x61, 2],
-        '00C0000002' => _ok('02F3'),
+        '00C0000002' => okHex('02F3'),
         '00B201C417' => [0x69, 0x85],
         _ => _missingFile,
       },
@@ -291,9 +226,9 @@ void main() {
     final commands = <String>[];
     final scan = await _scanWallet((cmd) {
       if (cmd == '805C000204') return [0x67, 0];
-      if (cmd == '805C000200') return _ok('000002F3');
-      if (cmd == '00B201C400') return _ok(_purchase);
-      if (cmd == '00B202C400') return _ok('1234');
+      if (cmd == '805C000200') return okHex('000002F3');
+      if (cmd == '00B201C400') return okHex(_purchase);
+      if (cmd == '00B202C400') return okHex('1234');
       return cmd.startsWith('00B2') ? [0x67, 0] : _missingFile;
     }, commands: commands);
     final wallet = scan.result!.readResult;
@@ -317,7 +252,7 @@ void main() {
         {
           'selectedApplication': scan.result!.parsedCard.selectedAidHex,
           'command': [0x80, 0x5C, 0, 2, 0],
-          'response': _ok('000002F3'),
+          'response': okHex('000002F3'),
         },
       ],
     ).single;
@@ -331,13 +266,6 @@ const _purchase = '0015000000000001900610000005195920251002105812';
 const _missingFile = [0x6a, 0x82];
 const _missingRecord = [0x6a, 0x83];
 
-List<int> _ok(String hex) => [
-  for (var i = 0; i < hex.length; i += 2)
-    int.parse(hex.substring(i, i + 2), radix: 16),
-  0x90,
-  0x00,
-];
-
 Future<IsoDepScan> _scanWallet(
   List<int> Function(String) reply, {
   List<String>? commands,
@@ -345,20 +273,16 @@ Future<IsoDepScan> _scanWallet(
 }) {
   var selected = false;
   return LocalCardReader((apdu) async {
-    final cmd = apdu
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join()
-        .toUpperCase();
+    final cmd = toHex(apdu);
     if (apdu[1] == 0xA4) {
       selected = cmd == _walletSelect;
       if (!selected) return _missingFile;
       commands?.add(cmd);
       final profile = '9F0C2D${'00' * 35}0123456789${'00' * 5}';
-      return _ok(
-        printedNumber
-            ? '6F3E840AB0C4C3C5CDA8C7AEB0FCA530$profile'
-            : '6F0C840AB0C4C3C5CDA8C7AEB0FC',
-      );
+      final name = fromHex('B0C4C3C5CDA8C7AEB0FC');
+      return printedNumber
+          ? _walletFci(0x3E, name, 'A530$profile')
+          : _walletFci(0x0C, name);
     }
     if (!selected) return _missingFile;
     commands?.add(cmd);

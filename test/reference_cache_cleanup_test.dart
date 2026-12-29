@@ -12,8 +12,9 @@ import 'package:transit_card_analyzer/features/reference_data/data/reference_pac
 import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 import 'package:transit_card_analyzer/features/updates/update_service.dart';
 
-import 'support/published_reference_fixture.dart';
 import 'support/online_reference_fixture.dart';
+import 'support/published_reference_fixture.dart';
+import 'support/reference_storage.dart';
 
 class _AssetOverrides extends CachingAssetBundle {
   _AssetOverrides(this.assets);
@@ -31,24 +32,24 @@ class _AssetOverrides extends CachingAssetBundle {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const paths = MethodChannel('plugins.flutter.io/path_provider');
-  final messenger =
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late Directory support;
   late StationFixtureBundle source;
 
   setUp(() async {
     source = StationFixtureBundle();
     support = await Directory.systemTemp.createTemp('trafarch-cache-cleanup-');
-    messenger.setMockMethodCallHandler(paths, (_) async => support.path);
+    setSupportPath((_) async => support.path);
   });
 
   tearDown(() async {
-    messenger.setMockMethodCallHandler(paths, null);
+    setSupportPath(null);
     await support.delete(recursive: true);
   });
 
   File file(String path) => File('${support.path}/$path');
+
+  StationPackageData legacyTu() =>
+      publishTuFixture(null, const {'tunion_card_prefixes': '{"entries":[]}'});
 
   const marker = 'obsolete cached reference';
   final hash = sha256.convert(utf8.encode(marker)).toString();
@@ -100,9 +101,7 @@ void main() {
       await first.initialize();
       expect(first.knowledge!.loadIssues, isEmpty);
       builtin = first.knowledge!.packageHashes;
-      final fixture = publishTuFixture(null, const {
-        'tunion_card_prefixes': '{"entries":[]}',
-      });
+      final fixture = legacyTu();
       final spec = fixture.spec;
       activeTu = spec['sha256'] as String;
       expect(activeTu, isNot(builtin['TU']));
@@ -211,9 +210,7 @@ void main() {
   test(
     'another controller can reopen its old TU package until disposed',
     () async {
-      final fixture = publishTuFixture(null, const {
-        'tunion_card_prefixes': '{"entries":[]}',
-      });
+      final fixture = legacyTu();
       final oldSpec = fixture.spec;
       final currentHash = source.packages['TU']!.spec['sha256'];
       expect(oldSpec['sha256'], isNot(currentHash));
@@ -296,12 +293,7 @@ void main() {
         final spec = Map.of(original.spec);
         final copy = file('$protocol-fixture.sqlite');
         await copy.writeAsBytes(original.bytes);
-        final database = sqlite3.open(copy.path);
-        try {
-          database.execute('PRAGMA user_version = 42');
-        } finally {
-          database.close();
-        }
+        editFixtureSql(copy, 'PRAGMA user_version = 42');
         final updated = await copy.readAsBytes();
         final updatedHash = sha256.convert(updated).toString();
         expect(updatedHash, isNot(spec['sha256']));

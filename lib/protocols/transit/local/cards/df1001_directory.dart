@@ -1,4 +1,5 @@
 import '../../../iso7816/ber_tlv.dart';
+import '../../tunion/tunion_apdu.dart';
 import '../apdu_exchange.dart';
 import '../card_aid.dart';
 import '../local_card_models.dart';
@@ -14,26 +15,14 @@ class Df1001Directory {
 
   Future<bool> select(List<ApduRecord> records) async {
     issuer = basic = fci = null;
-    final mf = await apdu(CardAid.selectMf, 'SELECT MF', records: records);
+    final select = apdu.reader(records);
+    final mf = await select(CardAid.selectMf, 'SELECT MF');
     if (mf != null && _matchesFid(mf, 0x3F00)) {
-      issuer = await apdu(
-        const [0, 0xB0, 0x84, 0, 0x3C],
-        'MF 0x04',
-        records: records,
-        strict: true,
-      );
-      basic = await apdu(
-        const [0, 0xB0, 0x85, 0, 0x20],
-        'MF 0x05',
-        records: records,
-        strict: true,
-      );
+      final read = apdu.reader(records, strict: true);
+      issuer = await read(TUnionApdu.readBinary(4, le: 60), 'MF 0x04');
+      basic = await read(TUnionApdu.readBinary(5, le: 32), 'MF 0x05');
     }
-    final selected = await apdu(
-      CardAid.select1001,
-      'SELECT DF 1001',
-      records: records,
-    );
+    final selected = await select(CardAid.select1001, 'SELECT DF 1001');
     if (selected == null || !_matchesFid(selected, 0x1001)) return false;
     fci = selected;
     return true;

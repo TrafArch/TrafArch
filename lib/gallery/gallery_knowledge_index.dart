@@ -70,15 +70,12 @@ class GalleryKnowledgeStation {
 
   final String name;
   final _codes = <(String, String)>{};
-
-  Set<(String, String)> get codes => UnmodifiableSetView(_codes);
 }
 
 /// 城市详情页的数据视图。样例（fixtures）与 live（已校验发布包）两条路径
 /// 都先转换成这个结构再导航，详情页因此不依赖具体数据源。
 class GalleryKnowledgeCityView {
   const GalleryKnowledgeCityView({
-    this.packagePath,
     required this.system,
     required this.name,
     required this.code,
@@ -87,7 +84,8 @@ class GalleryKnowledgeCityView {
     required this.codeCount,
     required this.lines,
     required this.hasStationData,
-  }) : _indexedStationCount = null;
+  }) : packagePath = null,
+       _indexedStationCount = null;
 
   final String system, name, code, province;
   final String? packagePath;

@@ -1,15 +1,17 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
-import 'support/gallery_scroll.dart';
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+import 'support/gallery_fixture.dart';
+import 'support/platform_channels.dart';
 
 const _archiveChannel = MethodChannel(
   'transit_card_analyzer/archive_documents',
@@ -20,12 +22,7 @@ void main() {
   late GalleryPreferences preferences;
 
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    )..monet = false;
+    c = sampleGalleryController()..monet = false;
     preferences = GalleryPreferences();
   });
 
@@ -35,46 +32,19 @@ void main() {
   });
 
   /// 拦截系统平台通道，收集触感反馈调用。
-  List<Object?> interceptHaptics(WidgetTester tester) {
-    final haptics = <Object?>[];
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
-      (call) async {
-        if (call.method == 'HapticFeedback.vibrate') {
-          haptics.add(call.arguments);
-        }
-        return null;
-      },
-    );
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        null,
-      ),
-    );
-    return haptics;
-  }
-
   Future<void> mount(
     WidgetTester tester, {
     GalleryPage page = GalleryPage.home,
   }) async {
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(const Size(412, 892));
     c.navigate(page);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(controller: c, preferences: preferences),
     );
-    await tester.pumpAndSettle();
   }
 
   Future<void> reveal(WidgetTester tester, String label) async {
-    await tester.scrollUntilVisible(
-      find.text(label),
-      300,
-      scrollable: galleryVerticalScroll(),
-    );
+    await tester.scrollGalleryTo(find.text(label), 300);
     await tester.pumpAndSettle();
   }
 
@@ -97,14 +67,12 @@ void main() {
     expect(c.hapticEnabled, isTrue);
 
     // 点击时仍开启：这一次点击振一次，随后开关关闭。
-    await tester.tap(find.text('震动'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('震动'));
     expect(c.hapticEnabled, isFalse);
     expect(haptics, ['HapticFeedbackType.selectionClick']);
 
     // 从关闭状态重新开启：点击前已关闭，不应振动。
-    await tester.tap(find.text('震动'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('震动'));
     expect(c.hapticEnabled, isTrue);
     expect(haptics, hasLength(1));
 
@@ -118,20 +86,17 @@ void main() {
 
     c.setHaptic(false);
     await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('nav-trips')));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byValueKey('nav-trips'));
     expect(c.mainPage, GalleryPage.trips);
     expect(haptics, isEmpty, reason: '关闭震动后底栏切换不得振动');
 
     // 重复点当前页本来就不振，关闭状态同样保持静默。
-    await tester.tap(find.byKey(const ValueKey('nav-trips')));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byValueKey('nav-trips'));
     expect(haptics, isEmpty);
 
     c.setHaptic(true);
     await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('nav-cards')));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byValueKey('nav-cards'));
     expect(c.mainPage, GalleryPage.cards);
     expect(haptics, ['HapticFeedbackType.selectionClick']);
 
@@ -143,19 +108,16 @@ void main() {
     await mount(tester, page: GalleryPage.settings);
     await reveal(tester, '外观主题');
 
-    await tester.tap(find.text('浅色'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('浅色'));
     expect(c.themeMode, ThemeMode.light);
     expect(haptics, ['HapticFeedbackType.selectionClick']);
 
-    await tester.tap(find.text('浅色'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('浅色'));
     expect(haptics, hasLength(1), reason: '点当前选项不得振动');
 
     c.setHaptic(false);
     await tester.pump();
-    await tester.tap(find.text('深色'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('深色'));
     expect(c.themeMode, ThemeMode.dark);
     expect(haptics, hasLength(1), reason: '关闭震动后选择器不得振动');
 
@@ -168,20 +130,17 @@ void main() {
     c.openCard(c.current);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('消费统计'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('消费统计'));
     expect(c.detailTab, 1);
     expect(haptics, ['HapticFeedbackType.selectionClick']);
 
-    await tester.tap(find.text('本周'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('本周'));
     expect(haptics, [
       'HapticFeedbackType.selectionClick',
       'HapticFeedbackType.selectionClick',
     ]);
 
-    await tester.tap(find.text('本周'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('本周'));
     expect(haptics, hasLength(2), reason: '点当前时段不得振动');
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -216,8 +175,7 @@ void main() {
     );
     await mount(tester, page: GalleryPage.settings);
     await reveal(tester, '导入卡片记录');
-    await tester.tap(find.text('导入卡片记录'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('导入卡片记录'));
 
     expect(find.text('选择导入来源'), findsNothing);
     expect(find.textContaining('读卡识途'), findsNothing);

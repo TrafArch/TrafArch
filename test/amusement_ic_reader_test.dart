@@ -1,8 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
 
-const _idm = <int>[0x01, 0x2E, 0x3A, 0x4B, 0x5C, 0x6D, 0x7E, 0x8F];
-const _pmm = <int>[0x00, 0xF1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+import 'support/felica_cards.dart';
+import 'support/felica_frames.dart';
+
 const _encryptedSpad0 = <int>[
   0x89,
   0x3D,
@@ -21,8 +22,6 @@ const _encryptedSpad0 = <int>[
   0xE2,
   0x31,
 ];
-
-List<int> _packet(List<int> body) => [body.length + 1, ...body];
 
 class _AicTag {
   _AicTag({
@@ -44,21 +43,16 @@ class _AicTag {
   final commands = <List<int>>[];
 
   List<int> get idBlock => [
-    ..._idm,
+    ...sampleIdm,
     (dfc >> 8) & 0xFF,
     dfc & 0xFF,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
+    ...List.filled(6, 0),
   ];
 
   Future<List<int>> transceive(List<int> command) async {
     commands.add(List<int>.of(command));
     if (command[1] == 0x00) {
-      return _packet([0x01, ..._idm, ..._pmm]);
+      return pollReply(sampleIdm, ic: 0xF1);
     }
     if (command[1] != 0x06) {
       throw StateError('FeliCa Lite does not support this command');
@@ -77,16 +71,9 @@ class _AicTag {
     final failure = idRead ? idFailure : spadFailure;
     if (failure != null) throw failure;
     if (idRead && idStatus != 0) {
-      return _packet([0x07, ..._idm, idStatus >> 8, idStatus & 0xFF]);
+      return felicaFrame([0x07, ...sampleIdm, idStatus >> 8, idStatus & 0xFF]);
     }
-    final response = _packet([
-      0x07,
-      ..._idm,
-      0,
-      0,
-      1,
-      ...(idRead ? idBlock : spad0),
-    ]);
+    final response = blocksReply(sampleIdm, [idRead ? idBlock : spad0]);
     return transformResponse?.call(command[15], response) ?? response;
   }
 
@@ -116,8 +103,8 @@ void main() {
       ]);
       expect(tag.commands, [
         [6, 0, 0x88, 0xB4, 0, 0],
-        [16, 6, ..._idm, 1, 0x0B, 0, 1, 0x80, 0x82],
-        [16, 6, ..._idm, 1, 0x0B, 0, 1, 0x80, 0],
+        [16, 6, ...sampleIdm, 1, 0x0B, 0, 1, 0x80, 0x82],
+        [16, 6, ...sampleIdm, 1, 0x0B, 0, 1, 0x80, 0],
       ]);
     },
   );
@@ -173,7 +160,7 @@ void main() {
       expect(result.state, FelicaReadState.accessDenied);
       expect(
         result.statuses.last.rawResponse,
-        _packet([0x07, ..._idm, 1, 0xA1]),
+        felicaFrame([0x07, ...sampleIdm, 1, 0xA1]),
       );
       expect(result.wallets, isEmpty);
       expect(tag.commands.map((command) => command[1]), [0, 6]);
@@ -183,7 +170,7 @@ void main() {
   test(
     'AIC rejected SPAD0 read keeps identity and reports access denied',
     () async {
-      final denied = _packet([0x07, ..._idm, 1, 0xA1]);
+      final denied = felicaFrame([0x07, ...sampleIdm, 1, 0xA1]);
       final tag = _AicTag(
         transformResponse: (block, response) => block == 0 ? denied : response,
       );
@@ -212,12 +199,7 @@ void main() {
         (systemCode: 0x1234, expected: 'felica_generic'),
       ]) {
         final selected = await CardAdapterRegistry.defaults().select(
-          FelicaCardContext(
-            idm: '012E3A4B5C6D7E8F',
-            idmBytes: _idm,
-            systemCodes: [item.systemCode],
-            protocol: protocol,
-          ),
+          felicaContext([item.systemCode], protocol: protocol),
         );
         expect(selected.cardType, item.expected);
       }
@@ -230,19 +212,17 @@ void main() {
     () async {
       final commands = <List<int>>[];
       final selected = await CardAdapterRegistry.defaults().select(
-        FelicaCardContext(
-          idm: '012E3A4B5C6D7E8F',
-          idmBytes: _idm,
-          systemCodes: const [0x0003],
+        felicaContext(
+          const [0x0003],
           protocol: FelicaProtocol((command) async {
             commands.add(command);
-            return _packet([0x03, ..._idm, 1, 0, 0]);
+            return serviceReply(sampleIdm);
           }),
         ),
       );
       expect(selected.cardType, 'suica');
       expect(commands, [
-        [13, 2, ..._idm, 1, 0x0F, 0x09],
+        [13, 2, ...sampleIdm, 1, 0x0F, 0x09],
       ]);
     },
   );

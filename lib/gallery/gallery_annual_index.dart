@@ -153,19 +153,9 @@ class _AnnualPages {
       index: v[0] as int,
       id: v[1] as String,
       cards: {card.id: card.name},
-      clock: AnnualFootprintClock(
-        DateTime.fromMillisecondsSinceEpoch(v[2] as int, isUtc: true),
-        precision: AnnualFootprintTimePrecision.values.byName(v[3] as String),
-      ),
+      clock: _ArchiveDisplayCodec._readRideClock(v),
       mode: TripModeFilter.values.byName(v[4] as String),
-      endpoints: [
-        for (final point in (v[5] as List).cast<List>())
-          AnnualFootprintEndpoint(
-            city: _ArchiveDisplayCodec._readPlace(point[0] as List?),
-            line: _ArchiveDisplayCodec._readPlace(point[1] as List?),
-            station: _ArchiveDisplayCodec._readPlace(point[2] as List?),
-          ),
-      ],
+      endpoints: _ArchiveDisplayCodec._readRideEndpoints(v),
     );
   }
 }

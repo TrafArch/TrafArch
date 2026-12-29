@@ -46,15 +46,8 @@ class KnowledgeBase {
   /// 终端编号 → 站点。空表示未加载 CU 站点数据库（展示层回退，不猜测）。
   final CityUnionTerminalMatcher cuTerminals;
 
-  /// 站点覆盖原始数据集（交通联合 + 城市一卡通各地区的线路 / 站点），
-  /// 保留原始 system / cityName / province 与逐站点条目，供设置「知识库」
-  /// 子页面展示当前数据库支持的地区、线路与站点。
-  final List<StationDataset> coverageDatasets;
-
-  /// 发布包格式版本号：null 表示未加载
-  /// 或库内未设置版本，供「知识库」页数据概况展示与 release 校验。
-  final int? tuDatabaseVersion;
-  final int? cuDatabaseVersion;
+  /// 侧栏将 TU、CU 覆盖的地区分别计数，重名或跨库同码不合并。
+  final int coverageRegionCount;
 
   /// 交通联合原始地区表查询入口（用户覆盖 + 未知站点上报）。
   /// 为 null 表示 TU 数据库未加载；页面应经此查询，不要自行拼 SQL。
@@ -82,9 +75,7 @@ class KnowledgeBase {
     this.cardProviders = const CardProviderRegistry.empty(),
     this.cityUnionCards = CityUnionCardTable.empty,
     this.cuTerminals = CityUnionTerminalMatcher.empty,
-    this.coverageDatasets = const [],
-    this.tuDatabaseVersion,
-    this.cuDatabaseVersion,
+    this.coverageRegionCount = 0,
     this.tuStations,
     this.tuLookup,
   });
@@ -121,7 +112,6 @@ class KnowledgeBase {
   /// published domain documents and queries the independently owned databases.
   static Future<KnowledgeBase> load(
     AssetBundle bundle, {
-    StationCodeTable? stationCodes,
     void Function(String protocol, Object error)? onStationLoadError,
   }) async {
     final issues = <String, String>{};
@@ -211,18 +201,15 @@ class KnowledgeBase {
         cuTerminals: cu?.terminalMatcher ?? CityUnionTerminalMatcher.empty,
         cuRepository: cu?.live,
         suicaStations: suica,
-        stationCodes: (stationCodes ?? StationCodeTable.empty).withLiveSources([
+        stationCodes: StationCodeTable.empty.withLiveSources([
           if (tu != null) TuRegionLiveSource(tu!.repository),
         ]),
         cardProviders: cardProviders,
-        coverageDatasets: [
-          if (tu != null) ...TuRegionLiveSource(tu!.repository).lazyDatasets(),
-          ...?cu?.live?.lazyDatasets(),
-        ],
+        coverageRegionCount:
+            (tu?.repository.datasetCount ?? 0) +
+            (cu?.live?.queryOverviews().length ?? 0),
         tuStations: tu?.repository,
         tuLookup: tu == null ? null : TuLookupService(tu!.repository),
-        tuDatabaseVersion: tu?.userVersion,
-        cuDatabaseVersion: cu?.databaseVersion,
         packageVersions: {
           if (tu != null) 'TU': tu!.package.version,
           if (cu?.live != null) 'CU': cu!.live!.package.version,

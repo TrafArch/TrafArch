@@ -74,6 +74,12 @@ String? normalizeTunionAcquirerCity(String? cityCode, {int? rawCity36}) {
   return _acquirerCityAliases[cityCode] ?? cityCode;
 }
 
+String? cycleAcquirerCity(TUnionTripRecord record) =>
+    normalizeTunionAcquirerCity(
+      record.cityCode,
+      rawCity36: cycleCityPair(record, 36),
+    );
+
 /// City pair from the record's own raw bytes at [offset]. The original reader
 /// uses this same arithmetic, including non-BCD nibbles. Missing raw bytes
 /// remain absent rather than becoming zero.

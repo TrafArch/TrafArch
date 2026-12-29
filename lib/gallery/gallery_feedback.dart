@@ -310,39 +310,14 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
       _remaining.value = 1;
       return;
     }
-    if (message.type == GalleryFeedbackType.updateSuccess) {
-      _startUpdateCountdown(message, entering: entering);
-    } else {
-      _scheduleDismiss(message, entering: entering);
-    }
-  }
-
-  void _startUpdateCountdown(_Message message, {required bool entering}) {
-    _remaining.value = 1;
-    final lifetime = MediaQuery.accessibleNavigationOf(context)
-        ? const Duration(seconds: 10)
-        : GalleryMotion.updateCountdown;
-    if (_reduceMotion || !GalleryFeedbackHost.debugAnimateCountdown) {
-      _timer = Timer(lifetime, _dismiss);
-      return;
-    }
-    // Start both tickers together. Keep the fill full until the slide ends.
-    final delay = entering ? GalleryMotion.feedbackIn : Duration.zero;
-    final total = delay + lifetime;
-    _remaining
-        .animateBack(
-          0,
-          duration: total,
-          curve: Interval(delay.inMicroseconds / total.inMicroseconds, 1),
-        )
-        .then((_) {
-          if (mounted && _current == message && _remaining.isDismissed) {
-            _dismiss();
-          }
-        });
+    _scheduleDismiss(message, entering: entering);
   }
 
   void _scheduleDismiss(_Message message, {required bool entering}) {
+    if (message.type == GalleryFeedbackType.updateSuccess) {
+      _startCountdown(message, entering: entering);
+      return;
+    }
     final textLength =
         message.message.runes.length + (message.title?.runes.length ?? 0);
     final accessible = MediaQuery.accessibleNavigationOf(context);
@@ -378,13 +353,18 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   void _startCountdown(
     _Message message, {
     required bool entering,
-    required Duration lifetime,
+    Duration? lifetime,
   }) {
     _remaining.value = 1;
+    // Update confirmations use a fixed countdown instead of the reading time.
+    lifetime ??= MediaQuery.accessibleNavigationOf(context)
+        ? const Duration(seconds: 10)
+        : GalleryMotion.updateCountdown;
     if (_reduceMotion || !GalleryFeedbackHost.debugAnimateCountdown) {
       _timer = Timer(lifetime, _dismiss);
       return;
     }
+    // Start both tickers together. Keep the fill full until the slide ends.
     final delay = entering ? GalleryMotion.feedbackIn : Duration.zero;
     final total = delay + lifetime;
     _remaining
@@ -432,11 +412,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     if (message == null || message.loading) return;
     _timer?.cancel();
     _remaining.stop();
-    if (message.type == GalleryFeedbackType.updateSuccess) {
-      _startUpdateCountdown(message, entering: false);
-    } else {
-      _scheduleDismiss(message, entering: false);
-    }
+    _scheduleDismiss(message, entering: false);
   }
 
   void _dismiss({bool action = false, bool swipe = false}) {

@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../../shared/card_clock.dart';
+import '../../protocols/bytes.dart' show compactHex, formatHexByte;
 import '../../protocols/transit/local/cards/macau_pass_card.dart';
 import '../../protocols/transit/local/cards/tft_local_card.dart';
 import '../../protocols/transit/local/cards/wuhan_tong_card.dart';
@@ -32,15 +34,19 @@ enum LocalTripSourceFilter {
 /// A local wallet can coexist with TU. Its SFI 0x18 alone does not prove
 /// rail travel; only the local parser's explicit mode flag can do that.
 enum LocalTripProfile {
-  general,
-  beijing,
-  wuhan,
-  lingnan,
-  shenzhen,
-  macau,
-  suxin,
-  cika,
-  tft,
+  general(null),
+  beijing(null),
+  wuhan(LocalTripSourceFilter.wuhan, hasLedgerSequence: true),
+  lingnan(LocalTripSourceFilter.lingnan),
+  shenzhen(LocalTripSourceFilter.shenzhen),
+  macau(LocalTripSourceFilter.macau, hasLedgerSequence: true),
+  suxin(LocalTripSourceFilter.suxin, hasLedgerSequence: true),
+  cika(LocalTripSourceFilter.cika, hasLedgerSequence: true),
+  tft(LocalTripSourceFilter.tft, hasLedgerSequence: true);
+
+  const LocalTripProfile(this._source, {this._hasLedgerSequence = false});
+  final LocalTripSourceFilter? _source;
+  final bool _hasLedgerSequence;
 }
 
 const localTripSourceLabels = <LocalTripSourceFilter, String>{
@@ -63,21 +69,12 @@ LocalTripSourceFilter localTripSourceOf(
   ApduRecord record, {
   LocalTripProfile profile = LocalTripProfile.general,
 }) {
-  if (profile == LocalTripProfile.lingnan) {
-    return record.isMetro
-        ? LocalTripSourceFilter.metro
-        : LocalTripSourceFilter.lingnan;
+  if (profile == LocalTripProfile.lingnan && record.isMetro) {
+    return LocalTripSourceFilter.metro;
   }
-  if (profile == LocalTripProfile.shenzhen) {
-    return LocalTripSourceFilter.shenzhen;
-  }
-  if (profile == LocalTripProfile.macau) return LocalTripSourceFilter.macau;
   // These applications use the same SFI for different kinds of ledger.
   // A file selector alone does not identify a transport mode.
-  if (profile == LocalTripProfile.wuhan) return LocalTripSourceFilter.wuhan;
-  if (profile == LocalTripProfile.suxin) return LocalTripSourceFilter.suxin;
-  if (profile == LocalTripProfile.cika) return LocalTripSourceFilter.cika;
-  if (profile == LocalTripProfile.tft) return LocalTripSourceFilter.tft;
+  if (profile._source case final source?) return source;
   if (record.isMetro) return LocalTripSourceFilter.metro;
   if (record.isBus) return LocalTripSourceFilter.bus;
   if (record.isFerry) return LocalTripSourceFilter.ferry;
@@ -197,9 +194,6 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
   ApduRecord record, {
   required String currencySymbol,
   LocalTripProfile profile = LocalTripProfile.general,
-  String? cityName,
-  bool remote = false,
-  String? titlePrefix,
 }) {
   final source = localTripSourceOf(record, profile: profile);
   final macau = profile == LocalTripProfile.macau;
@@ -207,12 +201,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
   final ledgerSequence = wuhan
       ? WuhanTongCard.transactionSequence(record.rawBody ?? record.response)
       : record.statusCode;
-  final hasLedgerSequence =
-      macau ||
-      wuhan ||
-      profile == LocalTripProfile.suxin ||
-      profile == LocalTripProfile.cika ||
-      profile == LocalTripProfile.tft;
+  final hasLedgerSequence = profile._hasLedgerSequence;
   final kindLabel = localTripKindLabel(record, profile: profile);
   final isRecharge = kindLabel == '充值' && record.tripDelta == null;
   final tft = profile == LocalTripProfile.tft;
@@ -278,7 +267,6 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
     title: isRecharge
         ? '充值'
         : [
-            if (titlePrefix != null && titlePrefix.isNotEmpty) titlePrefix,
             if (mode != TripModeFilter.other) ?terminalType,
             kindLabel,
             ?countText,
@@ -300,8 +288,6 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
     rawHex: rawHex,
     fields: [
       ('记录类型', kindLabel),
-      if (isRecharge && titlePrefix != null && titlePrefix.isNotEmpty)
-        ('钱包', titlePrefix),
       (hasLedgerSequence ? '文件记录号' : '交易序号', '${record.recordNumber}'),
       ('交易时间', timeLabel ?? '未知'),
       if (profile == LocalTripProfile.lingnan) ('时间精度', '年份推断，秒未知'),
@@ -310,15 +296,9 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       if (record.directory case final name?) ('目录', name),
       if (hasLedgerSequence) ...[
         ('卡内交易序号', ledgerSequence?.toString() ?? '未知'),
-        (
-          '交易类型码',
-          '0x${record.posType.toRadixString(16).padLeft(2, '0').toUpperCase()}',
-        ),
+        ('交易类型码', '0x${formatHexByte(record.posType)}'),
       ] else
-        (
-          '状态字节',
-          '0x${record.statusCode.toRadixString(16).padLeft(2, '0').toUpperCase()}',
-        ),
+        ('状态字节', '0x${formatHexByte(record.statusCode)}'),
       if (record.terminalHex != null && record.terminalHex!.isNotEmpty)
         ('终端 HEX', record.terminalHex!),
       if (terminalType != null) ('终端类型', terminalType),
@@ -326,7 +306,6 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       if (record.cityCode > 0 && (!tft || terminalType != null))
         ('城市代码', record.cityCode.toString()),
       ('来源文件', record.label ?? localTripSourceLabels[source]!),
-      if (cityName != null && cityName.isNotEmpty) ('城市', cityName),
     ],
   );
   return TripCardPresentation(
@@ -334,7 +313,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
     source: source,
     mode: mode,
     dateText: time == null ? '日期未知' : (time.split(' ').first),
-    remote: remote,
+    remote: false,
     journeyEvent: JourneyEvent(
       payload: info,
       mode: mode,
@@ -353,18 +332,13 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
 
 String? _recordTime(DateTime timestamp, {bool secondsKnown = true}) {
   if (timestamp.millisecondsSinceEpoch == 0) return null;
-  String two(int value) => value.toString().padLeft(2, '0');
-  return '${timestamp.year}-${two(timestamp.month)}-${two(timestamp.day)} '
-      '${two(timestamp.hour)}:${two(timestamp.minute)}'
-      '${secondsKnown ? ':${two(timestamp.second)}' : ''}';
+  return cardDateTimeText(timestamp, secondsKnown: secondsKnown);
 }
 
 String? _recordRaw(ApduRecord record) {
   final bytes = record.response ?? record.rawBody;
   if (bytes == null || bytes.isEmpty) return null;
-  return bytes
-      .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
-      .join();
+  return compactHex(bytes);
 }
 
 /// 归档字段 → [ApduRecord]：卡片详情 / 恢复现场用捕获时保存的字段还原
@@ -380,42 +354,30 @@ ApduRecord? restoreLocalTripRecord(
   final raw = fields['rawBody'] ?? fields['response'];
   final timestamp = fields['timestamp'];
   if (recordNumber is! int || timestamp is! int) return null;
+  T? field<T>(String key) {
+    final value = fields[key];
+    return value is T ? value : null;
+  }
+
   final record = ApduRecord()
-    ..directory = fields['directory'] is String
-        ? fields['directory'] as String
-        : null
-    ..tripDelta = fields['tripDelta'] is int ? fields['tripDelta'] as int : null
+    ..directory = field<String>('directory')
+    ..tripDelta = field<int>('tripDelta')
     ..recordNumber = recordNumber
-    ..fileSelector = fields['fileSelector'] is int
-        ? fields['fileSelector'] as int
-        : 0
-    ..statusCode = fields['statusCode'] is int ? fields['statusCode'] as int : 0
-    ..posType = fields['posType'] is int
-        ? fields['posType'] as int
-        : fields['subtype'] is int
-        ? fields['subtype'] as int
-        : 0
-    ..balanceDelta = fields['balanceDelta'] is int
-        ? fields['balanceDelta'] as int
-        : fields['amountDelta'] is int
-        ? fields['amountDelta'] as int
-        : 0
-    ..cityCode = fields['cityCode'] is int ? fields['cityCode'] as int : 0
+    ..fileSelector = field<int>('fileSelector') ?? 0
+    ..statusCode = field<int>('statusCode') ?? 0
+    ..posType = field<int>('posType') ?? field<int>('subtype') ?? 0
+    ..balanceDelta =
+        field<int>('balanceDelta') ?? field<int>('amountDelta') ?? 0
+    ..cityCode = field<int>('cityCode') ?? 0
     ..isMetro = fields['isMetro'] == true
     ..isBus = fields['isBus'] == true
     ..isFerry = fields['isFerry'] == true
     ..isOtherA = fields['isOtherA'] == true
     ..isOtherB = fields['isOtherB'] == true
-    ..terminalHex = fields['terminalHex'] is String
-        ? fields['terminalHex'] as String
-        : null
-    ..terminalCarrier = fields['terminalCarrier'] is int
-        ? fields['terminalCarrier'] as int
-        : null
-    ..terminalStation = fields['terminalStation'] is String
-        ? fields['terminalStation'] as String
-        : null
-    ..label = fields['label'] is String ? fields['label'] as String : null;
+    ..terminalHex = field<String>('terminalHex')
+    ..terminalCarrier = field<int>('terminalCarrier')
+    ..terminalStation = field<String>('terminalStation')
+    ..label = field<String>('label');
   record.timestamp = ApduRecord.restoreTimestamp(
     timestamp,
     isUtc:

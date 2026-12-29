@@ -1,8 +1,11 @@
 library;
 
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import '../../../bytes.dart';
+import '../../tunion/tunion_apdu.dart';
+import '../../tunion/tunion_codec.dart';
 import '../apdu_exchange.dart';
 import '../card_aid.dart';
 import '../local_card_models.dart';
@@ -16,20 +19,15 @@ class LingnanTong {
   final DateTime Function() _today;
 
   static bool isBlankFare(List<int> body) =>
-      body.length >= 23 &&
-      (body.every((b) => b == 0) || body.every((b) => b == 0xFF));
+      body.length >= 23 && LocalHex.isUnwrittenIdentifier(body);
 
   static bool matchesTuIdentity({
     required bool confirmed,
     required String? cardNumber,
   }) {
-    if (!confirmed ||
-        cardNumber == null ||
-        cardNumber.isEmpty ||
-        RegExp(r'[^0-9]').hasMatch(cardNumber)) {
-      return false;
-    }
-    final number = cardNumber.replaceFirst(RegExp(r'^0+'), '');
+    if (!confirmed) return false;
+    final number = tuIdentityDigits(cardNumber);
+    if (number == null) return false;
     // Wuyi Tong (31048710) has been observed with both PAY.APPY/TICL and TU.
     return const [
       '31048703',
@@ -56,6 +54,7 @@ class LingnanTong {
     extras.slots['lnt.${name}Confirmed'] = false;
     final attempts = <Map<String, Object?>>[];
     extras.slots['lnt.${name}Select'] = attempts;
+    final directory = 'PAY.${name.toUpperCase()}';
     for (final command in [
       <int>[...aid, 0x00],
       aid,
@@ -74,11 +73,12 @@ class LingnanTong {
       evidence['selected'] = result.isSuccess;
       if (response != null) {
         records.add(
-          ApduRecord()
-            ..directory = 'PAY.${name.toUpperCase()}'
-            ..commandHex = compactHex(command)
-            ..response = response.raw
-            ..label = 'SELECT PAY.${name.toUpperCase()}',
+          ApduRecord.frame(
+            compactHex(command),
+            response.raw,
+            'SELECT $directory',
+            directory: directory,
+          ),
         );
       }
       if (result.isSuccess) {
@@ -130,11 +130,12 @@ class LingnanTong {
       info.rawInfo = List<int>.of(body);
       extras.slots['lnt.infoRaw'] = List<int>.of(body);
       records.add(
-        ApduRecord()
-          ..directory = 'PAY.APPY'
-          ..commandHex = compactHex(command)
-          ..response = response.raw
-          ..label = '岭南通基本信息',
+        ApduRecord.frame(
+          compactHex(command),
+          response.raw,
+          '岭南通基本信息',
+          directory: 'PAY.APPY',
+        ),
       );
       final decoded = decodeAppyInfo(body);
       info.cardNumber = decoded.cardNumber ?? info.cardNumber;
@@ -160,19 +161,22 @@ class LingnanTong {
     final number = serial == null || LocalHex.isUnwrittenIdentifier(serial)
         ? null
         : compactHex(serial);
+    DateTime? date(int offset) => body.length < offset + 4
+        ? null
+        : LocalHex.utcBcdDate(body.sublist(offset, offset + 4));
     return (
       cardNumber: number != null && RegExp(r'^[0-9]+$').hasMatch(number)
           ? number
           : null,
-      issueDate: body.length < 27 ? null : _fullDate(body.sublist(23, 27)),
-      expiryDate: body.length < 31 ? null : _fullDate(body.sublist(27, 31)),
+      issueDate: date(23),
+      expiryDate: date(27),
       issuerCode: body.length < 52 ? null : compactHex(body.sublist(48, 52)),
     );
   }
 
   static int? decodeWalletBalance(List<int> balance) {
     if (balance.length != 4) return null;
-    final raw = _be(balance);
+    final raw = TUnionCodec.beInt(balance, 0, 4);
     final low = raw & 0x7FFFFFFF;
     return raw & 0x80000000 == 0
         ? raw
@@ -182,7 +186,7 @@ class LingnanTong {
   }
 
   Future<List<int>?> _readStats(List<ApduRecord> records) => _apdu.call(
-    const [0x00, 0xB2, 0x01, 0x44, 0x16],
+    TUnionApdu.readRecord(8, 1, le: 22),
     'LNT monthly statistics',
     records: records,
     verbose: true,
@@ -203,16 +207,7 @@ class LingnanTong {
       monthly = await _readStats(records);
       if (monthly != null) extras.slots['lnt.statsRaw'] = monthly;
     }
-    int? statsMonth;
-    if (monthly != null) {
-      if (monthly.length >= 5) {
-        final year = _bcd(monthly[3]);
-        final month = _bcd(monthly[4]);
-        if (year != null && month != null && month >= 1 && month <= 12) {
-          statsMonth = (2000 + year) * 100 + month;
-        }
-      }
-    }
+    final statsMonth = LocalHex.statsMonth(monthly, 3);
     extras.slots['lnt.statsMonth'] = statsMonth;
     final balance = await _apdu.call(
       CardAid.balanceCheck,
@@ -233,13 +228,10 @@ class LingnanTong {
     final metadata = <Map<String, Object?>>[];
     extras.slots['lnt.transactions'] = metadata;
     for (var n = 1; n <= 30; n++) {
-      final body = await _apdu.call([
-        0x00,
-        0xB2,
-        n,
-        0xC4,
-        0x17,
-      ], 'LNT transaction $n');
+      final body = await _apdu(
+        TUnionApdu.readRecord(0x18, n, le: 23),
+        'LNT transaction $n',
+      );
       if (body == null || body.isEmpty) break;
       if (body.length != 23) {
         records.add(
@@ -261,15 +253,11 @@ class LingnanTong {
       if (isBlankFare(body)) continue;
       final type = body[9];
       final subtype = body[22];
-      final amount = _be(body.sublist(6, 9));
-      final record = ApduRecord()
+      final amount = TUnionCodec.beInt(body, 6, 3);
+      final record = ApduRecord.purse(body, n)
         ..directory = 'PAY.TICL'
         ..type = 2
         ..rawBody = Uint8List.fromList(body)
-        ..recordNumber = n
-        ..fileSelector = 0xC4
-        ..posType = type
-        ..terminalHex = compactHex(body.sublist(10, 16))
         ..balanceDelta = type == 0x02 ? amount : -amount
         ..isMetro = type == 0x09 && const [0x11, 0x17, 0x31].contains(subtype);
       records.add(record);
@@ -303,84 +291,69 @@ class LingnanTong {
     final lower = issue == null
         ? null
         : DateTime.utc(issue.year, issue.month, issue.day);
-    final relative = <int?>[];
+    final bySlot = <_FareDay?>[];
     int? newer;
-    var wraps = 0;
-    final days = <int?>[];
+    var offset = 0;
     for (final record in fares) {
-      final b = record.rawBody!;
-      final m = _bcd(b[18]);
-      final d = _bcd(b[19]);
-      final valid = m != null && d != null && _date(2000, m, d) != null;
-      final mmdd = valid ? m * 100 + d : null;
-      days.add(mmdd);
-      if (mmdd == null) {
-        relative.add(null);
-      } else {
-        if (newer != null && mmdd > newer) wraps--;
-        relative.add(wraps);
-        newer = mmdd;
+      final body = record.rawBody!;
+      final month = LocalHex.checkedBcd(body[18]);
+      final day = LocalHex.checkedBcd(body[19]);
+      if (month == null ||
+          day == null ||
+          LocalHex.utcDay(2000, month, day) == null) {
+        bySlot.add(null);
+        continue;
       }
+      final mmdd = month * 100 + day;
+      if (newer != null && mmdd > newer) offset--;
+      bySlot.add((month: month, day: day, offset: offset));
+      newer = mmdd;
     }
-    final indices = [
-      for (var i = 0; i < days.length; i++)
-        if (days[i] != null) i,
-    ];
-    DateTime? at(int i, int base) =>
-        _date(base + relative[i]!, days[i]! ~/ 100, days[i]! % 100);
-    bool bounded(int base) => indices.every((i) {
-      final date = at(i, base);
+    final days = bySlot.nonNulls.toList(growable: false);
+    DateTime? at(_FareDay d, int base) =>
+        LocalHex.utcDay(base + d.offset, d.month, d.day);
+    bool bounded(int base) => days.every((d) {
+      final date = at(d, base);
       return date != null &&
           !date.isAfter(today) &&
           (lower == null || !date.isBefore(lower));
     });
-    int? base;
-    var basis = 'today';
-    if (indices.isNotEmpty && statsMonth != null) {
-      for (final i in indices) {
-        if (days[i]! ~/ 100 != statsMonth % 100) continue;
-        final candidate = statsMonth ~/ 100 - relative[i]!;
-        if (bounded(candidate)) {
-          base = candidate;
-          basis = 'statistics-month-match';
-          break;
+    // Prefer a matching statistics month, then the first bounded year
+    // after it. Fall back to the most recent plausible year.
+    (int?, String) chooseYear() {
+      if (days.isEmpty) return (null, 'unknown');
+      if (statsMonth != null) {
+        for (final d in days) {
+          if (d.month != statsMonth % 100) continue;
+          final year = statsMonth ~/ 100 - d.offset;
+          if (bounded(year)) return (year, 'statistics-month-match');
         }
-      }
-      if (base == null) {
-        final oldest = indices.last;
-        var candidate = statsMonth ~/ 100 - relative[oldest]!;
-        final day = at(oldest, candidate);
-        if (day == null || day.year * 100 + day.month <= statsMonth) {
-          candidate++;
-        }
+        final oldest = days.last;
+        var year = statsMonth ~/ 100 - oldest.offset;
+        final day = at(oldest, year);
+        if (day == null || day.year * 100 + day.month <= statsMonth) year++;
         if (lower != null) {
-          candidate = candidate < lower.year - relative[oldest]!
-              ? lower.year - relative[oldest]!
-              : candidate;
-          if (at(oldest, candidate)?.isBefore(lower) ?? false) {
-            candidate++;
-          }
+          year = max(year, lower.year - oldest.offset);
+          if (at(oldest, year)?.isBefore(lower) ?? false) year++;
         }
-        if (bounded(candidate)) {
-          base = candidate;
-          basis = 'after-statistics-month';
-        }
+        if (bounded(year)) return (year, 'after-statistics-month');
       }
-    }
-    if (base == null && indices.isNotEmpty) {
       final minimum = lower?.year ?? 1;
       for (var year = today.year; year >= minimum; year--) {
-        if (bounded(year)) {
-          base = year;
-          break;
-        }
+        if (bounded(year)) return (year, 'today');
       }
+      return (null, 'unknown');
     }
+
+    final (base, basis) = chooseYear();
+    final todayIso = today.toIso8601String();
+    final issueIso = lower?.toIso8601String();
     for (var i = 0; i < fares.length; i++) {
       final b = fares[i].rawBody!;
-      final hour = _bcd(b[20]);
-      final minute = _bcd(b[21]);
-      final day = base == null || relative[i] == null ? null : at(i, base);
+      final hour = LocalHex.checkedBcd(b[20]);
+      final minute = LocalHex.checkedBcd(b[21]);
+      final d = bySlot[i];
+      final day = base == null || d == null ? null : at(d, base);
       final valid =
           day != null &&
           hour != null &&
@@ -390,28 +363,15 @@ class LingnanTong {
       fares[i].timestamp = valid
           ? DateTime.utc(day.year, day.month, day.day, hour, minute)
           : DateTime.fromMillisecondsSinceEpoch(0);
-      metadata[i]['yearBasis'] = base == null ? 'unknown' : basis;
+      metadata[i]['yearBasis'] = basis;
       metadata[i]['inferredYear'] = day?.year;
       metadata[i]['dateUncertain'] = true;
       metadata[i]['invalidOrUnboundedDate'] = !valid;
       metadata[i]['statsMonth'] = statsMonth;
-      metadata[i]['issueDate'] = lower?.toIso8601String();
-      metadata[i]['today'] = today.toIso8601String();
+      metadata[i]['issueDate'] = issueIso;
+      metadata[i]['today'] = todayIso;
     }
   }
-
-  static int? _bcd(int b) =>
-      (b >> 4) > 9 || (b & 15) > 9 ? null : (b >> 4) * 10 + (b & 15);
-  static int _be(List<int> bytes) => bytes.fold(0, (v, b) => (v << 8) | b);
-  static DateTime? _date(int y, int m, int d) {
-    if (y < 1 || m < 1 || m > 12 || d < 1 || d > 31) return null;
-    final value = DateTime.utc(y, m, d);
-    return value.year == y && value.month == m && value.day == d ? value : null;
-  }
-
-  static DateTime? _fullDate(List<int> b) {
-    final parts = b.map(_bcd).toList();
-    if (parts.any((v) => v == null)) return null;
-    return _date(parts[0]! * 100 + parts[1]!, parts[2]!, parts[3]!);
-  }
 }
+
+typedef _FareDay = ({int month, int day, int offset});

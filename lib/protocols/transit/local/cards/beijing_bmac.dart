@@ -1,5 +1,7 @@
 library;
 
+import '../../tunion/tunion_apdu.dart';
+import '../../tunion/tunion_codec.dart';
 import '../apdu_exchange.dart';
 import '../card_aid.dart';
 import '../local_card_models.dart';
@@ -29,9 +31,9 @@ class BeijingBmac {
     final issuer = directory.issuer;
     if (issuer == null || issuer.length != 60) return false;
     final serial = issuer.sublist(0, 8);
-    final effective = _date(issuer.sublist(24, 28));
-    final expiry = _date(issuer.sublist(28, 32));
-    if (!_bcd(serial) ||
+    final effective = LocalHex.utcBcdDate(issuer.sublist(24, 28));
+    final expiry = LocalHex.utcBcdDate(issuer.sublist(28, 32));
+    if (!serial.every(TUnionCodec.isBcdByte) ||
         serial.every((b) => b == 0) ||
         effective == null ||
         expiry == null ||
@@ -49,8 +51,8 @@ class BeijingBmac {
       ..expiryDate = expiry;
     extras.slots['bmac.issuerRaw'] = LocalHex.bytesToHex(issuer);
     extras.slots['bmac.basicRaw'] = LocalHex.bytesToHex(basic);
-    extras.slots['bmac.overdraftRaw'] = _uint(basic.sublist(0, 3));
-    extras.slots['bmac.transactionCount'] = _uint(basic.sublist(3, 5));
+    extras.slots['bmac.overdraftRaw'] = TUnionCodec.beInt(basic, 0, 3);
+    extras.slots['bmac.transactionCount'] = TUnionCodec.beInt(basic, 3, 2);
     return true;
   }
 
@@ -59,15 +61,11 @@ class BeijingBmac {
     List<ApduRecord> records,
     CardExtras extras,
   ) async {
-    final balance = await _apdu(
-      CardAid.balanceCheck,
-      'BMAC 余额',
-      records: records,
-      strict: true,
-    );
+    final read = _apdu.reader(records, strict: true);
+    final balance = await read(CardAid.balanceCheck, 'BMAC 余额');
     if (balance != null && balance.length == 4) {
       extras.slots['bmac.balanceRaw'] = LocalHex.bytesToHex(balance);
-      final value = _uint(balance);
+      final value = TUnionCodec.beInt(balance, 0, 4);
       info.balance = value == 0
           ? -(extras.slots['bmac.overdraftRaw']! as int)
           : value;
@@ -75,11 +73,9 @@ class BeijingBmac {
     final recharges = <Map<String, Object?>>[];
     extras.slots['bmac.recharges'] = recharges;
     for (var n = 1; n <= 3; n++) {
-      final raw = await _apdu(
-        [0x00, 0xB2, n, 0x9C, 0x17],
+      final raw = await read(
+        TUnionApdu.readRecord(0x13, n, le: 23),
         'BMAC 充值 #$n',
-        records: records,
-        strict: true,
       );
       if (raw == null) break;
       final entry = <String, Object?>{
@@ -92,20 +88,15 @@ class BeijingBmac {
         continue;
       }
       entry.addAll({
-        'balanceBeforeRaw': _uint(raw.sublist(0, 3)),
-        'balanceAfterRaw': _uint(raw.sublist(3, 6)),
+        'balanceBeforeRaw': TUnionCodec.beInt(raw, 0, 3),
+        'balanceAfterRaw': TUnionCodec.beInt(raw, 3, 3),
         'dateBcd': LocalHex.bytesToHex(raw.sublist(8, 11)),
         'dateBcdValid': _shortDateValid(raw.sublist(8, 11)),
         'terminalHex': LocalHex.bytesToHex(raw.sublist(11, 17)),
       });
       // YY does not establish a century; preserve it without inventing a date.
     }
-    final bus = await _apdu(
-      const [0x00, 0xB0, 0x94, 0x00, 0x18],
-      'BMAC 公交过程',
-      records: records,
-      strict: true,
-    );
+    final bus = await read(TUnionApdu.readBinary(0x14, le: 24), 'BMAC 公交过程');
     if (bus == null) return;
     extras.slots['bmac.busRaw'] = LocalHex.bytesToHex(bus);
     if (bus.length != 24) return;
@@ -113,37 +104,15 @@ class BeijingBmac {
       'boardingTimeBcd': LocalHex.bytesToHex(bus.sublist(0, 6)),
       'boardingTimeBcdValid':
           _shortDateValid(bus.sublist(0, 3)) &&
-          _bcd(bus.sublist(3, 6)) &&
-          _decimal(bus[3]) < 24 &&
-          _decimal(bus[4]) < 60 &&
-          _decimal(bus[5]) < 60,
+          bus.sublist(3, 6).every(TUnionCodec.isBcdByte) &&
+          LocalHex.bcdToInt(bus[3]) < 24 &&
+          LocalHex.bcdToInt(bus[4]) < 60 &&
+          LocalHex.bcdToInt(bus[5]) < 60,
       'directionRaw': bus[6],
       'lineCode': bus[9] | (bus[10] << 8),
     };
   }
 
-  static int _uint(List<int> bytes) =>
-      bytes.fold(0, (value, byte) => (value << 8) | byte);
-
-  static bool _bcd(List<int> bytes) =>
-      bytes.every((b) => b >> 4 <= 9 && (b & 15) <= 9);
-
-  static int _decimal(int b) => (b >> 4) * 10 + (b & 15);
-
-  static DateTime? _date(List<int> bytes) {
-    if (!_bcd(bytes)) return null;
-    final year = _decimal(bytes[0]) * 100 + _decimal(bytes[1]);
-    final month = _decimal(bytes[2]);
-    final day = _decimal(bytes[3]);
-    final date = DateTime.utc(year, month, day);
-    return year > 0 &&
-            date.year == year &&
-            date.month == month &&
-            date.day == day
-        ? date
-        : null;
-  }
-
   static bool _shortDateValid(List<int> bytes) =>
-      _bcd(bytes) && _date([0x20, ...bytes]) != null;
+      LocalHex.utcBcdDate([0x20, ...bytes]) != null;
 }

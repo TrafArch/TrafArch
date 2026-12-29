@@ -14,8 +14,6 @@ import 'support/published_reference_fixture.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
-import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
-import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/features/qr/application/qr_acquisition.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/jt_t1179_qr_display.dart';
 import 'package:transit_card_analyzer/protocols/transit/qr/jt_t1179_qr_parser.dart';
@@ -26,6 +24,7 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 
+import 'support/platform_channels.dart';
 import 'support/test_database.dart';
 import 'support/jt_t1179_sample.dart';
 
@@ -62,13 +61,7 @@ void main() {
 
   group('JT/T 1179 二维码解析与展示扩展', () {
     test('非 BCD 发卡机构不遮蔽其原码、其他证书字段和乘车码金额', () async {
-      final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-      final app = AppDependencies(
-        database: testDatabase(),
-        settingsStore: MemorySettingsStore(),
-        logger: logger,
-      );
-      addTearDown(app.dispose);
+      final app = _recordingApp();
       expect(app.parseQrBytes(sampleQr()..[10] = 0xfa), isTrue);
       final events = (await app.diagnostics.sessions()).single.events;
       final records = {
@@ -83,13 +76,7 @@ void main() {
     });
 
     test('成功二维码及证书按两个解析器保存全部字段', () async {
-      final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-      final app = AppDependencies(
-        database: testDatabase(),
-        settingsStore: MemorySettingsStore(),
-        logger: logger,
-      );
-      addTearDown(app.dispose);
+      final app = _recordingApp();
       expect(app.parseQrBytes(sampleQr()), isTrue);
       final session = (await app.diagnostics.sessions()).single;
       expect(session.isQr, isTrue);
@@ -377,9 +364,7 @@ void main() {
 
     for (final asText in [false, true]) {
       test('更换乘车码后冷启动恢复新码并保留其他现场字段 asText=$asText', () async {
-        final memory = _QrMemory()..release.complete();
-        final app = _newApp(memory: memory);
-        await app.init();
+        final (memory, app) = await _readyApp();
         app.recoveryRoute = '/qr';
         final old = sampleQr();
         expect(app.parseQrBytes(old), isTrue);
@@ -411,9 +396,7 @@ void main() {
     }
 
     test('更新恢复现场失败仍可查看新码，重新采集可重试写入', () async {
-      final memory = _QrMemory()..release.complete();
-      final app = _newApp(memory: memory);
-      await app.init();
+      final (memory, app) = await _readyApp();
       final original = sampleQr();
       expect(app.parseQrBytes(original), isTrue);
       expect(await app.handleMemoryPressure(true), isTrue);
@@ -463,9 +446,7 @@ void main() {
 
     for (final fail in [true, false]) {
       test('清除乘车码时保存现场必须等待清除或回滚完成 fail=$fail', () async {
-        final memory = _QrMemory()..release.complete();
-        final app = _newApp(memory: memory);
-        await app.init();
+        final (memory, app) = await _readyApp();
         app.recoveryRoute = '/qr';
         final time = DateTime.utc(2026, 12, 11, 12, 34, 56);
         expect(app.parseQrBytes(sampleQr(), capturedAt: time), isTrue);
@@ -488,9 +469,7 @@ void main() {
     }
 
     test('连续清除同一乘车码失败时只提示一次，原码和获取时间仍可重试', () async {
-      final memory = _QrMemory()..release.complete();
-      final app = _newApp(memory: memory);
-      await app.init();
+      final (memory, app) = await _readyApp();
       final time = DateTime.utc(2026, 12, 12, 8, 30);
       expect(app.parseQrBytes(sampleQr(), capturedAt: time), isTrue);
       expect(await app.handleMemoryPressure(true), isTrue);
@@ -509,9 +488,7 @@ void main() {
     });
 
     test('清除期间收到新码后再次清除，失败只恢复新码', () async {
-      final memory = _QrMemory()..release.complete();
-      final app = _newApp(memory: memory);
-      await app.init();
+      final (memory, app) = await _readyApp();
       expect(app.parseQrBytes(sampleQr()), isTrue);
       expect(await app.handleMemoryPressure(true), isTrue);
       memory.failWrite = true;
@@ -530,9 +507,7 @@ void main() {
     });
 
     test('现场写入失败时保留乘车码以便重试，重试只清除二维码', () async {
-      final memory = _QrMemory()..release.complete();
-      final app = _newApp(memory: memory);
-      await app.init();
+      final (memory, app) = await _readyApp();
       expect(app.parseQrBytes(sampleQr()), isTrue);
       expect(await app.handleMemoryPressure(true), isTrue);
       final saved = jsonDecode(memory.text!) as Map<String, dynamic>;
@@ -558,6 +533,24 @@ void main() {
       expect(app.qrError, isNull);
     });
   });
+}
+
+AppDependencies _recordingApp() {
+  final logger = AppLogger(store: MemoryLogStore())..enabled = true;
+  final app = AppDependencies(
+    database: testDatabase(),
+    settingsStore: MemorySettingsStore(),
+    logger: logger,
+  );
+  addTearDown(app.dispose);
+  return app;
+}
+
+Future<(_QrMemory, AppDependencies)> _readyApp() async {
+  final memory = _QrMemory()..release.complete();
+  final app = _newApp(memory: memory);
+  await app.init();
+  return (memory, app);
 }
 
 class _DelayedQrRestore extends _QrMemory {
@@ -612,10 +605,10 @@ class _QrMemory extends NoopMemoryPlatform {
   }
 }
 
-AppDependencies _newApp({NfcChannel? channel, MemoryPlatform? memory}) {
+AppDependencies _newApp({MemoryPlatform? memory}) {
   final app = AppDependencies(
     database: testDatabase(),
-    channel: channel ?? _NoopNfcChannel(),
+    channel: IdleNfcChannel(),
     memoryPlatform: memory,
     logger: AppLogger(store: MemoryLogStore()),
     bundle: StationPackageBundle(rootBundle, {
@@ -655,15 +648,3 @@ final Map<String, String> _assets = {
     ],
   }),
 };
-
-/// 空操作 NFC 通道：仅承载 AppDependencies 构造，测试中不触发扫描。
-class _NoopNfcChannel implements NfcChannel {
-  @override
-  Future<NfcScanResult?> scanOnce() async => null;
-
-  @override
-  Future<void> stopScan() async {}
-
-  @override
-  Future<List<int>> transceive(List<int> apdu) async => const [0x6A, 0x82];
-}

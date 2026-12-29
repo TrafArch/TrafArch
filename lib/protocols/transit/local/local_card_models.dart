@@ -2,7 +2,9 @@ library;
 
 import 'dart:typed_data';
 
+import '../../bytes.dart';
 import '../../transport/transport_failure.dart';
+import '../tunion/tunion_apdu.dart';
 
 const suzhouCitizenCardName = '苏州市民卡';
 
@@ -13,8 +15,34 @@ String? currentLocalCardLabel(Object? label) => switch (label) {
   _ => null,
 };
 
+/// Keep raw local identifiers intact. Callers decide whether their source
+/// permits surrounding whitespace before checking a numeric TU prefix.
+String? tuIdentityDigits(String? value) {
+  if (value == null || !RegExp(r'^[0-9]+$').hasMatch(value)) return null;
+  return value.replaceFirst(RegExp(r'^0+'), '');
+}
+
 /// 单次 APDU 请求/响应记录（含行程记录字段）
 class ApduRecord {
+  ApduRecord();
+
+  ApduRecord.frame(
+    this.commandHex,
+    this.response,
+    this.label, {
+    this.directory,
+  });
+
+  /// The 23-byte purse layouts share only these physical fields. Their
+  /// amounts, clocks and evidence copies belong to the individual reader.
+  ApduRecord.purse(
+    List<int> body,
+    this.recordNumber, {
+    this.fileSelector = 0xC4,
+  }) : assert(body.length == 23),
+       posType = body[9],
+       terminalHex = compactMaskedHex(body.sublist(10, 16));
+
   String? commandHex;
 
   /// Selected application or DF that owns this APDU or transaction.
@@ -23,6 +51,7 @@ class ApduRecord {
   String? label;
   int type = 0; // 2 = 城市卡通用流水
   int balanceDelta = 0;
+
   /// Signed number of rides on a count-based record (CIKA or TFT DF 1002).
   int? tripDelta;
   int? observedBalanceAfter;
@@ -54,6 +83,7 @@ class ApduRecord {
   int statusCode = 0;
   int posType = 0;
   String? terminalHex;
+
   /// Offline terminal identification captured after the NFC session.
   int? terminalCarrier;
   String? terminalStation;
@@ -193,6 +223,10 @@ enum TripFile {
   const TripFile(this.p2);
   final int p2;
   int get sfi => p2 >> 3;
+
+  List<int> readCommand(int number) =>
+      TUnionApdu.readRecord(sfi, number, mode: p2 & 7, le: 23);
+  String recordLabel(int number) => '0x${formatHexByte(sfi)} #$number';
 }
 
 /// 一张卡除基本信息外的“扩展槽位”。

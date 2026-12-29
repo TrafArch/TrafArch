@@ -1,10 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
 
-const _idm = [0x01, 0x2E, 0x3A, 0x4B, 0x5C, 0x6D, 0x7E, 0x8F];
-const _pmm = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
+import 'support/felica_cards.dart';
+import 'support/felica_frames.dart';
 
-List<int> _packet(List<int> payload) => [payload.length + 1, ...payload];
+const _pmm = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
 
 List<int> _suicaBalanceBlock({int balance = 1000}) {
   final block = List<int>.filled(16, 0);
@@ -28,78 +28,41 @@ List<int> _suicaRecord({int balance = 1000}) {
   return record;
 }
 
-class _ScriptedTag {
-  _ScriptedTag({
-    this.historyBlock1,
-    this.balanceBlock,
-    this.serviceAvailable = true,
-    this.balance = 1000,
-  });
+FelicaTransceive _suicaTag({
+  List<int>? historyBlock1,
+  List<int>? balanceBlock,
+  bool serviceAvailable = true,
+  int balance = 1000,
+}) => (frame) async {
+  if (frame.length < 2) return const [];
+  final command = frame[1] & 0xFF;
+  if (command == 0) return felicaFrame([0x01, ...sampleIdm, ..._pmm]);
+  if (command == 0x0C) return systemsReply(sampleIdm, const [3]);
+  if (command == 2) return serviceReply(sampleIdm, available: serviceAvailable);
+  if (command != 6) return const [];
 
-  final List<int>? historyBlock1;
-  final List<int>? balanceBlock;
-  final bool serviceAvailable;
-  final int balance;
-
-  Future<List<int>> transceive(List<int> frame) async {
-    if (frame.length < 2) return const [];
-    switch (frame[1] & 0xFF) {
-      case 0x00:
-        return _packet([0x01, ..._idm, ..._pmm]);
-      case 0x0C:
-        return _packet([0x0D, ..._idm, 0x01, 0x00, 0x03]);
-      case 0x02:
-        return _packet([
-          0x03,
-          ..._idm,
-          serviceAvailable ? 0x01 : 0x00,
-          if (serviceAvailable) ...[0x00, 0x00],
-        ]);
-      case 0x06:
-        return _read(frame);
-      default:
-        return const [];
-    }
+  final serviceCount = frame[10] & 0xFF;
+  var index = 11 + serviceCount * 2;
+  final blockCount = frame[index++] & 0xFF;
+  final blocks = <List<int>>[];
+  for (var i = 0; i < blockCount; i++) {
+    final element = ((frame[index] & 0xFF) << 8) | (frame[index + 1] & 0xFF);
+    index += 2;
+    final blockNumber = element & 0x0FFF;
+    blocks.add(switch (blockNumber) {
+      0 => balanceBlock ?? _suicaBalanceBlock(balance: balance),
+      1 when historyBlock1 != null => historyBlock1,
+      _ => List<int>.filled(16, 0),
+    });
   }
-
-  List<int> _read(List<int> frame) {
-    final serviceCount = frame[10] & 0xFF;
-    var index = 11 + serviceCount * 2;
-    final blockCount = frame[index++] & 0xFF;
-    final blocks = <List<int>>[];
-    for (var i = 0; i < blockCount; i++) {
-      final element = ((frame[index] & 0xFF) << 8) | (frame[index + 1] & 0xFF);
-      index += 2;
-      final blockNumber = element & 0x0FFF;
-      if (blockNumber == 0) {
-        blocks.add(balanceBlock ?? _suicaBalanceBlock(balance: balance));
-      } else if (blockNumber == 1 && historyBlock1 != null) {
-        blocks.add(historyBlock1!);
-      } else {
-        blocks.add(List<int>.filled(16, 0));
-      }
-    }
-    return _packet([
-      0x07,
-      ..._idm,
-      0x00,
-      0x00,
-      blocks.length,
-      for (final block in blocks) ...block,
-    ]);
-  }
-}
+  return blocksReply(sampleIdm, blocks);
+};
 
 Future<FelicaCardAdapter> _select(
   List<int> systemCodes, {
   FelicaProtocol? protocol,
 }) {
-  final context = FelicaCardContext(
-    idm: '012E3A4B5C6D7E8F',
-    idmBytes: _idm,
-    systemCodes: systemCodes,
-    protocol: protocol ?? FelicaProtocol((_) async => const []),
-  );
+  final context = felicaContext(systemCodes, protocol: protocol);
   return CardAdapterRegistry.defaults().select(context);
 }
 
@@ -107,23 +70,47 @@ FelicaProtocol _suicaServiceProtocol() => FelicaProtocol((frame) async {
   if (frame.length < 2 || (frame[1] & 0xFF) != 0x02) {
     return const [];
   }
-  return _packet([0x03, ..._idm, 0x01, 0x00, 0x00]);
+  return serviceReply(sampleIdm);
 });
 
+Future<FelicaBlockReadResult> _readFirstBlock(FelicaTransceive reply) =>
+    FelicaProtocol(reply).readWithoutEncryption(
+      idm: sampleIdm,
+      serviceCodes: const [0x090F],
+      blockListElements: [0x8000],
+    );
+
+FelicaDetectionResult _detectSuica({
+  bool nfcF = true,
+  bool service = false,
+  bool record = false,
+}) => const SuicaDetector().detect(
+  isNfcF: nfcF,
+  systemCode: '0x0003',
+  idm: '012E3A4B5C6D7E8F',
+  hasVerifiedSuicaService: service,
+  hasVerifiedSuicaRecord: record,
+);
+
 void main() {
+  const tunion = OctopusDetectionEvidence(
+    isNfcF: true,
+    matchesOctopusTUnionProfile: true,
+  );
+
   test('Polling 帧：LEN 为整帧长度、系统码通配', () {
     expect(FelicaCommand.polling(), [0x06, 0x00, 0xFF, 0xFF, 0x00, 0x00]);
   });
 
   test('RWE 帧：服务码小端、块元素 0x80|块号（大端）', () {
     final frame = FelicaCommand.readWithoutEncryption(
-      idm: _idm,
+      idm: sampleIdm,
       serviceCodes: const [0x090F],
       blockListElements: [FelicaCommand.blockListElement(0, 1)],
     );
     expect(frame[0], frame.length);
     expect(frame[1], 0x06);
-    expect(frame.sublist(2, 10), _idm);
+    expect(frame.sublist(2, 10), sampleIdm);
     expect(frame[10], 1);
     expect(frame.sublist(11, 13), [0x0F, 0x09]);
     expect(frame[13], 1);
@@ -132,33 +119,23 @@ void main() {
 
   test('响应长度不符抛 FormatException', () {
     expect(
-      () => FelicaResponse.parse([0x05, 0x07, ..._idm]),
+      () => FelicaResponse.parse([0x05, 0x07, ...sampleIdm]),
       throwsFormatException,
     );
   });
 
   test('RWE 成功响应解析', () async {
     final block = List<int>.generate(16, (i) => i);
-    final protocol = FelicaProtocol(
-      (_) async => _packet([0x07, ..._idm, 0x00, 0x00, 0x01, ...block]),
-    );
-    final result = await protocol.readWithoutEncryption(
-      idm: _idm,
-      serviceCodes: const [0x090F],
-      blockListElements: [0x8000],
+    final result = await _readFirstBlock(
+      (_) async => blocksReply(sampleIdm, [block]),
     );
     expect(result.ok, isTrue);
     expect(result.blocks.single, block);
   });
 
   test('状态非零：ok=false 且保留状态码，不要求块数量字段', () async {
-    final protocol = FelicaProtocol(
-      (_) async => _packet([0x07, ..._idm, 0x01, 0x0A]),
-    );
-    final result = await protocol.readWithoutEncryption(
-      idm: _idm,
-      serviceCodes: const [0x090F],
-      blockListElements: [0x8000],
+    final result = await _readFirstBlock(
+      (_) async => felicaFrame([0x07, ...sampleIdm, 0x01, 0x0A]),
     );
     expect(result.ok, isFalse);
     expect(result.statusCode, 0x010A);
@@ -180,9 +157,7 @@ void main() {
     expect(
       (await _select(
         const [0x0003],
-        protocol: FelicaProtocol(
-          _ScriptedTag(serviceAvailable: false).transceive,
-        ),
+        protocol: FelicaProtocol(_suicaTag(serviceAvailable: false)),
       )).runtimeType,
       GenericFelicaAdapter,
     );
@@ -193,27 +168,13 @@ void main() {
   });
 
   test('SuicaDetector：非 NFC-F 直接返回依据不足', () {
-    const detector = SuicaDetector();
-    final result = detector.detect(
-      isNfcF: false,
-      systemCode: '0x0003',
-      idm: '012E3A4B5C6D7E8F',
-      hasVerifiedSuicaService: true,
-      hasVerifiedSuicaRecord: true,
-    );
+    final result = _detectSuica(nfcF: false, service: true, record: true);
     expect(result.type, FelicaCardType.unknown);
     expect(result.confidence, RecognitionConfidence.insufficient);
   });
 
   test('SuicaDetector：系统码与 IDm 不能单独认定卡型', () {
-    const detector = SuicaDetector();
-    final result = detector.detect(
-      isNfcF: true,
-      systemCode: '0x0003',
-      idm: '012E3A4B5C6D7E8F',
-      hasVerifiedSuicaService: false,
-      hasVerifiedSuicaRecord: false,
-    );
+    final result = _detectSuica();
     expect(result.type, FelicaCardType.unknown);
     expect(result.confidence, RecognitionConfidence.insufficient);
     expect(result.evidence, contains('已获取系统代码'));
@@ -221,28 +182,14 @@ void main() {
   });
 
   test('SuicaDetector：仅服务验证 → 疑似 Suica', () {
-    const detector = SuicaDetector();
-    final result = detector.detect(
-      isNfcF: true,
-      systemCode: '0x0003',
-      idm: '012E3A4B5C6D7E8F',
-      hasVerifiedSuicaService: true,
-      hasVerifiedSuicaRecord: false,
-    );
+    final result = _detectSuica(service: true);
     expect(result.type, FelicaCardType.suica);
     expect(result.confidence, RecognitionConfidence.probable);
     expect(result.displayName, '疑似 Suica');
   });
 
   test('SuicaDetector：服务 + 记录验证 → 确认 Suica', () {
-    const detector = SuicaDetector();
-    final result = detector.detect(
-      isNfcF: true,
-      systemCode: '0x0003',
-      idm: '012E3A4B5C6D7E8F',
-      hasVerifiedSuicaService: true,
-      hasVerifiedSuicaRecord: true,
-    );
+    final result = _detectSuica(service: true, record: true);
     expect(result.type, FelicaCardType.suica);
     expect(result.confidence, RecognitionConfidence.confirmed);
     expect(result.displayName, 'Suica');
@@ -251,10 +198,10 @@ void main() {
   test('SuicaDetector：服务返回空版本 → 未验证', () async {
     const detector = SuicaDetector();
     final protocol = FelicaProtocol(
-      (_) async => _packet([0x03, ..._idm, 0x00]),
+      (_) async => serviceReply(sampleIdm, available: false),
     );
     expect(
-      await detector.verifyService(idmBytes: _idm, protocol: protocol),
+      await detector.verifyService(idmBytes: sampleIdm, protocol: protocol),
       isFalse,
     );
   });
@@ -269,8 +216,8 @@ void main() {
     expect(detector.verifiedBalanceYen(_suicaBalanceBlock()), 1000);
   });
 
+  const parser = SuicaRecordParser();
   test('Suica 余额：小端无符号日元，超范围视为无效', () {
-    const parser = SuicaRecordParser();
     expect(parser.parseBalanceYen(_suicaBalanceBlock()), 1000);
     expect(parser.parseBalanceYen(_suicaBalanceBlock(balance: 20000)), 20000);
     expect(parser.parseBalanceYen(_suicaBalanceBlock(balance: 20001)), isNull);
@@ -279,7 +226,6 @@ void main() {
   });
 
   test('Suica 历史记录：残高 / 打包日期与时刻 / 类型 / 终端', () {
-    const parser = SuicaRecordParser();
     final record = parser.parseBlock(blockNumber: 1, bytes: _suicaRecord());
     expect(record.decoded, isTrue);
     expect(record.amountYen, 1000);
@@ -291,7 +237,6 @@ void main() {
   });
 
   test('Suica 空块不产出交易记录', () {
-    const parser = SuicaRecordParser();
     final record = parser.parseBlock(
       blockNumber: 2,
       bytes: List<int>.filled(16, 0),
@@ -301,8 +246,8 @@ void main() {
   });
 
   test('Suica 原始模式：只保留原始字节', () {
-    const parser = SuicaRecordParser(layout: SuicaRecordLayout.rawOnly);
-    final record = parser.parseBlock(blockNumber: 1, bytes: _suicaRecord());
+    const raw = SuicaRecordParser(layout: SuicaRecordLayout.rawOnly);
+    final record = raw.parseBlock(blockNumber: 1, bytes: _suicaRecord());
     expect(record.decoded, isFalse);
     expect(record.amountYen, isNull);
     expect(record.time, isNull);
@@ -310,12 +255,7 @@ void main() {
   });
 
   test('八达通：余额读取无响应时保留卡型和失败状态', () async {
-    final context = FelicaCardContext(
-      idm: '012E3A4B5C6D7E8F',
-      idmBytes: _idm,
-      systemCodes: const [0x8008],
-      protocol: FelicaProtocol((_) async => const []),
-    );
+    final context = felicaContext(const [0x8008]);
     const adapter = OctopusAdapter();
     expect(await adapter.matches(context), isTrue);
     final result = await adapter.read(context);
@@ -325,9 +265,7 @@ void main() {
   });
 
   test('Suica 端到端：余额与历史记录', () async {
-    final reader = FelicaReader(
-      _ScriptedTag(historyBlock1: _suicaRecord()).transceive,
-    );
+    final reader = FelicaReader(_suicaTag(historyBlock1: _suicaRecord()));
     final result = await reader.read();
     expect(result.cardType, 'suica');
     expect(result.wallets.single.balanceMinorUnits, 1000);
@@ -345,12 +283,15 @@ void main() {
   test('Suica 空余额块不能作为零日元的证据，实际零余额仍可核实', () async {
     for (final marker in [0, 0x80]) {
       final block = List<int>.filled(16, 0)..[3] = marker;
-      final result = await FelicaReader(_ScriptedTag(balanceBlock: block).transceive).read();
+      final result = await FelicaReader(_suicaTag(balanceBlock: block)).read();
       expect(result.wallets.single.balanceVerified, isFalse);
       expect(result.wallets.single.balanceMinorUnits, isNull);
-      expect(result.rawBlocks.firstWhere((row) => row.label == '余额块 0').bytes, block);
+      expect(
+        result.rawBlocks.firstWhere((row) => row.label == '余额块 0').bytes,
+        block,
+      );
     }
-    final actualZero = await FelicaReader(_ScriptedTag(balance: 0).transceive).read();
+    final actualZero = await FelicaReader(_suicaTag(balance: 0)).read();
     expect(actualZero.wallets.single.balanceVerified, isTrue);
     expect(actualZero.wallets.single.balanceMinorUnits, 0);
   });
@@ -358,7 +299,7 @@ void main() {
   test('Suica 端到端：卡内 500 日元不按前两字节误读成 1810', () async {
     final block = _suicaBalanceBlock(balance: 500);
     expect((block[1] << 8) | block[0], 1810);
-    final reader = FelicaReader(_ScriptedTag(balance: 500).transceive);
+    final reader = FelicaReader(_suicaTag(balance: 500));
     final result = await reader.read();
     expect(result.wallets.single.balanceMinorUnits, 500);
     expect(result.wallets.single.balanceText, 'JP￥500');
@@ -435,17 +376,7 @@ void main() {
 
     test('识别器：唯一证据命中对应产品', () {
       const detector = OctopusDetector();
-      expect(
-        detector
-            .detect(
-              const OctopusDetectionEvidence(
-                isNfcF: true,
-                matchesOctopusTUnionProfile: true,
-              ),
-            )
-            ?.type,
-        FelicaCardType.octopusTUnion,
-      );
+      expect(detector.detect(tunion)?.type, FelicaCardType.octopusTUnion);
       expect(
         detector
             .detect(
@@ -461,12 +392,7 @@ void main() {
   });
 
   test('八达通无产品证据：单港币钱包，不预设人民币钱包', () async {
-    final context = FelicaCardContext(
-      idm: '012E3A4B5C6D7E8F',
-      idmBytes: _idm,
-      systemCodes: const [0x8008],
-      protocol: FelicaProtocol((_) async => const []),
-    );
+    final context = felicaContext(const [0x8008]);
     final result = await const OctopusAdapter().read(context);
     expect(result.cardProductType, FelicaCardType.octopus);
     expect(result.wallets, hasLength(1));
@@ -479,18 +405,8 @@ void main() {
   });
 
   test('全国通卡：单港币钱包 + 跨境折算信息，无第二钱包', () async {
-    final context = FelicaCardContext(
-      idm: '012E3A4B5C6D7E8F',
-      idmBytes: _idm,
-      systemCodes: const [0x8008],
-      protocol: FelicaProtocol((_) async => const []),
-    );
-    final adapter = OctopusAdapter(
-      evidenceBuilder: (_) => const OctopusDetectionEvidence(
-        isNfcF: true,
-        matchesOctopusTUnionProfile: true,
-      ),
-    );
+    final context = felicaContext(const [0x8008]);
+    final adapter = OctopusAdapter(evidenceBuilder: (_) => tunion);
     final result = await adapter.read(context);
     expect(result.cardType, 'octopus_tunion');
     expect(result.wallets, hasLength(1));
@@ -506,12 +422,7 @@ void main() {
   });
 
   test('岭南通双钱包：两个钱包独立展示，均不显示为 0', () async {
-    final context = FelicaCardContext(
-      idm: '012E3A4B5C6D7E8F',
-      idmBytes: _idm,
-      systemCodes: const [0x8008],
-      protocol: FelicaProtocol((_) async => const []),
-    );
+    final context = felicaContext(const [0x8008]);
     final adapter = OctopusAdapter(
       evidenceBuilder: (_) => const OctopusDetectionEvidence(
         isNfcF: true,

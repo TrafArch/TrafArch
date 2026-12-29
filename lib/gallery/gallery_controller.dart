@@ -157,18 +157,15 @@ class GalleryFaceCropSession {
     required this.cardId,
     required this.image,
     required this.sourceSize,
-    this.detail = const GalleryFaceCrop(),
-    this.list = const GalleryFaceCrop(),
-    this.editing = true,
   });
 
   final String cardId;
   final Uint8List image;
   final Size sourceSize;
 
-  GalleryFaceCrop detail;
-  GalleryFaceCrop list;
-  bool editing;
+  GalleryFaceCrop detail = const GalleryFaceCrop();
+  GalleryFaceCrop list = const GalleryFaceCrop();
+  bool editing = true;
 }
 
 /// UI-only session. No repositories, platform channels, IO or real card models.
@@ -562,15 +559,6 @@ class GalleryController extends ChangeNotifier {
     navigate(GalleryPage.annualList);
   }
 
-  void selectAnnualYear(int year) {
-    if (annualYear == year) return;
-    annualYear = year;
-    if (overlay == GalleryOverlay.annualLetter) overlay = null;
-    annualLetterCardMode = false;
-    annualLetterNicknameEditing = false;
-    notifyListeners();
-  }
-
   void openAnnualLetter(AnnualLetterSnapshot snapshot) {
     annualLetterSnapshot = snapshot;
     if (annualLetterDraftYear != snapshot.year) {
@@ -879,32 +867,39 @@ class GalleryController extends ChangeNotifier {
     return true;
   }
 
-  void setAutoSaveEnabled(bool value) {
-    if (live != null) {
-      unawaited(live!.setAutoSaveEnabled(value));
-      return;
+  // The live adapter owns persistence and notification. Preview changes
+  // update this controller, with an optional action for its local log.
+  void _applySetting(
+    Future<void>? write,
+    VoidCallback preview, [
+    String? action,
+  ]) {
+    if (write != null) {
+      unawaited(write);
+    } else if (action == null) {
+      update(preview);
+    } else {
+      update(preview, action);
     }
-    update(() => autoSaveEnabled = value, '修改自动保存');
   }
 
-  @Deprecated('随时读取已在正式版移除。')
-  void setReadAnytime(bool value) {}
+  void setAutoSaveEnabled(bool value) => _applySetting(
+    live?.setAutoSaveEnabled(value),
+    () => autoSaveEnabled = value,
+    '修改自动保存',
+  );
 
-  void setIncludeOverdraft(bool value) {
-    if (live != null) {
-      unawaited(live!.setIncludeOverdraft(value));
-      return;
-    }
-    update(() => includeOverdraft = value, '修改上海透支显示');
-  }
+  void setIncludeOverdraft(bool value) => _applySetting(
+    live?.setIncludeOverdraft(value),
+    () => includeOverdraft = value,
+    '修改上海透支显示',
+  );
 
-  void setIncludeOctopusOverdraft(bool value) {
-    if (live != null) {
-      unawaited(live!.setIncludeOctopusOverdraft(value));
-      return;
-    }
-    update(() => includeOctopusOverdraft = value, '修改八达通透支显示');
-  }
+  void setIncludeOctopusOverdraft(bool value) => _applySetting(
+    live?.setIncludeOctopusOverdraft(value),
+    () => includeOctopusOverdraft = value,
+    '修改八达通透支显示',
+  );
 
   String balanceFor(GalleryCard card) {
     if (includeOctopusOverdraft &&
@@ -934,45 +929,23 @@ class GalleryController extends ChangeNotifier {
 
   /// 系统触感反馈开关。live 模式转发给持久化适配器（设置页开关同帧更新），
   /// 样例模式只改当前会话，不落盘。
-  void setHaptic(bool value) {
-    if (live != null) {
-      unawaited(live!.setHaptic(value));
-      return;
-    }
-    update(() => hapticEnabled = value, '修改触感反馈');
-  }
+  void setHaptic(bool value) => _applySetting(
+    live?.setHaptic(value),
+    () => hapticEnabled = value,
+    '修改触感反馈',
+  );
 
-  void setMonet(bool value) {
-    if (live != null) {
-      unawaited(live!.setMonet(value));
-      return;
-    }
-    update(() => monet = value);
-  }
+  void setMonet(bool value) =>
+      _applySetting(live?.setMonet(value), () => monet = value);
 
-  void setThemeMode(ThemeMode value) {
-    if (live != null) {
-      unawaited(live!.setThemeMode(value));
-      return;
-    }
-    update(() => themeMode = value);
-  }
+  void setThemeMode(ThemeMode value) =>
+      _applySetting(live?.setThemeMode(value), () => themeMode = value);
 
-  void setManualPalette(String value) {
-    if (live != null) {
-      unawaited(live!.setManualPalette(value));
-      return;
-    }
-    update(() => palette = value);
-  }
+  void setManualPalette(String value) =>
+      _applySetting(live?.setManualPalette(value), () => palette = value);
 
-  void setDockedNavigation(bool value) {
-    if (live != null) {
-      unawaited(live!.setDockedNavigation(value));
-      return;
-    }
-    update(() => docked = value);
-  }
+  void setDockedNavigation(bool value) =>
+      _applySetting(live?.setDockedNavigation(value), () => docked = value);
 
   void export({bool all = false, bool log = false}) {
     if (log && !logsEnabled) return;
@@ -1093,7 +1066,7 @@ class GalleryController extends ChangeNotifier {
     }
     if (v == 'camera' || v == 'gallery' || v == 'camera-error') qr.view = v!;
     if (v == 'qr-valid' || v == 'qr-expired' || v == 'certificate') {
-      qr.setSample(v == 'qr-expired' ? 'expired' : 'valid', notify: false);
+      qr.setSample(v == 'qr-expired' ? 'expired' : 'valid');
       if (v == 'certificate') {
         expanded.addAll([
           'qr:info',
@@ -1104,7 +1077,7 @@ class GalleryController extends ChangeNotifier {
         ]);
       }
     }
-    if (v == 'qr-invalid') qr.setSample('invalid', notify: false);
+    if (v == 'qr-invalid') qr.setSample('invalid');
     notifyListeners();
   }
 
@@ -1179,13 +1152,13 @@ class GalleryQrController extends ChangeNotifier {
         error = '图片中未识别到二维码，已保留上次结果';
         view = 'inspect';
       } else {
-        setSample(sample, notify: false);
+        setSample(sample);
       }
       notifyListeners();
     });
   }
 
-  void setSample(String sample, {bool notify = true}) {
+  void setSample(String sample) {
     view = 'inspect';
     busy = torch = false;
     if (sample == 'invalid') {
@@ -1199,7 +1172,6 @@ class GalleryQrController extends ChangeNotifier {
       raw = result!['raw'] as List;
       error = null;
     }
-    if (notify) notifyListeners();
   }
 
   @override

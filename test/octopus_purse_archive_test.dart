@@ -10,7 +10,6 @@ import 'package:transit_card_analyzer/features/archive/domain/card_session_snaps
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
 import 'package:transit_card_analyzer/protocols/octopus/octopus_balance.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
@@ -46,11 +45,7 @@ void main() {
   late ArchiveController archive;
   setUp(() {
     final db = testDatabase();
-    archive = ArchiveController(
-      CardRepository(db),
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
+    archive = ArchiveController(CardRepository(db));
     addTearDown(archive.dispose);
     addTearDown(db.close);
   });

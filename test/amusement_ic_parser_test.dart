@@ -2,10 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/protocols/felica/models/amusement_ic_data.dart';
 import 'package:transit_card_analyzer/protocols/felica/parsers/amusement_ic_parser.dart';
 
-List<int> _bytes(String hex) => [
-  for (var index = 0; index < hex.length; index += 2)
-    int.parse(hex.substring(index, index + 2), radix: 16),
-];
+import 'support/hex_fixture.dart';
 
 void main() {
   const parser = AmusementIcParser();
@@ -24,7 +21,7 @@ void main() {
 
     for (final fixture in fixtures.entries) {
       test('decodes ${fixture.value.substring(0, 3)} without using IDm', () {
-        final input = _bytes(fixture.key);
+        final input = fromHex(fixture.key);
         final original = List<int>.of(input);
 
         expect(parser.parseAccessCode(input), fixture.value);
@@ -34,14 +31,14 @@ void main() {
 
     test('accepts upper version nibble without undocumented restrictions', () {
       expect(
-        parser.parseAccessCode(_bytes('893D6977F7D73B0A8831603D41EEE231')),
+        parser.parseAccessCode(fromHex('893D6977F7D73B0A8831603D41EEE231')),
         '50101234567890123456',
       );
     });
 
     test('rejects unsupported lower version nibble', () {
       expect(
-        parser.parseAccessCode(_bytes('893D6977ACD93A5C0361E6458954E231')),
+        parser.parseAccessCode(fromHex('893D6977ACD93A5C0361E6458954E231')),
         isNull,
       );
     });
@@ -50,7 +47,7 @@ void main() {
       'rejects nondecimal nibbles instead of showing hexadecimal as code',
       () {
         expect(
-          parser.parseAccessCode(_bytes('AB34BED0C2ECCFEF90C8773DD0FCBD31')),
+          parser.parseAccessCode(fromHex('AB34BED0C2ECCFEF90C8773DD0FCBD31')),
           isNull,
         );
       },
@@ -61,12 +58,12 @@ void main() {
         'E33733B2CA5DAFCA9034AAC7339F5931',
         '626262626262626262626262626262C3',
       ]) {
-        expect(parser.parseAccessCode(_bytes(encrypted)), isNull);
+        expect(parser.parseAccessCode(fromHex(encrypted)), isNull);
       }
     });
 
     test('rejects truncated, oversized and invalid-byte SPAD0', () {
-      final valid = _bytes('893D691806ECCFEF90C8773D41EEE231');
+      final valid = fromHex('893D691806ECCFEF90C8773D41EEE231');
       for (final input in <List<int>>[
         [],
         valid.sublist(0, 15),

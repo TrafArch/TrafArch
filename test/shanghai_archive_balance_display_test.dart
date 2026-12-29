@@ -6,6 +6,8 @@ import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_context.dart';
 
+import 'support/archive_captures.dart';
+
 void main() {
   test('历史过程余额与1A进站余额扣8元，金额和原始证据不变', () {
     final process = _processRecord();
@@ -50,7 +52,7 @@ void main() {
     expect(jsonEncode([process.fields, rail.fields]), original);
 
     // A standalone formatter call keeps its previous raw display contract.
-    final unchanged = presentArchiveTrips([process], onDiagnostics: (_) {});
+    final unchanged = presentRecordsOnly([process]);
     expect(unchanged.entries.single.info.fields, contains(('记录余额', '¥ 3.00')));
   });
 

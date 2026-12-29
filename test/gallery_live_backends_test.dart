@@ -17,7 +17,9 @@ import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/shared/app_support.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
-import 'support/gallery_scroll.dart';
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/online_reference_fixture.dart';
 import 'support/tu_scenario.dart';
 import 'support/test_database.dart';
@@ -83,15 +85,13 @@ void main() {
     final native = _Nfc()..discovery.complete(null);
     final app = _App(channel: native);
     await _show(tester, app);
-    await tester.tap(find.byTooltip('扫码'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('扫码'));
     expect(app.parseQrBytes([0x91, 0xfe]), isFalse);
     await tester.pumpAndSettle();
     expect(find.text('原始数据（2 字节）'), findsOneWidget);
     final clear = find.text('清除解析结果');
     await tester.ensureVisible(clear);
-    await tester.tap(clear);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(clear);
     expect(find.text('尚未获取二维码'), findsOneWidget);
     expect(app.qrRaw, isNull);
     expect(app.qrError, isNull);
@@ -105,19 +105,15 @@ void main() {
       final native = _Nfc()..failClose = failClose;
       final app = _App(channel: native);
       await _show(tester, app);
-      await tester.tap(find.text('开始读取'));
-      await tester.pump();
+      await tester.tapAndPump(find.text('开始读取'));
       final closing = native.close = Completer<void>();
-      await tester.tap(find.byTooltip('扫码'));
-      await tester.pump();
+      await tester.tapAndPump(find.byTooltip('扫码'));
       expect(native.closes, 1);
       if (failClose) {
-        await tester.tap(find.byKey(const ValueKey('nav-cards')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('nav-home')));
+        await tester.tapAndSettle(find.byValueKey('nav-cards'));
+        await tester.tap(find.byValueKey('nav-home'));
       } else {
-        await tester.tap(find.byTooltip('设置'));
-        await tester.pumpAndSettle();
+        await tester.tapAndSettle(find.byTooltip('设置'));
         expect(app.recoveryRoute, '/settings');
         await tester.binding.handlePopRoute();
       }
@@ -129,8 +125,7 @@ void main() {
       expect(find.text('NFC 尚未关闭，无法进入扫码。请重试。'), findsNothing);
       expect(app.recoveryRoute, isNull);
       native.failClose = false;
-      await tester.tap(find.byTooltip('扫码'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byTooltip('扫码'));
       expect(find.text('乘车码解析'), findsOneWidget);
       native.discovery.complete(null);
       await _unmount(tester);
@@ -155,30 +150,25 @@ void main() {
     );
     await _show(tester, app);
     app.parseQrBytes([0x91, 0xfe]);
-    await tester.tap(find.text('开始读取'));
-    await tester.pump();
+    await tester.tapAndPump(find.text('开始读取'));
     final closing = native.close = Completer<void>();
     native.failClose = true;
-    await tester.tap(find.byTooltip('扫码'));
-    await tester.pump();
+    await tester.tapAndPump(find.byTooltip('扫码'));
     expect(native.closes, 1);
     expect(find.text('乘车码解析'), findsNothing);
     closing.complete();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpFromStart(400);
     expect(find.text('NFC 尚未关闭，无法进入扫码。请重试。'), findsOneWidget);
     expect(pickCalls, 0);
 
     native.failClose = false;
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('扫码'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('扫码'));
     expect(find.text('乘车码解析'), findsOneWidget);
     expect(app.recoveryRoute, '/qr');
     expect(pickCalls, 0);
-    await tester.tap(find.text('从相册导入'));
-    await tester.pump();
+    await tester.tapAndPump(find.text('从相册导入'));
     expect(pickCalls, 1);
     expect(app.qrAcquiring, isTrue);
     expect(
@@ -187,8 +177,7 @@ void main() {
           .onPressed,
       isNull,
     );
-    await tester.tap(find.byTooltip('返回'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('返回'));
     expect(app.recoveryRoute, isNull);
     await app.scanOnceForGallery();
     expect(native.scans, 1);
@@ -225,21 +214,16 @@ void main() {
       ),
     );
     await _show(tester, app);
-    await tester.tap(find.byTooltip('设置'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('知识库'));
-    await tester.pump();
+    await tester.tapAndSettle(find.byTooltip('设置'));
+    await tester.tapAndPump(find.text('知识库'));
     await _waitFor(tester, find.text('暂无可用资料'));
-    await tester.tap(find.text('数据来源与版本'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('数据来源与版本'));
     expect(_metadataValue('资料来源', '未启用'), findsOneWidget);
     expect(find.text('机构指纹'), findsNothing);
     expect(find.text('终端规则'), findsNothing);
-    await tester.tap(find.text('城市一卡通 CU'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('城市一卡通 CU'));
     if (find.text('cu-fixture').evaluate().isEmpty) {
-      await tester.tap(find.text('数据来源与版本'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('数据来源与版本'));
     }
     expect(find.text('cu-fixture'), findsOneWidget);
     expect(_metadataValue('资料来源', 'CU 在线更新'), findsOneWidget);
@@ -302,10 +286,8 @@ void main() {
           },
         ),
       );
-      await tester.tap(find.byTooltip('设置'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('知识库'));
-      await tester.pump();
+      await tester.tapAndSettle(find.byTooltip('设置'));
+      await tester.tapAndPump(find.text('知识库'));
       await _waitFor(tester, find.text('生效包测试市'));
       // 概况三指标来自已校验发布包里的真实结构：1 城市 / 1 线路 / 1 站点。
       for (final (id, value) in [
@@ -314,28 +296,21 @@ void main() {
         ('stations', '1'),
       ]) {
         expect(
-          find.descendant(
-            of: find.byKey(ValueKey('knowledge-metric-$id')),
-            matching: find.text(value),
-          ),
+          find.byValueKey('knowledge-metric-$id').descendant(find.text(value)),
           findsOneWidget,
         );
       }
-      final city = find.byKey(const ValueKey('knowledge-city-tu:0'));
-      await tester.tap(city);
-      await tester.pumpAndSettle();
+      final city = find.byValueKey('knowledge-city-tu:0');
+      await tester.tapAndSettle(city);
       expect(find.text('城市编码'), findsOneWidget);
       expect(find.text('测试线路'), findsOneWidget);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('数据来源与版本'));
-      await tester.pumpAndSettle();
+      await tester.popAndSettle();
+      await tester.tapAndSettle(find.text('数据来源与版本'));
       expect(find.text('active-test-v3'), findsOneWidget);
       expect(_metadataValue('机构指纹', '2'), findsOneWidget);
       expect(_metadataValue('终端规则', '3'), findsOneWidget);
       expect(find.textContaining('数据快照'), findsNothing);
-      await tester.tap(find.text('数据来源与版本'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('数据来源与版本'));
       expect(find.text('生效包测试市'), findsOneWidget);
       // The new package metadata must never be paired with the old city index,
       // including the first frame while the background index is still loading.
@@ -347,15 +322,14 @@ void main() {
       await tester.pump();
       expect(find.text('暂无可用资料'), findsNothing);
       await _waitFor(tester, find.text('生效包测试市'));
-      final entry = find.byKey(const ValueKey('knowledge-search-entry'));
-      await tester.tap(entry);
-      await tester.pumpAndSettle();
+      final entry = find.byValueKey('knowledge-search-entry');
+      await tester.tapAndSettle(entry);
       expect(find.textContaining('当前仅可检索交通联合'), findsOneWidget);
       app.useKnowledge(empty);
       await tester.pumpAndSettle();
       expect(find.text('暂无可用资料'), findsOneWidget);
       await tester.enterText(
-        find.byKey(const ValueKey('knowledge-search-input')),
+        find.byValueKey('knowledge-search-input'),
         '090000001234',
       );
       await tester.testTextInput.receiveAction(TextInputAction.search);
@@ -368,8 +342,7 @@ void main() {
       await tester.pump();
       final result = find.widgetWithText(ListTile, '090000001234');
       await _waitFor(tester, result);
-      await tester.tap(result);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(result);
       // US-008：编码结果定位到二级城市页，原始匹配值在线路卡／站点行可见，
       // 不再进入站点详情页（spec §2.1/§12）。
       expect(find.text('离线试验站'), findsOneWidget);
@@ -400,10 +373,7 @@ void main() {
       expect(find.text('新站'), findsNothing);
       expect(find.text('暂无可用资料'), findsOneWidget);
       expect(find.textContaining('检查交通资料更新'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('knowledge-search-entry')),
-        findsOneWidget,
-      );
+      expect(find.byValueKey('knowledge-search-entry'), findsOneWidget);
       app.useKnowledge(next);
       await _waitFor(tester, find.text('新站'));
       final missing = File('${temp.path}/tu-retry.sqlite');
@@ -419,8 +389,7 @@ void main() {
       await _waitFor(tester, find.text('本地参考数据暂不可用'));
       expect(find.text('新站'), findsNothing);
       missing.writeAsBytesSync(StationFixtureBundle().tu);
-      await tester.tap(find.text('重试'));
-      await tester.pump();
+      await tester.tapAndPump(find.text('重试'));
       await _waitFor(tester, find.text('当前资料未收录该城市'));
       await tester.binding.handlePopRoute();
       await _waitFor(tester, find.text('没有找到相关内容'));
@@ -436,15 +405,9 @@ void main() {
   testWidgets('日志加载期间打开卡片导出，迟到的日志窗口不覆盖导出选项', (tester) async {
     final store = await _startSlowLogOpen(tester);
     final export = find.text('导出卡片记录');
-    await tester.scrollUntilVisible(
-      export,
-      -280,
-      scrollable: galleryVerticalScroll(),
-    );
-    await tester.ensureVisible(export);
-    await tester.pumpAndSettle();
-    await tester.tap(export);
-    await tester.pumpAndSettle();
+    await tester.scrollGalleryTo(export, -280);
+    await tester.ensureVisibleAndSettle(export);
+    await tester.tapAndSettle(export);
     expect(find.text('导出卡片 JSON'), findsOneWidget);
     store.release.complete();
     await _waitUntil(tester, () => store.released);
@@ -457,29 +420,18 @@ void main() {
     testWidgets('日志加载期间往返反馈页只呈现返回后重新请求的日志 reopen=$reopen', (tester) async {
       final store = await _startSlowLogOpen(tester);
       final feedback = find.text('问题反馈');
-      await tester.scrollUntilVisible(
-        feedback,
-        200,
-        scrollable: galleryVerticalScroll(),
-      );
-      await tester.ensureVisible(feedback);
-      await tester.pumpAndSettle();
+      await tester.scrollGalleryTo(feedback, 200);
+      await tester.ensureVisibleAndSettle(feedback);
       final feedbackY = tester.getCenter(feedback).dy;
-      await tester.tap(feedback);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(feedback);
       expect(await tester.binding.handlePopRoute(), isTrue);
       await tester.pumpAndSettle();
       expect(tester.getCenter(feedback).dy, closeTo(feedbackY, 1));
       if (reopen) {
         final logs = find.text('诊断日志');
-        await tester.scrollUntilVisible(
-          logs,
-          -200,
-          scrollable: galleryVerticalScroll(),
-        );
+        await tester.scrollGalleryTo(logs, -200);
         await tester.pumpAndSettle();
-        await tester.tap(logs);
-        await tester.pump();
+        await tester.tapAndPump(logs);
       }
       store.release.complete();
       await _waitUntil(tester, () => store.released);
@@ -507,15 +459,9 @@ void main() {
     testWidgets('进入反馈页后原设置页不再提示日志读取结果 fails=$fails', (tester) async {
       final store = await _startSlowLogOpen(tester);
       final feedback = find.text('问题反馈');
-      await tester.scrollUntilVisible(
-        feedback,
-        200,
-        scrollable: galleryVerticalScroll(),
-      );
-      await tester.ensureVisible(feedback);
-      await tester.pumpAndSettle();
-      await tester.tap(feedback);
-      await tester.pumpAndSettle();
+      await tester.scrollGalleryTo(feedback, 200);
+      await tester.ensureVisibleAndSettle(feedback);
+      await tester.tapAndSettle(feedback);
       expect(find.text('一起改进 TrafArch'), findsOneWidget);
       if (fails) {
         store.release.completeError(StateError('read failed'));
@@ -548,23 +494,18 @@ void main() {
       );
       logger.enabled = true;
       logger.startSession('local-test').end(DiagnosticOutcome.success);
-      await tester.tap(find.byTooltip('设置'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byTooltip('设置'));
       final logs = find.text('诊断日志');
-      await tester.scrollUntilVisible(
-        logs,
-        200,
-        scrollable: galleryVerticalScroll(),
-      );
-      await tester.ensureVisible(logs);
-      await tester.pumpAndSettle();
+      await tester.scrollGalleryTo(logs, 200);
+      await tester.ensureVisibleAndSettle(logs);
       await tester.tap(logs);
       await _waitFor(tester, find.text('日志管理器'));
       expect(exporter.content, isNull);
       expect(links, isEmpty);
-      await tester.tap(find.widgetWithText(FilledButton, '导出'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tapAndPump(
+        find.widgetWithText(FilledButton, '导出'),
+        advanceMs: 400,
+      );
       expect(
         (jsonDecode(exporter.content!)['sessions'] as List).single['sessionId'],
         'local-test',
@@ -572,21 +513,13 @@ void main() {
       expect(find.text('已导出到下载目录：Download/log (1).json'), findsOneWidget);
       expect(links, isEmpty);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('gallery-feedback-dismiss'));
       final feedback = find.text('问题反馈');
-      await tester.scrollUntilVisible(
-        feedback,
-        220,
-        scrollable: galleryVerticalScroll(),
-      );
-      await tester.ensureVisible(feedback);
-      await tester.pumpAndSettle();
-      await tester.tap(feedback);
-      await tester.pumpAndSettle();
+      await tester.scrollGalleryTo(feedback, 220);
+      await tester.ensureVisibleAndSettle(feedback);
+      await tester.tapAndSettle(feedback);
       expect(links, isEmpty);
-      await tester.tap(find.text('填写反馈问卷'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('填写反馈问卷'));
       expect(links, [Uri.parse(AppSupport.survey)]);
       expect(exporter.writes, 1);
       await _unmount(tester);
@@ -615,18 +548,11 @@ class _DelayedLogListing extends MemoryLogStore {
 }
 
 Future<void> _openSettingsLogs(WidgetTester tester) async {
-  await tester.tap(find.byTooltip('设置'));
-  await tester.pumpAndSettle();
+  await tester.tapAndSettle(find.byTooltip('设置'));
   final logs = find.text('诊断日志');
-  await tester.scrollUntilVisible(
-    logs,
-    200,
-    scrollable: galleryVerticalScroll(),
-  );
-  await tester.ensureVisible(logs);
-  await tester.pumpAndSettle();
-  await tester.tap(logs);
-  await tester.pump();
+  await tester.scrollGalleryTo(logs, 200);
+  await tester.ensureVisibleAndSettle(logs);
+  await tester.tapAndPump(logs);
 }
 
 Future<_DelayedLogListing> _startSlowLogOpen(WidgetTester tester) async {
@@ -645,10 +571,8 @@ Future<_DelayedLogListing> _startSlowLogOpen(WidgetTester tester) async {
   return store;
 }
 
-Finder _metadataValue(String label, String value) => find.descendant(
-  of: find.widgetWithText(Row, label).first,
-  matching: find.text(value),
-);
+Finder _metadataValue(String label, String value) =>
+    find.widgetWithText(Row, label).first.descendant(find.text(value));
 
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   await _waitUntil(tester, () => finder.evaluate().isNotEmpty);
@@ -667,13 +591,10 @@ Future<void> _waitUntil(WidgetTester tester, bool Function() ready) async {
 }
 
 Future<void> _show(WidgetTester tester, _App app, {GalleryApp? widget}) async {
-  tester.view.physicalSize = const Size(412, 892);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
+  tester.useGallerySize(const Size(412, 892));
   addTearDown(app.dispose);
   await tester.runAsync(app.init);
-  await tester.pumpWidget(widget ?? GalleryApp(liveApp: app));
-  await tester.pumpAndSettle();
+  await tester.mountAndSettle(widget ?? GalleryApp(liveApp: app));
 }
 
 Future<void> _unmount(WidgetTester tester) async {

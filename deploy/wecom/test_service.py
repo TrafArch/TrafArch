@@ -33,18 +33,26 @@ class WebhookTest(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def post(self, event, data, delivery=None, key=b"unit-test"):
-        body = json.dumps(data).encode()
-        signature = hmac.new(key, body, hashlib.sha256).hexdigest()
+    def _post(self, path, body, headers):
         http = HTTPConnection(*self.server.server_address, timeout=3)
         try:
-            http.request("POST", service.HOOK_PATH, body, {
-                "X-Hub-Signature-256": "sha256=" + signature,
-                "X-GitHub-Delivery": delivery or str(uuid4()), "X-GitHub-Event": event,
-            })
+            # A 401 can close the loopback connection before the second write
+            # on Windows. Send the same headers and body together.
+            chunks = []
+            with patch.object(http, "send", chunks.append):
+                http.request("POST", path, body, headers)
+            http.send(b"".join(chunks))
             return http.getresponse().status
         finally:
             http.close()
+
+    def post(self, event, data, delivery=None, key=b"unit-test"):
+        body = json.dumps(data).encode()
+        signature = hmac.new(key, body, hashlib.sha256).hexdigest()
+        return self._post(service.HOOK_PATH, body, {
+            "X-Hub-Signature-256": "sha256=" + signature,
+            "X-GitHub-Delivery": delivery or str(uuid4()), "X-GitHub-Event": event,
+        })
 
     @patch.object(service.feishu_run, "run_number", side_effect=[None, 230])
     def test_push_redelivery_and_retry(self, lookup):
@@ -136,13 +144,9 @@ class WebhookTest(unittest.TestCase):
         self.assertEqual(api.call_args.args[2]["touser"], "member")
 
     def survey_post(self, data, token="survey-token"):
-        http = HTTPConnection(*self.server.server_address, timeout=3)
-        try:
-            http.request("POST", service.SURVEY_PATH, json.dumps(data).encode(),
-                         {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
-            return http.getresponse().status
-        finally:
-            http.close()
+        return self._post(service.SURVEY_PATH, json.dumps(data).encode(), {
+            "Authorization": "Bearer " + token, "Content-Type": "application/json",
+        })
 
     def test_survey_card_and_duplicate_delivery(self):
         data = {"submitter_qq": "0123456789", "submitted_at": "2026-12-08T13:45:00Z",
@@ -192,15 +196,10 @@ class WebhookTest(unittest.TestCase):
     def cnb_post(self, data, token="cnb-token", key=b"cnb-secret"):
         raw = json.dumps(data, ensure_ascii=False).encode()
         signature = "sha256=" + hmac.new(key, raw, hashlib.sha256).hexdigest()
-        http = HTTPConnection(*self.server.server_address, timeout=3)
-        try:
-            http.request("POST", service.CNB_PATH, raw, {
-                "Authorization": "Bearer " + token, "Content-Type": "application/json",
-                "X-CNB-Signature": signature,
-            })
-            return http.getresponse().status
-        finally:
-            http.close()
+        return self._post(service.CNB_PATH, raw, {
+            "Authorization": "Bearer " + token, "Content-Type": "application/json",
+            "X-CNB-Signature": signature,
+        })
 
     def test_cnb_card_auth_and_deduplication(self):
         data = {"CNB_EVENT": "push", "CNB_REPO_SLUG": "trafarch/trafarch",

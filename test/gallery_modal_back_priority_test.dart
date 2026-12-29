@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -7,20 +6,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/gallery_back_gesture.dart';
+import 'support/gallery_fixture.dart';
 import 'support/gallery_scroll.dart';
 import 'support/test_database.dart';
 
 final _logs = find.text('诊断日志');
 final _logManager = find.text('日志管理器');
-final _sheet = find.byKey(const ValueKey('gallery-modal-surface'));
+final _sheet = find.byValueKey('gallery-modal-surface');
 
 void main() {
   testWidgets('实卡设置返回：日志管理器先关，滚动位置不变，再返回才退出设置', (tester) async {
@@ -137,13 +139,13 @@ void main() {
     position.jumpTo(48);
     await _settle(tester);
     final pixels = position.pixels;
-    final custom = find.byKey(const ValueKey('spending-period-custom'));
+    final custom = find.byValueKey('spending-period-custom');
     await tester.tap(custom);
     await _settle(tester);
-    final picker = find.byKey(const ValueKey('spending-range-dialog'));
-    final month = find.byKey(const ValueKey('range-month-label'));
+    final picker = find.byValueKey('spending-range-dialog');
+    final month = find.byValueKey('range-month-label');
     final initialMonth = tester.widget<Text>(month).data;
-    await tester.tap(find.byKey(const ValueKey('range-prev-month')));
+    await tester.tap(find.byValueKey('range-prev-month'));
     await _settle(tester);
     final draftMonth = tester.widget<Text>(month).data;
     expect(draftMonth, isNot(initialMonth));
@@ -152,9 +154,7 @@ void main() {
       return key is ValueKey<String> && key.value.startsWith('range-day-');
     }).first;
     Decoration? dayDecoration() => tester
-        .widget<Container>(
-          find.descendant(of: day, matching: find.byType(Container)).first,
-        )
+        .widget<Container>(day.descendant(find.byType(Container)).first)
         .decoration;
     final initialDecoration = dayDecoration();
     await tester.tap(day);
@@ -189,7 +189,7 @@ void main() {
       ..hasRead = true
       ..navigate(GalleryPage.trips);
     await _mountFixture(tester, c);
-    final filter = find.byKey(const ValueKey('filter-source'));
+    final filter = find.byValueKey('filter-source');
     await tester.tap(filter);
     await _settle(tester);
     expect(c.overlay, GalleryOverlay.source);
@@ -198,7 +198,7 @@ void main() {
     expect(c.source, '全部来源');
     expect(filter.hitTestable(), findsOneWidget);
 
-    final trip = find.byKey(const ValueKey('trip-endpoints')).first;
+    final trip = find.byValueKey('trip-endpoints').first;
     await tester.ensureVisible(trip);
     await _settle(tester);
     await tester.tap(trip);
@@ -268,11 +268,7 @@ void main() {
       addTearDown(preferences.dispose);
       if (mode == '关闭预测动画') await preferences.setEnabled(false);
       if (mode == '系统减少动效') {
-        tester.platformDispatcher.accessibilityFeaturesTestValue =
-            const FakeAccessibilityFeatures(disableAnimations: true);
-        addTearDown(
-          tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
-        );
+        tester.disableGalleryAnimations();
       }
       await _mountFixture(tester, c, preferences: preferences);
       c.showOverlay(GalleryOverlay.face, card: c.current);
@@ -282,10 +278,7 @@ void main() {
         const Size(512, 512),
       );
       await _settle(tester);
-      expect(
-        find.byKey(const ValueKey('face-crop-region-detail')),
-        findsOneWidget,
-      );
+      expect(find.byValueKey('face-crop-region-detail'), findsOneWidget);
       final draft = c.faceCrop!;
       if (mode == '预测动画') {
         await _startSwipe(tester);
@@ -341,12 +334,7 @@ Future<(MemoryLogStore, _RecordingExporter)> _mountLive(
 }
 
 GalleryController _fixture() {
-  final c = GalleryController(
-    GalleryData(
-      jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-          as GalleryRecord,
-    ),
-  )..monet = false;
+  final c = sampleGalleryController()..monet = false;
   addTearDown(c.dispose);
   return c;
 }
@@ -364,17 +352,11 @@ Future<void> _mountFixture(
 }
 
 void _size(WidgetTester tester, Size size) {
-  tester.view.physicalSize = size;
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
+  tester.useGallerySize(size);
 }
 
 Future<void> _revealLogs(WidgetTester tester) async {
-  await tester.scrollUntilVisible(
-    _logs,
-    200,
-    scrollable: galleryVerticalScroll(),
-  );
+  await tester.scrollGalleryTo(_logs, 200);
   await tester.ensureVisible(_logs);
   await _settle(tester);
   expect(_logs.hitTestable(), findsOneWidget);
@@ -418,8 +400,7 @@ Future<void> _ordinaryBack(WidgetTester tester) async {
 }
 
 Future<void> _startSwipe(WidgetTester tester) async {
-  await sendBackGesture(tester, 'startBackGesture');
-  await sendBackGesture(tester, 'updateBackGestureProgress', .55);
+  await tester.previewBackSwipe(.55);
 }
 
 Future<void> _finishSwipe(WidgetTester tester) async {

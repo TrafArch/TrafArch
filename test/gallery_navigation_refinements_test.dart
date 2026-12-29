@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -7,8 +5,12 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
+
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+import 'support/gallery_fixture.dart';
 
 const _destinations = {
   GalleryPage.home: Icons.home_outlined,
@@ -20,12 +22,7 @@ const _destinations = {
 void main() {
   late GalleryController controller;
   setUp(() {
-    controller = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    controller = sampleGalleryController();
   });
   tearDown(() => controller.dispose());
 
@@ -35,9 +32,7 @@ void main() {
         'docked indicators keep their color through touch transitions '
         '$mode reduced=$reduceMotion',
         (tester) async {
-          tester.view.physicalSize = const Size(412, 892);
-          tester.view.devicePixelRatio = 1;
-          addTearDown(tester.view.reset);
+          tester.useGallerySize(const Size(412, 892));
           tester.platformDispatcher.accessibilityFeaturesTestValue =
               FakeAccessibilityFeatures(disableAnimations: reduceMotion);
           addTearDown(
@@ -48,9 +43,8 @@ void main() {
             controller.monet = false;
             controller.docked = true;
           });
-          await tester.pumpWidget(GalleryApp(controller: controller));
-          await tester.pumpAndSettle();
-          final navigation = find.byKey(const ValueKey('gallery-navigation'));
+          await tester.mountAndSettle(GalleryApp(controller: controller));
+          final navigation = find.byValueKey('gallery-navigation');
           final tokens = Theme.of(tester.element(navigation))
               .extension<GalleryTokens>()!;
 
@@ -63,10 +57,9 @@ void main() {
               for (final destination in _destinations.entries)
                 destination.key:
                     tester.getCenter(
-                      find.descendant(
-                        of: find.byKey(ValueKey('nav-${destination.key.name}')),
-                        matching: find.byIcon(destination.value),
-                      ),
+                      find
+                          .byValueKey('nav-${destination.key.name}')
+                          .descendant(find.byIcon(destination.value)),
                     ) -
                     origin -
                     const Offset(20, 0),
@@ -125,7 +118,7 @@ void main() {
           }
 
           await expectStableBackgrounds('initial');
-          final expert = find.byKey(const ValueKey('nav-expert'));
+          final expert = find.byValueKey('nav-expert');
           final cancelled = await tester.startGesture(tester.getCenter(expert));
           await tester.pump(const Duration(milliseconds: 45));
           await expectStableBackgrounds('held before cancel');
@@ -147,12 +140,9 @@ void main() {
           await tester.pumpAndSettle();
           await expectStableBackgrounds('expert selected');
 
-          await tester.tap(find.byKey(const ValueKey('nav-trips')));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 45));
+          await tester.tapAndPump(find.byValueKey('nav-trips'), advanceMs: 45);
           await expectPaletteBackgrounds('before reversal');
-          await tester.tap(expert);
-          await tester.pump();
+          await tester.tapAndPump(expert);
           await expectPaletteBackgrounds('rapid reversal 0ms');
           for (final elapsed in [30, 30, 60, 60]) {
             await tester.pump(Duration(milliseconds: elapsed));

@@ -1,16 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:drift/drift.dart' show DatabaseConnection;
-import 'package:drift/native.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
-import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
-import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
-import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
-import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
@@ -20,15 +11,16 @@ import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
-import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
-import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
-import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/archive_captures.dart';
+import 'support/hex_fixture.dart';
+import 'support/trip_archive_replay.dart';
+import 'support/trip_tu_replay.dart';
 import 'support/live_journey_events.dart';
+import 'support/reference_controller.dart';
 import 'support/tu_scenario.dart';
 
 // The two fixture windows are separate physical reads. Transaction/process
@@ -41,18 +33,14 @@ import 'support/tu_scenario.dart';
 // them. Unspecified APDUs receive a fixture boundary 6A83, not a claimed card SW.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const paths = MethodChannel('plugins.flutter.io/path_provider');
-  late Directory directory;
   late ReferenceDataController reference;
   late KnowledgeBase knowledge;
   late List<Map<String, dynamic>> windows;
 
   setUpAll(() async {
-    directory = Directory.systemTemp.createTempSync('trafarch-cq-windows-');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(
-      stationScenario((data) {
+    reference = await openTestReference(
+      'trafarch-cq-windows-',
+      () => stationScenario((data) {
         data.add('6900', '69000514', 'M0.e0.a', '5号线', '甲站', prefix: '690005');
         data.add('6900', '69001022', 'M0.e0.a', '10号线', '乙站', prefix: '690010');
         data.add('6900', '69000304', 'M0.e0.a', '3号线', '丙站', prefix: '690003');
@@ -60,7 +48,6 @@ void main() {
         data.add('6900', '69001807', 'M0.e0.a', '18号线', '戊站');
       }),
     );
-    await reference.initialize();
     expect(reference.error, isNull);
     knowledge = reference.knowledge!;
     expect(knowledge.loadIssues, isEmpty);
@@ -69,13 +56,6 @@ void main() {
     ) as Map<String, dynamic>;
     windows = (fixture['windows'] as List).cast<Map<String, dynamic>>();
     expect(windows, hasLength(2));
-  });
-
-  tearDownAll(() {
-    reference.dispose();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, null);
-    directory.deleteSync(recursive: true);
   });
 
   test('重庆前一晚独立会话十笔交易只关联本次收到的五条1E', () async {
@@ -91,7 +71,7 @@ void main() {
     _expectApplicationLinks(replay, {2215, 2214, 2213}, knowledge);
     _expectReferenceNames(reference, replay, _later);
 
-    final view = ScanPresentation(TransitReadOutcome(replay.card), knowledge);
+    final view = replay.present(knowledge);
     final trip = view.analysis!.trips.singleWhere((t) => t.sequence == 2210);
     expect(trip.terminalId, '413180034103');
     expect(trip.amountFen, 0);
@@ -125,7 +105,7 @@ void main() {
 
   test('重庆前一晚2210与2211合成乙站到丙站并保留450分及790分余额', () async {
     final replay = await _readWindow(windows[0], balanceFen: 790);
-    final view = ScanPresentation(TransitReadOutcome(replay.card), knowledge);
+    final view = replay.present(knowledge);
     final journey = _journeyWithSequence(
       projectJourneys(liveJourneyEvents(view, reference)),
       2210,
@@ -169,7 +149,7 @@ void main() {
       replay.cycles.skip(5).map((record) => record.rawHex),
       _splitHex(windows[0]['cycles'] as String, 48).skip(2).map(_spacedHex),
     );
-    final view = ScanPresentation(TransitReadOutcome(replay.card), knowledge);
+    final view = replay.present(knowledge);
     final journeys = projectJourneys(liveJourneyEvents(view, reference));
     _expectLushanJourney(_journeyWithSequence(journeys, 2210));
     final earlier = _journeyWithSequence(journeys, 2208);
@@ -194,7 +174,7 @@ void main() {
         balanceFen: scenario.balance,
         simulatedContinuationFrom: scenario.simulated ? windows[0] : null,
       );
-      final view = ScanPresentation(TransitReadOutcome(replay.card), knowledge);
+      final view = replay.present(knowledge);
       final live = projectJourneys(liveJourneyEvents(view, reference));
       final archived = await _archiveJourneys(
         view,
@@ -221,6 +201,9 @@ class _Replay {
   const _Replay(this.card, this.commands);
   final ParsedCard card;
   final List<String> commands;
+  ScanPresentation present(KnowledgeBase knowledge) =>
+      ScanPresentation(TransitReadOutcome(card), knowledge);
+
   List<TUnionProcessRecord> get cycles => [
     for (final record in card.transitProcessRecords)
       if (record.sfi == 0x1E) record,
@@ -232,23 +215,6 @@ Future<_Replay> _readWindow(
   required int balanceFen,
   Map<String, dynamic>? simulatedContinuationFrom,
 }) async {
-  final public = List<int>.filled(30, 0)
-    ..setRange(0, 8, [0, 0, 0x69, 0, 0, 0, 0, 0])
-    ..setRange(8, 10, [2, 1])
-    ..setRange(10, 20, [
-      0x31,
-      0x99,
-      0x99,
-      0x99,
-      0x99,
-      0x99,
-      0x99,
-      0x99,
-      0x99,
-      1,
-    ])
-    ..setRange(20, 28, [0x20, 0x26, 1, 1, 0x20, 0x99, 0x12, 0x31]);
-  final management = List<int>.filled(60, 0)..setRange(6, 8, [0x69, 0]);
   final transactions = _splitHex(window['transactions'] as String, 23);
   final capturedCycles = _splitHex(window['cycles'] as String, 48);
   final cycles = [
@@ -258,10 +224,7 @@ Future<_Replay> _readWindow(
       ..._splitHex(simulatedContinuationFrom['cycles'] as String, 48).skip(2),
   ];
   final responses = <String, List<int>>{
-    '00A40000023F0000': [0x90, 0],
-    '00A4040008A00000063201010500': [0x90, 0],
-    '00B0950000': [...public, 0x90, 0],
-    '00B0970000': [...management, 0x90, 0],
+    ...tripTuFiles('0000690000000000', management: tripTuManagement('6900')),
     '805C000204': [
       (balanceFen >> 24) & 0xFF,
       (balanceFen >> 16) & 0xFF,
@@ -270,31 +233,18 @@ Future<_Replay> _readWindow(
       0x90,
       0,
     ],
-    '00B201C500': [..._hex(window['transactions'] as String), 0x90, 0],
-    '00B201D400': [..._hex(window['rail'] as String), 0x90, 0],
-    '00B202D400': [..._hex(window['bus'] as String), 0x90, 0],
-    '00B201F500': [..._hex(window['cycles'] as String), 0x90, 0],
+    '00B201C500': [...fromHex(window['transactions'] as String), 0x90, 0],
+    '00B201D400': [...fromHex(window['rail'] as String), 0x90, 0],
+    '00B202D400': [...fromHex(window['bus'] as String), 0x90, 0],
+    '00B201F500': [...fromHex(window['cycles'] as String), 0x90, 0],
     for (final (index, raw) in transactions.indexed)
-      '00B2${_byte(index + 1)}C400': [..._hex(raw), 0x90, 0],
+      '00B2${hexByte(index + 1)}C400': [...fromHex(raw), 0x90, 0],
     for (final (index, raw) in cycles.indexed)
-      '00B2${_byte(index + 1)}F400': [..._hex(raw), 0x90, 0],
+      '00B2${hexByte(index + 1)}F400': [...fromHex(raw), 0x90, 0],
   };
   final commands = <String>[];
-  final unit = CommonUnitTu(
-    ApduExchange(
-      transceive: (command) async {
-        final key = command.map(_byte).join();
-        commands.add(key);
-        return responses[key] ?? const [0x6A, 0x83];
-      },
-    ),
-  );
-  final info = CardInfo();
-  final records = <ApduRecord>[];
-  expect(await unit.select(info, records), isTrue);
-  final card = await unit.read(info, records);
-  expect(card, isNotNull);
-  expect(card!.info.balanceFen, balanceFen);
+  final card = await readTripTu(responses, commands: commands);
+  expect(card.info.balanceFen, balanceFen);
   expect(card.info.applicationSerial, '31999999999999999901');
   expect(card.info.cityCode, '6900');
   expect(commands, contains('00B201F500'));
@@ -321,10 +271,7 @@ void _expectWindow(
     replay.cycles.every((record) => record.recordNumberIsReliable),
     isTrue,
   );
-  final trips = ScanPresentation(
-    TransitReadOutcome(replay.card),
-    knowledge,
-  ).analysis!.trips;
+  final trips = replay.present(knowledge).analysis!.trips;
   expect(trips, hasLength(10));
   for (final (index, transaction) in replay.card.transactions.indexed) {
     final trip = trips.singleWhere(
@@ -375,10 +322,7 @@ void _expectApplicationLinks(
   Set<int> linked,
   KnowledgeBase knowledge,
 ) {
-  final trips = ScanPresentation(
-    TransitReadOutcome(replay.card),
-    knowledge,
-  ).analysis!.trips;
+  final trips = replay.present(knowledge).analysis!.trips;
   for (final trip in trips) {
     expect(
       trip.displayApplicationKey != null,
@@ -425,25 +369,12 @@ Future<List<JourneyPresentation<TripEntryInfo>>> _archiveJourneys(
   ScanPresentation view,
   String batch,
   DateTime capturedAt,
-) async {
-  final database = AppDatabase(
-    DatabaseConnection(
-      NativeDatabase.memory(),
-      closeStreamsSynchronously: true,
-    ),
-  );
-  final controller = ArchiveController(
-    CardRepository(database),
-    const MethodChannelLogExporter(),
-    (_) {},
-  );
-  try {
-    controller.stage(view, batch, capturedAt, const []);
-    expect(controller.pending, isNotNull);
-    expect(controller.pending!.transactionCount, 10);
-    final encoded = controller.pending!.sessionDataJson!;
-    final restored = CardSessionSnapshot.decode(encoded)!;
-    expect(restored.encode(), encoded);
+) => withStagedTrips(
+  view,
+  batch,
+  capturedAt,
+  transactionCount: 10,
+  inspect: (_, restored) {
     expect(
       restored.trips.map(_tripSummary),
       view.analysis!.trips.map(_tripSummary),
@@ -452,41 +383,14 @@ Future<List<JourneyPresentation<TripEntryInfo>>> _archiveJourneys(
       restored.processTrips.map((trip) => trip.rawHex),
       view.cycleProcessTrips.map((trip) => trip.rawHex),
     );
-    final json = jsonDecode(restored.encode()) as Map<String, dynamic>;
-    final provenance = json['recordProvenance'] as Map;
-    final records = <ArchiveHistoryRecord>[
-      for (final section in const {
-        'trips': ArchiveRecordKind.transaction,
-        'rails': ArchiveRecordKind.rail,
-        'buses': ArchiveRecordKind.bus,
-        'cycle': ArchiveRecordKind.process,
-      }.entries)
-        for (final (index, fields) in (json[section.key] as List).indexed)
-          ArchiveHistoryRecord(
-            kind: section.value,
-            fields: fields as Map<String, dynamic>,
-            context: restored.context,
-            cardCityCode: restored.cardCityCode,
-            sources: [
-              ArchiveRecordSource(
-                batch,
-                '${section.key}[$index]',
-                restored.parseVersion,
-                provenance['${section.key}[$index]'],
-              ),
-            ],
-          ),
-    ];
-    final projection = presentArchiveTrips(records, onDiagnostics: (_) {});
+    final records = restoredTripRecords(restored, batch);
+    final projection = presentRecordsOnly(records);
     expect(projection.transactionCount, 10);
     return projectJourneys([
       for (final entry in projection.entries) entry.journeyEvent!,
     ]);
-  } finally {
-    controller.dispose();
-    await database.close();
-  }
-}
+  },
+);
 
 Object _tripSummary(TransitTrip trip) => (
   trip.sequence,
@@ -556,13 +460,7 @@ String? _money(String? value) {
   return text == '-¥0.00' ? '¥0.00' : text;
 }
 
-String _byte(int value) =>
-    value.toRadixString(16).padLeft(2, '0').toUpperCase();
-List<int> _hex(String value) => [
-  for (var offset = 0; offset < value.length; offset += 2)
-    int.parse(value.substring(offset, offset + 2), radix: 16),
-];
-String _spacedHex(String value) => _hex(value).map(_byte).join(' ');
+String _spacedHex(String value) => fromHex(value).map(hexByte).join(' ');
 List<String> _splitHex(String value, int bytes) => [
   for (var offset = 0; offset < value.length; offset += bytes * 2)
     value.substring(offset, offset + bytes * 2),
@@ -587,7 +485,8 @@ class _CycleExpectation {
   final String? busLine;
 }
 
-const _early = [
+// Both captures contain transactions 2212 and 2211.
+const _overlap = [
   _CycleExpectation(2212, '01940000000000', 6, busLine: '194'),
   _CycleExpectation(
     2211,
@@ -597,6 +496,8 @@ const _early = [
     station: '丙站',
     sourceKey: '69000304',
   ),
+];
+const _earlyTail = [
   _CycleExpectation(
     2210,
     '10221000000000',
@@ -622,6 +523,8 @@ const _early = [
     sourceKey: '69000514',
   ),
 ];
+
+const _early = [..._overlap, ..._earlyTail];
 const _later = [
   _CycleExpectation(2215, '05090022000000', 6, busLine: '509'),
   _CycleExpectation(
@@ -640,40 +543,8 @@ const _later = [
     station: '戊站',
     sourceKey: '69001807',
   ),
-  _CycleExpectation(2212, '01940000000000', 6, busLine: '194'),
-  _CycleExpectation(
-    2211,
-    '03040200000000',
-    4,
-    line: '3号线',
-    station: '丙站',
-    sourceKey: '69000304',
-  ),
+  ..._overlap,
 ];
+
 // SIMULATED later F4#6/#7/#8, copied from the earlier captured slots #3/#4/#5.
-const _simulatedContinuation = [
-  _CycleExpectation(
-    2210,
-    '10221000000000',
-    3,
-    line: '10号线',
-    station: '乙站',
-    sourceKey: '69001022',
-  ),
-  _CycleExpectation(
-    2209,
-    '10220600000000',
-    4,
-    line: '10号线',
-    station: '乙站',
-    sourceKey: '69001022',
-  ),
-  _CycleExpectation(
-    2208,
-    '05141200000000',
-    3,
-    line: '5号线',
-    station: '甲站',
-    sourceKey: '69000514',
-  ),
-];
+const _simulatedContinuation = _earlyTail;

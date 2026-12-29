@@ -20,16 +20,7 @@ class _InternalPreviewAppState extends State<InternalPreviewApp> {
   void initState() {
     super.initState();
     final store = widget.previewSettingsStore ?? FileSettingsStore();
-    _preferences = GalleryPreferences(
-      readEnabled: () async =>
-          await store.read(SettingsKeys.galleryPredictiveBackEnabled) !=
-          'false',
-      writeEnabled: (value) =>
-          store.write(SettingsKeys.galleryPredictiveBackEnabled, '$value'),
-      readGlance: () => store.read(SettingsKeys.gallerySidebarGlance),
-      writeGlance: (value) =>
-          store.write(SettingsKeys.gallerySidebarGlance, value),
-    )..load();
+    _preferences = GalleryPreferences.fromStore(store)..load();
   }
 
   @override

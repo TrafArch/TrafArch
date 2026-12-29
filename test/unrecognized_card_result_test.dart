@@ -8,6 +8,7 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
+import 'support/hex_fixture.dart';
 import 'support/test_database.dart';
 
 const _unknownLabel = '暂无可识别卡种';
@@ -94,11 +95,11 @@ void main() {
   test('a card with only bank applications is unsupported and unsaved', () async {
     final channel = _UnknownChannel(
       selectResponse: (name) => switch (name) {
-        _pseName || _ppseName => _hexBytes(
+        _pseName || _ppseName => fromHex(
           '6F1CA51ABF0C1761094F07${_mastercardAid}610A4F08${_unionPayAid}9000',
         ),
-        _mastercardAid => _hexBytes('6F098407${_mastercardAid}9000'),
-        _unionPayAid => _hexBytes('6F0A8408${_unionPayAid}9000'),
+        _mastercardAid => fromHex('6F098407${_mastercardAid}9000'),
+        _unionPayAid => fromHex('6F0A8408${_unionPayAid}9000'),
         _ => null,
       },
     );
@@ -141,17 +142,8 @@ String? _selectedName(List<int> command) {
   }
   final end = 5 + command[4];
   if (command.length < end) return null;
-  return command
-      .sublist(5, end)
-      .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-      .join()
-      .toUpperCase();
+  return toHex(command.sublist(5, end));
 }
-
-List<int> _hexBytes(String hex) => [
-  for (var i = 0; i < hex.length; i += 2)
-    int.parse(hex.substring(i, i + 2), radix: 16),
-];
 
 class _UnknownChannel implements NfcChannel {
   _UnknownChannel({

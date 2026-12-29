@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -12,7 +11,9 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_feedback.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
-import 'support/gallery_back_gesture.dart';
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_fixture.dart';
 import 'support/picked_image_fixture.dart';
 
 class _FaceStore implements GalleryFaceStore {
@@ -47,12 +48,7 @@ void main() {
   const picking = '正在打开相册…';
 
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    )..monet = false;
+    c = sampleGalleryController()..monet = false;
     store = _FaceStore();
     preferences = GalleryPreferences(faceStore: store);
   });
@@ -88,23 +84,11 @@ void main() {
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     c.navigate(GalleryPage.cards);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(controller: c, preferences: preferences),
     );
-    await tester.pumpAndSettle();
     c.showOverlay(GalleryOverlay.face, card: c.current);
     await tester.pumpAndSettle();
-  }
-
-  // File reads and the engine codec must complete outside fake async time.
-  Future<void> waitForPicker(WidgetTester tester) async {
-    final deadline = DateTime.now().add(const Duration(seconds: 15));
-    do {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      await tester.pump();
-      if (find.text(picking).evaluate().isEmpty) return;
-    } while (DateTime.now().isBefore(deadline));
-    fail('The gallery image operation did not finish');
   }
 
   Future<void> pickAndFinish(
@@ -116,10 +100,16 @@ void main() {
     await tester.pumpAndSettle();
     await tester.runAsync(() async {
       await tester.tap(button);
-      await waitForPicker(tester);
+      await tester.waitForGalleryPicker();
     });
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  }
+
+  Future<void> openImageCrop(WidgetTester tester) async {
+    mockPicker(() async => imagePath);
+    await mountFace(tester);
+    await pickAndFinish(tester);
   }
 
   testWidgets('裁切会话持有已解码图片，选图完成不残留私有缓存副本', (tester) async {
@@ -131,26 +121,19 @@ void main() {
     await pickAndFinish(tester);
     expect(c.faceCrop?.editing, isTrue);
     expect(picked.existsSync(), isFalse);
-    await tester.tap(find.text('完成'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('完成'));
     expect(c.faceCrop?.editing, isNot(true));
     expect(tester.takeException(), isNull);
   });
 
   for (final delayed in [false, true]) {
     testWidgets('卡面保存失败通过窗口播报错误（延迟 $delayed）', (tester) async {
-      mockPicker(() async => imagePath);
-      await mountFace(tester);
-      await pickAndFinish(tester);
-      await tester.tap(find.text('完成'));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('完成'));
-      await tester.pumpAndSettle();
+      await openImageCrop(tester);
+      await tester.tapAndSettle(find.text('完成'));
+      await tester.ensureVisibleAndSettle(find.text('完成'));
       final gate = store.failingWrite = Completer<void>();
       if (!delayed) gate.complete();
-      await tester.tap(find.text('完成'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tapAndPump(find.text('完成'), advanceMs: 400);
       expect(c.overlay, isNull);
       if (delayed) {
         gate.complete();
@@ -172,12 +155,10 @@ void main() {
   testWidgets('连续更换卡面时先前预设的写入失败不误报为新预设失败', (tester) async {
     await mountFace(tester);
     final gate = store.failingWrite = Completer<void>();
-    await tester.tap(find.text('青玉'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('青玉'));
     expect(c.current.face, 'teal');
     store.failingWrite = null;
-    await tester.tap(find.text('暖铜'));
-    await tester.pump();
+    await tester.tapAndPump(find.text('暖铜'));
     gate.complete();
     await tester.pumpAndSettle();
     expect(store.values[c.current.id]?.preset, 'amber');
@@ -185,10 +166,8 @@ void main() {
     expect(find.text('卡面预设未能保存到本机。'), findsNothing);
   });
 
-  Finder cropCanvas(String key) => find.descendant(
-    of: find.byKey(ValueKey(key)),
-    matching: find.byKey(const ValueKey('face-crop-canvas')),
-  );
+  Finder cropCanvas(String key) =>
+      find.byKey(ValueKey(key)).descendant(find.byValueKey('face-crop-canvas'));
 
   Future<void> dragRegion(WidgetTester tester, String key, Offset delta) async {
     await tester.dragFrom(tester.getCenter(cropCanvas(key)), delta);
@@ -246,8 +225,7 @@ void main() {
     await mountFace(tester);
     final pick = find.text('从相册选择图片');
     await tester.ensureVisible(pick);
-    await tester.tap(pick);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(pick);
     expect(arguments, {'maxBytes': 20 * 1024 * 1024});
     expect(find.text('图片过大，请选择不超过 20 MiB 的图片'), findsOneWidget);
     expect(c.faceCrop?.editing, isNot(true));
@@ -266,11 +244,8 @@ void main() {
     expect(find.text('调整图片'), findsOneWidget);
     expect(find.text('分别调整图片在两个页面中的显示范围'), findsNothing);
     expect(find.text('拖动图片 · 双指缩放'), findsNothing);
-    expect(
-      find.byKey(const ValueKey('face-crop-region-detail')),
-      findsOneWidget,
-    );
-    expect(find.byKey(const ValueKey('face-crop-region-list')), findsOneWidget);
+    expect(find.byValueKey('face-crop-region-detail'), findsOneWidget);
+    expect(find.byValueKey('face-crop-region-list'), findsOneWidget);
     final session = c.faceCrop!;
     expect(session.editing, isTrue);
     expect(session.detail.scale, 1);
@@ -306,16 +281,15 @@ void main() {
           textScale: textScale,
         );
         await pickAndFinish(tester);
-        final surface = find.byKey(const ValueKey('gallery-face-surface'));
+        final surface = find.byValueKey('gallery-face-surface');
         final sheet = tester.getRect(surface);
         expect(sheet.top, greaterThanOrEqualTo(top));
         expect(sheet.bottom, screen.height);
         // Wallet preview metadata may scroll sideways; the editor must not
         // require vertical scrolling to reach either canvas or its controls.
         expect(
-          find.descendant(
-            of: surface,
-            matching: find.byWidgetPredicate(
+          surface.descendant(
+            find.byWidgetPredicate(
               (widget) =>
                   widget is Scrollable &&
                   (widget.axisDirection == AxisDirection.up ||
@@ -344,10 +318,7 @@ void main() {
           final frame = expectVisibleAndTouchable(cropCanvas(key));
           expect(frame.height, greaterThan(40));
           expectVisibleAndTouchable(
-            find.descendant(
-              of: region,
-              matching: find.widgetWithText(TextButton, '恢复默认'),
-            ),
+            region.descendant(find.widgetWithText(TextButton, '恢复默认')),
           );
         }
         expect(tester.takeException(), isNull);
@@ -358,15 +329,11 @@ void main() {
   testWidgets(
     're-picking changes only the draft until the outer confirmation',
     (tester) async {
-      mockPicker(() async => imagePath);
-      await mountFace(tester);
-      await pickAndFinish(tester);
-      await tester.tap(find.text('完成'));
-      await tester.pumpAndSettle();
+      await openImageCrop(tester);
+      await tester.tapAndSettle(find.text('完成'));
       final confirm = find.text('完成');
       await tester.ensureVisible(confirm);
-      await tester.tap(confirm);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(confirm);
       final card = c.current;
       final saved = store.values[card.id]!;
       expect(card.image, same(saved.image));
@@ -393,11 +360,9 @@ void main() {
       expect(card.image, same(saved.image));
       expect(store.values[card.id], same(saved));
 
-      await tester.tap(find.text('完成'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('完成'));
       await tester.ensureVisible(confirm);
-      await tester.tap(confirm);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(confirm);
       expect(c.overlay, isNull);
       expect(card.image, same(replacement.image));
       expect(store.values[card.id]!.image, same(replacement.image));
@@ -407,9 +372,7 @@ void main() {
   testWidgets('canceling or failing to decode a replacement keeps both crops', (
     tester,
   ) async {
-    mockPicker(() async => imagePath);
-    await mountFace(tester);
-    await pickAndFinish(tester);
+    await openImageCrop(tester);
     await dragRegion(tester, 'face-crop-region-detail', const Offset(0, 60));
     await dragRegion(tester, 'face-crop-region-list', const Offset(0, -40));
     final draft = c.faceCrop!;
@@ -441,30 +404,26 @@ void main() {
       if (action == '调整图片') {
         mockPicker(() async => imagePath);
         await pickAndFinish(tester);
-        await tester.tap(find.byTooltip('返回更换卡面'));
-        await tester.pumpAndSettle();
+        await tester.tapAndSettle(find.byTooltip('返回更换卡面'));
       }
       final original = c.faceCrop;
       final pick = Completer<String?>();
       mockPicker(() => pick.future);
       final choose = find.text('从相册选择图片');
-      await tester.ensureVisible(choose);
-      await tester.pumpAndSettle();
+      await tester.ensureVisibleAndSettle(choose);
       await tester.runAsync(() async {
-        await tester.tap(choose);
-        await tester.pumpAndSettle();
+        await tester.tapAndSettle(choose);
         expect(find.text(picking), findsOneWidget);
         final next = find.text(action);
         await tester.ensureVisible(next);
-        await tester.tap(next);
-        await tester.pumpAndSettle();
+        await tester.tapAndSettle(next);
         if (action == '调整图片') {
           expect(original!.editing, isTrue);
         } else {
           expect(c.current.face, 'amber');
         }
         pick.complete(otherImagePath);
-        await waitForPicker(tester);
+        await tester.waitForGalleryPicker();
       });
       await tester.pumpAndSettle();
       expect(c.faceCrop, same(original));
@@ -476,25 +435,20 @@ void main() {
   testWidgets('leaving and reopening the editor ignores a late replacement', (
     tester,
   ) async {
-    mockPicker(() async => imagePath);
-    await mountFace(tester);
-    await pickAndFinish(tester);
+    await openImageCrop(tester);
     final original = c.faceCrop!;
     final pick = Completer<String?>();
     mockPicker(() => pick.future);
     await tester.runAsync(() async {
-      await tester.tap(find.text('换一张'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('换一张'));
       expect(find.text(picking), findsOneWidget);
-      await tester.tap(find.byTooltip('返回更换卡面'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byTooltip('返回更换卡面'));
       final edit = find.text('调整图片');
       await tester.ensureVisible(edit);
-      await tester.tap(edit);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(edit);
       expect(original.editing, isTrue);
       pick.complete(otherImagePath);
-      await waitForPicker(tester);
+      await tester.waitForGalleryPicker();
     });
     await tester.pumpAndSettle();
     expect(c.faceCrop, same(original));
@@ -503,15 +457,10 @@ void main() {
   });
 
   testWidgets('卡面拖到边界后反向移动立即跟手，不用先移回越界的距离', (tester) async {
-    mockPicker(() async => imagePath);
-    await mountFace(tester);
-    await pickAndFinish(tester);
+    await openImageCrop(tester);
     for (final region in ['detail', 'list']) {
       final canvas = cropCanvas('face-crop-region-$region');
-      final image = find.descendant(
-        of: canvas,
-        matching: find.byKey(const ValueKey('face-source-image')),
-      );
+      final image = canvas.descendant(find.byValueKey('face-source-image'));
       final drag = await tester.startGesture(tester.getCenter(canvas));
       await drag.moveBy(const Offset(0, 180));
       await tester.pumpAndSettle();
@@ -528,15 +477,10 @@ void main() {
   });
 
   testWidgets('偏离卡片中心双指放大时，两指之间的图像细节保持在手指下方', (tester) async {
-    mockPicker(() async => imagePath);
-    await mountFace(tester);
-    await pickAndFinish(tester);
+    await openImageCrop(tester);
     for (final region in ['detail', 'list']) {
       final canvas = cropCanvas('face-crop-region-$region');
-      final image = find.descendant(
-        of: canvas,
-        matching: find.byKey(const ValueKey('face-source-image')),
-      );
+      final image = canvas.descendant(find.byValueKey('face-source-image'));
       final before = tester.getRect(image);
       final focus = tester.getCenter(canvas) + const Offset(70, -15);
       final x = (focus.dx - before.left) / before.width;
@@ -567,16 +511,11 @@ void main() {
   });
 
   testWidgets('双指缩放后立即单指拖动，下一帧保留刚完成的放大和位移', (tester) async {
-    mockPicker(() async => imagePath);
-    await mountFace(tester);
-    await pickAndFinish(tester);
+    await openImageCrop(tester);
     for (final region in ['detail', 'list']) {
       final canvas = cropCanvas('face-crop-region-$region');
       final center = tester.getCenter(canvas);
-      final image = find.descendant(
-        of: canvas,
-        matching: find.byKey(const ValueKey('face-source-image')),
-      );
+      final image = canvas.descendant(find.byValueKey('face-source-image'));
       final before = tester.getRect(image);
       final first = await tester.startGesture(center - const Offset(30, 0));
       final second = await tester.startGesture(center + const Offset(30, 0));
@@ -600,9 +539,7 @@ void main() {
   testWidgets('regions crop independently and never uncover the window', (
     tester,
   ) async {
-    mockPicker(() async => imagePath);
-    await mountFace(tester);
-    await pickAndFinish(tester);
+    await openImageCrop(tester);
     await dragRegion(tester, 'face-crop-region-detail', const Offset(0, 60));
     final afterDetail = c.faceCrop!;
     expect(afterDetail.detail.offsetY, isNot(0));
@@ -626,28 +563,18 @@ void main() {
   testWidgets('single-region reset and confirmed reset-all restore cover', (
     tester,
   ) async {
-    mockPicker(() async => imagePath);
-    await mountFace(tester);
-    await pickAndFinish(tester);
+    await openImageCrop(tester);
     await dragRegion(tester, 'face-crop-region-detail', const Offset(0, 60));
     await dragRegion(tester, 'face-crop-region-list', const Offset(0, 60));
-    await tester.tap(
-      find.descendant(
-        of: find.byKey(const ValueKey('face-crop-region-detail')),
-        matching: find.text('恢复默认'),
-      ),
+    await tester.tapAndSettle(
+      find.byValueKey('face-crop-region-detail').descendant(find.text('恢复默认')),
     );
-    await tester.pumpAndSettle();
     expect(c.faceCrop!.detail.offsetY, 0);
     expect(c.faceCrop!.list.offsetY, isNot(0));
-    await tester.tap(find.text('重置全部'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    final action = find.byKey(const ValueKey('gallery-feedback-action'));
+    await tester.tapAndPump(find.text('重置全部'), advanceMs: 300);
+    final action = find.byValueKey('gallery-feedback-action');
     expect(action, findsOneWidget);
-    await tester.tap(action);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tapAndPump(action, advanceMs: 100);
     expect(c.faceCrop!.detail.offsetY, 0);
     expect(c.faceCrop!.list.offsetY, 0);
     expect(tester.takeException(), isNull);
@@ -655,20 +582,15 @@ void main() {
 
   for (final leave in ['换图', '关闭', '排队时结束裁切']) {
     testWidgets('重置全部只作用于发起确认的裁切，$leave 后失效', (tester) async {
-      mockPicker(() async => imagePath);
-      await mountFace(tester);
-      await pickAndFinish(tester);
+      await openImageCrop(tester);
       final reset = find.text('重置全部');
       final first = c.faceCrop!;
       if (leave == '排队时结束裁切') {
         GalleryFeedbackHost.show(tester.element(reset), '保留这一条提示');
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 240));
+        await tester.pumpFromStart(240);
       }
-      await tester.tap(reset);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      final action = find.byKey(const ValueKey('gallery-feedback-action'));
+      await tester.tapAndPump(reset, advanceMs: 400);
+      final action = find.byValueKey('gallery-feedback-action');
       final oldAction = leave == '排队时结束裁切'
           ? null
           : tester.widget<TextButton>(action).onPressed;
@@ -682,15 +604,13 @@ void main() {
         c.back();
         if (leave == '关闭') c.back();
       }
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpFromStart(400);
       if (leave == '排队时结束裁切') {
         expect(find.text('保留这一条提示'), findsOneWidget);
-        await tester.tap(
-          find.byKey(const ValueKey('gallery-feedback-dismiss')),
+        await tester.tapAndPump(
+          find.byValueKey('gallery-feedback-dismiss'),
+          advanceMs: 120,
         );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 120));
       }
       expect(action, findsNothing);
       expect(find.text('重置两个区域的裁切？'), findsNothing);
@@ -704,31 +624,21 @@ void main() {
   testWidgets('back keeps the session; the outer 完成 commits both crops', (
     tester,
   ) async {
-    mockPicker(() async => imagePath);
-    await mountFace(tester);
-    await pickAndFinish(tester);
+    await openImageCrop(tester);
     await dragRegion(tester, 'face-crop-region-detail', const Offset(0, 60));
     final edited = c.faceCrop!.detail;
-    await tester.tap(find.byTooltip('返回更换卡面'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('返回更换卡面'));
     expect(find.text('更换卡面'), findsOneWidget);
     expect(c.faceCrop, isNotNull);
     expect(c.faceCrop!.editing, isFalse);
     expect(c.current.image, isNull);
     // 返回后预览使用临时裁切结果，并可再次进入裁切器。
-    expect(
-      find.byKey(const ValueKey('face-list-card-shanghai')),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('调整图片'));
-    await tester.pumpAndSettle();
+    expect(find.byValueKey('face-list-card-shanghai'), findsOneWidget);
+    await tester.tapAndSettle(find.text('调整图片'));
     expect(c.faceCrop!.detail.offsetY, edited.offsetY);
-    await tester.tap(find.text('完成'));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('完成'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('完成'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('完成'));
+    await tester.ensureVisibleAndSettle(find.text('完成'));
+    await tester.tapAndSettle(find.text('完成'));
     expect(c.overlay, isNull);
     expect(c.faceCrop, isNull);
     expect(c.current.image, isNotNull);
@@ -740,13 +650,9 @@ void main() {
   testWidgets('closing the sheet discards the uncommitted session', (
     tester,
   ) async {
-    mockPicker(() async => imagePath);
-    await mountFace(tester);
-    await pickAndFinish(tester);
-    await tester.tap(find.byTooltip('返回更换卡面'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
+    await openImageCrop(tester);
+    await tester.tapAndSettle(find.byTooltip('返回更换卡面'));
+    await tester.tapAndSettle(find.byTooltip('关闭'));
     expect(c.overlay, isNull);
     expect(c.faceCrop, isNull);
     expect(c.current.image, isNull);
@@ -756,21 +662,15 @@ void main() {
   testWidgets('predictive back exits the cropper before closing the sheet', (
     tester,
   ) async {
-    mockPicker(() async => imagePath);
-    await mountFace(tester);
-    await pickAndFinish(tester);
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .5);
-    await sendBackGesture(tester, 'commitBackGesture');
-    await tester.pumpAndSettle();
+    await openImageCrop(tester);
+    await tester.previewBackSwipe(.5);
+    await tester.commitBackSwipeAndSettle();
     expect(c.overlay, GalleryOverlay.face);
     expect(c.faceCrop, isNotNull);
     expect(c.faceCrop!.editing, isFalse);
     expect(find.text('更换卡面'), findsOneWidget);
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .6);
-    await sendBackGesture(tester, 'commitBackGesture');
-    await tester.pumpAndSettle();
+    await tester.previewBackSwipe(.6);
+    await tester.commitBackSwipeAndSettle();
     expect(c.overlay, isNull);
     expect(c.faceCrop, isNull);
     expect(tester.takeException(), isNull);
@@ -791,17 +691,13 @@ void main() {
   testWidgets(
     'cropper previews share the original image without an idle outline',
     (tester) async {
-      mockPicker(() async => imagePath);
-      await mountFace(tester);
-      await pickAndFinish(tester);
+      await openImageCrop(tester);
       // Both preview regions render the same image layer as the final card.
-      expect(find.byKey(const ValueKey('face-source-image')), findsNWidgets(2));
+      expect(find.byValueKey('face-source-image'), findsNWidgets(2));
       for (final key in ['face-crop-region-detail', 'face-crop-region-list']) {
         final region = find.byKey(ValueKey(key));
         final container = tester.widget<AnimatedContainer>(
-          find
-              .descendant(of: region, matching: find.byType(AnimatedContainer))
-              .first,
+          region.descendant(find.byType(AnimatedContainer)).first,
         );
         expect((container.decoration! as BoxDecoration).border, isNull);
       }
@@ -816,7 +712,7 @@ void main() {
       expect(c.faceCrop!.list.scale, list.scale);
       expect(c.faceCrop!.list.offsetX, list.offsetX);
       expect(c.faceCrop!.list.offsetY, list.offsetY);
-      expect(find.byKey(const ValueKey('face-source-image')), findsNWidgets(2));
+      expect(find.byValueKey('face-source-image'), findsNWidgets(2));
       expect(tester.takeException(), isNull);
     },
   );

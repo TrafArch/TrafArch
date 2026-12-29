@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import 'document_channel.dart' as documents;
+
 /// A user-selected document. Its data is validated by the archive feature.
 class PickedArchiveDocument {
   const PickedArchiveDocument({required this.name, required this.content});
@@ -33,67 +35,41 @@ abstract interface class ArchiveFilePicker {
 class MethodChannelArchiveDocumentStore
     implements ArchiveDocumentStore, ArchiveFilePicker {
   const MethodChannelArchiveDocumentStore();
-  static const _channel = MethodChannel(
-    'transit_card_analyzer/archive_documents',
-  );
 
   @override
   Future<PickedArchiveFile?> openImport() async {
-    final item = await _channel.invokeMethod<Object?>('openImport');
+    final item = await documents.channel.invokeMethod<Object?>('openImport');
     if (item == null) return null;
-    if (item is! Map ||
-        item['name'] is! String ||
-        item['bytes'] is! Uint8List) {
-      throw const FormatException('无法读取所选备份文件');
+    if (item case {'name': final String name, 'bytes': final Uint8List bytes}) {
+      return PickedArchiveFile(name, bytes);
     }
-    return PickedArchiveFile(
-      item['name'] as String,
-      item['bytes'] as Uint8List,
-    );
+    throw const FormatException('无法读取所选备份文件');
   }
 
   @override
   Future<PickedArchiveDocument?> openJson() async {
-    final result = await _channel.invokeMethod<Object?>('openJson');
+    final result = await documents.channel.invokeMethod<Object?>('openJson');
     if (result == null) return null;
-    if (result is! Map ||
-        result['name'] is! String ||
-        (result['name'] as String).trim().isEmpty ||
-        result['content'] is! String) {
-      throw PlatformException(
-        code: 'DOCUMENT_READ_FAILED',
-        message: '未能取得所选文件的内容，请重新选择。',
-      );
+    if (result case {'name': final String name, 'content': final String content}
+        when name.trim().isNotEmpty) {
+      _checkSize(content);
+      return PickedArchiveDocument(name: name, content: content);
     }
-    final content = result['content'] as String;
-    _checkSize(content);
-    return PickedArchiveDocument(
-      name: result['name'] as String,
-      content: content,
+    throw PlatformException(
+      code: 'DOCUMENT_READ_FAILED',
+      message: '未能取得所选文件的内容，请重新选择。',
     );
   }
 
   @override
   Future<String?> saveJson(String fileName, String content) async {
-    if (fileName.trim().isEmpty ||
-        fileName.length > 240 ||
-        !fileName.toLowerCase().endsWith('.json') ||
-        RegExp(r'[\x00-\x1f\\/:*?"<>|]').hasMatch(fileName)) {
-      throw ArgumentError.value(fileName, 'fileName', '需要有效的 JSON 文件名');
-    }
+    documents.checkName(fileName, 'json');
     _checkSize(content);
-    final result = await _channel.invokeMethod<Object?>('saveJson', {
+    final result = await documents.channel.invokeMethod<Object?>('saveJson', {
       'fileName': fileName,
       'content': content,
     });
-    if (result == null) return null;
-    if (result is! String || result.trim().isEmpty) {
-      throw PlatformException(
-        code: 'DOCUMENT_WRITE_FAILED',
-        message: '未能确认文件已保存，请重试。',
-      );
-    }
-    return result;
+    return documents.savedName(result);
   }
 
   void _checkSize(String content) {

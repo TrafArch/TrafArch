@@ -1,3 +1,5 @@
+import '../../bytes.dart';
+
 /// City Union（CJ/T 331-2016）字节编解码工具（读取层与解析层共用）。
 ///
 /// 集中 BCD / HEX 转换逻辑，两种编码口径严格区分：
@@ -10,19 +12,7 @@ class CityUnionCodec {
 
   /// BCD 字节数组转数字字符串（保留前导零）；
   /// 含非法半字节（0x0A~0x0F）时无法解码，返回 null。
-  static String? bcdString(List<int> bytes) {
-    if (bytes.isEmpty) return null;
-    final sb = StringBuffer();
-    for (final b in bytes) {
-      final high = b >> 4;
-      final low = b & 0x0F;
-      if (high > 9 || low > 9) return null;
-      sb
-        ..write(high)
-        ..write(low);
-    }
-    return sb.toString();
-  }
+  static String? bcdString(List<int> bytes) => bcdDigits(bytes);
 
   /// 卡号类字段（用户卡应用序列号，通常 8 字节）自适应解码。
   ///
@@ -110,14 +100,13 @@ class CityUnionCodec {
       '${digits.substring(4, 6)}';
 
   /// 字节数组转连续大写 HEX 字符串（如 [0x0A, 0x01] -> "0A01"）。
-  static String hex(List<int> bytes) => bytes.map(hexByte).join();
+  static String hex(List<int> bytes) => compactHex(bytes);
 
   /// 字节数组转空格分隔大写 HEX（逐字节核对用，如 "0A 01"）。
   static String hexSpaced(List<int> bytes) => bytes.map(hexByte).join(' ');
 
   /// 单字节转两位大写 HEX（如 0x2D -> "2D"）。
-  static String hexByte(int value) =>
-      value.toRadixString(16).padLeft(2, '0').toUpperCase();
+  static String hexByte(int value) => formatHexByte(value);
 
   /// SFI 展示标签（如 0x15）。
   static String sfiLabel(int sfi) => '0x${hexByte(sfi)}';

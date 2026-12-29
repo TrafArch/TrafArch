@@ -5,7 +5,6 @@ import 'package:transit_card_analyzer/features/archive/data/card_repository.dart
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
@@ -16,11 +15,7 @@ void main() {
   test('已存在记录：跳过不写库，覆盖更新标量并保留旧批次', () async {
     final database = testDatabase();
     final repository = CardRepository(database);
-    final controller = ArchiveController(
-      repository,
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
+    final controller = ArchiveController(repository);
     addTearDown(controller.dispose);
     addTearDown(database.close);
 
@@ -105,11 +100,7 @@ void main() {
   test('自动保存：每次询问保留待确认，跳过不写库', () async {
     final database = testDatabase();
     final repository = CardRepository(database);
-    final controller = ArchiveController(
-      repository,
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
+    final controller = ArchiveController(repository);
     addTearDown(controller.dispose);
     addTearDown(database.close);
 

@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show listEquals;
+
 import '../data/app_database.dart';
 import '../data/card_repository.dart';
 import '../domain/snapshot_diagnostics.dart';
@@ -30,15 +32,17 @@ class ArchiveRecordCount {
       isUnavailable = true;
 
   factory ArchiveRecordCount.fromHistory(ArchiveHistoryResult history) {
+    final latest = history.card?.transactionCount;
+    ArchiveRecordCount unavailable() =>
+        ArchiveRecordCount.unavailable(latestTransactionCount: latest);
+
     if (history.documentReadIssue != null ||
         history.batches.any(
           (batch) =>
               batch.decoded.status != SnapshotDecodeStatus.supported &&
               batch.decoded.status != SnapshotDecodeStatus.legacy,
         )) {
-      return ArchiveRecordCount.unavailable(
-        latestTransactionCount: history.card?.transactionCount,
-      );
+      return unavailable();
     }
     final int rows;
     final SuicaArchiveProjection suica;
@@ -46,21 +50,14 @@ class ArchiveRecordCount {
       suica = projectSuicaArchive(history);
       if (projectCuArchive(history).issues.isNotEmpty ||
           suica.issues.isNotEmpty) {
-        return ArchiveRecordCount.unavailable(
-          latestTransactionCount: history.card?.transactionCount,
-        );
+        return unavailable();
       }
       rows = countArchiveRecords(history);
     } on FormatException {
-      return ArchiveRecordCount.unavailable(
-        latestTransactionCount: history.card?.transactionCount,
-      );
+      return unavailable();
     } on RangeError {
-      return ArchiveRecordCount.unavailable(
-        latestTransactionCount: history.card?.transactionCount,
-      );
+      return unavailable();
     }
-    final latest = history.card?.transactionCount;
     // An old Macau capture may have counted initialized slots. Only complete
     // file evidence or an explicitly observed empty file establishes zero.
     if (rows == 0 &&
@@ -89,8 +86,6 @@ class ArchiveRecordCount {
         history.batches.every(
           (batch) =>
               batch.decoded.snapshot != null &&
-              (batch.decoded.status == SnapshotDecodeStatus.supported ||
-                  batch.decoded.status == SnapshotDecodeStatus.legacy) &&
               // A Suica capture may contain identity/evidence only because
               // history could not be read. Its empty array is not a zero-row
               // observation; a successful empty read declares that explicitly.
@@ -198,10 +193,17 @@ Stream<List<ArchiveCardSummary>> watchArchiveCardSummaries(
           if (row.card != null) _summarizeArchiveRows(row),
       ]);
     })
-    .distinct(_sameSummaries);
+    .distinct(listEquals);
 
 ArchiveCardSummary _summarizeArchiveRows(ArchiveRows row) {
   final card = row.card!;
+  ArchiveCardSummary unavailable() => ArchiveCardSummary(
+    card,
+    ArchiveRecordCount.unavailable(
+      latestTransactionCount: card.transactionCount,
+    ),
+  );
+
   try {
     final history = ArchiveHistory.project(row);
     return ArchiveCardSummary(
@@ -228,29 +230,8 @@ ArchiveCardSummary _summarizeArchiveRows(ArchiveRows row) {
           : null,
     );
   } on FormatException {
-    return ArchiveCardSummary(
-      card,
-      ArchiveRecordCount.unavailable(
-        latestTransactionCount: card.transactionCount,
-      ),
-    );
+    return unavailable();
   } on RangeError {
-    return ArchiveCardSummary(
-      card,
-      ArchiveRecordCount.unavailable(
-        latestTransactionCount: card.transactionCount,
-      ),
-    );
+    return unavailable();
   }
-}
-
-bool _sameSummaries(
-  List<ArchiveCardSummary> previous,
-  List<ArchiveCardSummary> next,
-) {
-  if (previous.length != next.length) return false;
-  for (var i = 0; i < previous.length; i++) {
-    if (previous[i] != next[i]) return false;
-  }
-  return true;
 }

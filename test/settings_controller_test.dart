@@ -59,6 +59,15 @@ class _DelayedLogRead extends MemorySettingsStore {
       key == SettingsKeys.loggingEnabled ? logValue.future : super.read(key);
 }
 
+SettingsController _settings(SettingsStore store) {
+  final controller = SettingsController(
+    store,
+    AppLogger(store: MemoryLogStore()),
+  );
+  addTearDown(controller.dispose);
+  return controller;
+}
+
 void main() {
   test('日志偏好阻塞时独立设置可恢复，迟到的日志偏好不覆盖最新选择', () async {
     final store = _DelayedLogRead();
@@ -109,11 +118,7 @@ void main() {
   group('SettingsController 已存在记录策略', () {
     test('默认覆盖，并持久化跳过与每次询问', () async {
       final store = MemorySettingsStore();
-      final controller = SettingsController(
-        store,
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(controller.dispose);
+      final controller = _settings(store);
       await controller.initialize();
       expect(controller.archiveConflictPolicy, ArchiveConflictPolicy.overwrite);
 
@@ -123,11 +128,7 @@ void main() {
       await controller.setArchiveConflictPolicy(ArchiveConflictPolicy.ask);
       expect(store.values[SettingsKeys.archiveConflictPolicy], 'ask');
 
-      final reloaded = SettingsController(
-        store,
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(reloaded.dispose);
+      final reloaded = _settings(store);
       await reloaded.initialize();
       expect(reloaded.archiveConflictPolicy, ArchiveConflictPolicy.ask);
     });
@@ -138,11 +139,7 @@ void main() {
     ]) {
       test('初始化时选择的策略优先于先前的磁盘读取 ${selected.name}', () async {
         final store = _DelayedPolicyRead('ask');
-        final controller = SettingsController(
-          store,
-          AppLogger(store: MemoryLogStore()),
-        );
-        addTearDown(controller.dispose);
+        final controller = _settings(store);
         final init = controller.initialize();
         await store.entered.future;
         await controller.setArchiveConflictPolicy(selected);
@@ -155,11 +152,7 @@ void main() {
 
     test('策略读取迟到并失败时仍保留初始化期间的明确选择', () async {
       final store = _DelayedPolicyRead('skip');
-      final controller = SettingsController(
-        store,
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(controller.dispose);
+      final controller = _settings(store);
       final init = controller.initialize();
       await store.entered.future;
       await controller.setArchiveConflictPolicy(
@@ -172,13 +165,11 @@ void main() {
     });
 
     test('未知持久化值回退覆盖', () async {
-      final controller = SettingsController(
+      final controller = _settings(
         MemorySettingsStore({
           SettingsKeys.archiveConflictPolicy: 'not-a-policy',
         }),
-        AppLogger(store: MemoryLogStore()),
       );
-      addTearDown(controller.dispose);
       await controller.initialize();
       expect(controller.archiveConflictPolicy, ArchiveConflictPolicy.overwrite);
     });
@@ -189,33 +180,21 @@ void main() {
       final store = MemorySettingsStore({
         SettingsKeys.includeShanghaiOverdraft: 'true',
       });
-      final controller = SettingsController(
-        store,
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(controller.dispose);
+      final controller = _settings(store);
       await controller.initialize();
       expect(controller.includeShanghaiOverdraft, isTrue);
       expect(controller.includeOctopusOverdraft, isFalse);
       await controller.setIncludeOctopusOverdraft(true);
       await controller.setIncludeShanghaiOverdraft(false);
 
-      final reloaded = SettingsController(
-        store,
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(reloaded.dispose);
+      final reloaded = _settings(store);
       await reloaded.initialize();
       expect(reloaded.includeShanghaiOverdraft, isFalse);
       expect(reloaded.includeOctopusOverdraft, isTrue);
     });
 
     test('未保存过设置时默认关闭，初始化不会开启', () async {
-      final controller = SettingsController(
-        MemorySettingsStore(),
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(controller.dispose);
+      final controller = _settings(MemorySettingsStore());
 
       expect(controller.includeShanghaiOverdraft, isFalse);
       await controller.initialize();
@@ -224,22 +203,14 @@ void main() {
 
     test('开启后持久化，重新初始化仍包含可透支余额', () async {
       final store = MemorySettingsStore();
-      final controller = SettingsController(
-        store,
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(controller.dispose);
+      final controller = _settings(store);
       await controller.initialize();
 
       await controller.setIncludeShanghaiOverdraft(true);
       expect(controller.includeShanghaiOverdraft, isTrue);
       expect(store.values[SettingsKeys.includeShanghaiOverdraft], 'true');
 
-      final reloaded = SettingsController(
-        store,
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(reloaded.dispose);
+      final reloaded = _settings(store);
       await reloaded.initialize();
       expect(reloaded.includeShanghaiOverdraft, isTrue);
     });
@@ -248,11 +219,7 @@ void main() {
       final store = MemorySettingsStore({
         SettingsKeys.includeShanghaiOverdraft: 'true',
       });
-      final controller = SettingsController(
-        store,
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(controller.dispose);
+      final controller = _settings(store);
       await controller.initialize();
       expect(controller.includeShanghaiOverdraft, isTrue);
 
@@ -260,11 +227,7 @@ void main() {
       expect(controller.includeShanghaiOverdraft, isFalse);
       expect(store.values[SettingsKeys.includeShanghaiOverdraft], 'false');
 
-      final reloaded = SettingsController(
-        store,
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(reloaded.dispose);
+      final reloaded = _settings(store);
       await reloaded.initialize();
       expect(reloaded.includeShanghaiOverdraft, isFalse);
     });
@@ -296,11 +259,7 @@ void main() {
 
   test('快速反向立即更新并跳过队列中已过期的写入', () async {
     final store = _BlockingSettingsStore();
-    final controller = SettingsController(
-      store,
-      AppLogger(store: MemoryLogStore()),
-    );
-    addTearDown(controller.dispose);
+    final controller = _settings(store);
     await controller.initialize();
 
     final blockingWrite = controller.setAutoSaveEnabled(true);
@@ -334,11 +293,7 @@ void main() {
 
   group('SettingsController 莫奈取色', () {
     test('未保存过设置时默认开启', () async {
-      final controller = SettingsController(
-        MemorySettingsStore(),
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(controller.dispose);
+      final controller = _settings(MemorySettingsStore());
 
       expect(controller.monetEnabled, isTrue);
       await controller.initialize();
@@ -347,22 +302,14 @@ void main() {
 
     test('显式关闭后持久化，重新初始化仍保持关闭', () async {
       final store = MemorySettingsStore();
-      final controller = SettingsController(
-        store,
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(controller.dispose);
+      final controller = _settings(store);
       await controller.initialize();
 
       await controller.setMonetEnabled(false);
       expect(controller.monetEnabled, isFalse);
       expect(store.values[SettingsKeys.monetEnabled], 'false');
 
-      final reloaded = SettingsController(
-        store,
-        AppLogger(store: MemoryLogStore()),
-      );
-      addTearDown(reloaded.dispose);
+      final reloaded = _settings(store);
       await reloaded.initialize();
       expect(reloaded.monetEnabled, isFalse);
     });

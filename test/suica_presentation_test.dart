@@ -14,20 +14,14 @@ import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
 import 'package:transit_card_analyzer/protocols/felica/models/felica_card_type.dart';
 import 'package:transit_card_analyzer/protocols/felica/models/felica_models.dart';
 import 'package:transit_card_analyzer/protocols/felica/models/suica_transaction_details.dart';
-import 'package:transit_card_analyzer/protocols/felica/parsers/suica_record_parser.dart';
+
+import 'support/felica_cards.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('a Suica scan exposes yen to shared currency consumers', () {
     final presentation = ScanPresentation(
-      FelicaReadOutcome(
-        FelicaScanResult(
-          cardType: 'suica',
-          displayName: 'Suica',
-          cardProductType: FelicaCardType.suica,
-          scannedAt: DateTime(2025, 10, 20),
-        ),
-      ),
+      FelicaReadOutcome(suicaScan()),
       KnowledgeBase.empty(),
     );
     expect(presentation.cardCurrency.code, 'JPY');
@@ -36,45 +30,25 @@ void main() {
   });
 
   test('Suica railway date does not invent a midnight time', () {
-    final tx = const SuicaRecordParser()
-        .parseBlock(
-          blockNumber: 0,
-          bytes: [0x16, 1, 0, 0, 0x33, 0x54, 1, 1, 1, 3, 0x84, 3, 0, 0, 2, 0],
-        )
-        .toTransaction();
+    final tx = suicaSample();
     expect(felicaTime(tx), '2025-10-20');
   });
 
   test('Suica purchase retains a real midnight time', () {
-    final tx = const SuicaRecordParser()
-        .parseBlock(
-          blockNumber: 0,
-          bytes: [
-            0xC7,
-            0x46,
-            0,
-            0,
-            0x33,
-            0x54,
-            0,
-            0,
-            1,
-            3,
-            0x84,
-            3,
-            0,
-            0,
-            2,
-            0,
-          ],
-        )
-        .toTransaction();
+    final tx = suicaSample(
+      terminal: 0xC7,
+      process: 0x46,
+      details: [0, 0, 1, 3],
+    );
     expect(felicaTime(tx), '2025-10-20 00:00');
   });
 
   test('known Suica yen balance does not depend on a wallet object', () {
-    expect(felicaAmountText(_rail(), const []), 'JP￥900（残高）');
-    expect(felicaAmountText(_rail(balance: 12345), const []), 'JP￥12,345（残高）');
+    expect(felicaAmountText(_record(), const []), 'JP￥900（残高）');
+    expect(
+      felicaAmountText(_record(balance: 12345), const []),
+      'JP￥12,345（残高）',
+    );
   });
 
   test('unknown transaction currency does not borrow a lone wallet', () {
@@ -87,7 +61,7 @@ void main() {
   });
 
   test('Suica trip does not infer yen from unconfirmed currency', () {
-    final transaction = _rail(currency: null);
+    final transaction = _record(currency: null);
     final trip = presentSuicaTrips([transaction]).single;
     expect(trip.journey.balanceAfterText, '900（币种未知）');
     expect(trip.entry.info.amountText, isNull);
@@ -103,16 +77,9 @@ void main() {
   });
 
   test('invalid Suica date does not claim day precision', () {
-    final transaction = const SuicaRecordParser()
-        .parseBlock(
-          blockNumber: 0,
-          bytes: [0x16, 1, 0, 0, 0, 0, 1, 1, 1, 3, 0x84, 3, 0, 0, 2, 0],
-        )
-        .toTransaction();
+    final transaction = suicaSample(date: [0, 0]);
     final trip = presentSuicaTrips([transaction]).single;
-    final fields = Map.fromEntries(
-      trip.entry.info.fields.map((field) => MapEntry(field.$1, field.$2)),
-    );
+    final fields = _fields(trip);
     expect(trip.entry.info.timeText, '时间未解析');
     expect(trip.entry.dateText, '日期未知');
     expect(fields['时间精度'], '未知（日期未解析）');
@@ -122,16 +89,13 @@ void main() {
     'special single location is an occurrence place rather than an entry',
     () async {
       final stations = await _stations();
-      final transaction = const SuicaRecordParser()
-          .parseBlock(
-            blockNumber: 0,
-            bytes: [0x12, 2, 0, 0, 0x33, 0x54, 1, 1, 0, 0, 0x84, 3, 0, 0, 2, 0],
-          )
-          .toTransaction();
-      final trip = presentSuicaTrips([transaction], stations: stations).single;
-      final fields = Map.fromEntries(
-        trip.entry.info.fields.map((field) => MapEntry(field.$1, field.$2)),
+      final transaction = suicaSample(
+        terminal: 0x12,
+        process: 2,
+        details: [1, 1, 0, 0],
       );
+      final trip = presentSuicaTrips([transaction], stations: stations).single;
+      final fields = _fields(trip);
       expect(trip.entry.info.title, '充值');
       expect(fields['发生地点'], '東京');
       expect(fields['地点原码'], '00/01/01');
@@ -151,8 +115,8 @@ void main() {
     () async {
       final stations = await _stations();
       final trips = presentSuicaTrips([
-        _rail(),
-        _rail(block: 1),
+        _record(),
+        _record(block: 1),
       ], stations: stations);
       expect(trips, hasLength(2));
       final trip = trips.first;
@@ -167,9 +131,7 @@ void main() {
       expect(trip.entry.info.timeText, '2025-10-20');
       expect(trip.entry.info.amountText, '余额差 -JP￥100');
       expect(trip.journey.balanceAfterText, 'JP￥900');
-      final fields = Map.fromEntries(
-        trip.entry.info.fields.map((f) => MapEntry(f.$1, f.$2)),
-      );
+      final fields = _fields(trip);
       expect(fields['历史块号'], '0');
       expect(fields['交易流水号'], '2');
       expect(fields['交易后余额'], 'JP￥900');
@@ -181,12 +143,11 @@ void main() {
   test('unknown and suppressed station codes stay visible without invented names', () async {
     final stations = await _stations();
     final unknown = presentSuicaTrips([
-      _rail(
+      _record(
         entry: const SuicaStationCode(
           areaCode: 2,
           lineCode: 255,
           stationCode: 254,
-          status: SuicaStationStatus.available,
         ),
       ),
     ], stations: stations).single;
@@ -195,7 +156,7 @@ void main() {
 
     // This key exists in the database, but the record explicitly suppresses it.
     final suppressed = presentSuicaTrips([
-      _rail(
+      _record(
         entry: const SuicaStationCode(
           areaCode: 0,
           lineCode: 1,
@@ -246,7 +207,9 @@ void main() {
     'frozen display survives JSON and a closed station repository',
     () async {
       final stations = await _stations();
-      final original = presentSuicaTrips([_rail()], stations: stations).single;
+      final original = presentSuicaTrips([
+        _record(),
+      ], stations: stations).single;
       final json = jsonDecode(jsonEncode(original.toJson()));
       stations.close();
       final restored = SuicaTripPresentation.fromJson(json);
@@ -278,29 +241,9 @@ void main() {
         (0xEF, 0x04, 0xAE, 0x09, '蔵前', '成田空港'),
         (0x03, 0x0D, 0x02, 0x03, '新宿', '秋葉原'),
       ]) {
-        final tx = const SuicaRecordParser()
-            .parseBlock(
-              blockNumber: 0,
-              bytes: [
-                0x16,
-                1,
-                0,
-                0,
-                0x33,
-                0x54,
-                entryLine,
-                entryCode,
-                exitLine,
-                exitCode,
-                0x84,
-                3,
-                0,
-                0,
-                2,
-                0,
-              ],
-            )
-            .toTransaction();
+        final tx = suicaSample(
+          details: [entryLine, entryCode, exitLine, exitCode],
+        );
         final trip = presentSuicaTrips([tx], stations: stations).single;
         expect(trip.journey.start?.station, start);
         expect(trip.journey.end?.station, end);
@@ -316,6 +259,10 @@ void main() {
   );
 }
 
+Map<String, String> _fields(SuicaTripPresentation trip) => Map.fromEntries(
+  trip.entry.info.fields.map((field) => MapEntry(field.$1, field.$2)),
+);
+
 const _yenWallet = FelicaWallet(
   walletId: 'suica.sf',
   kind: FelicaWalletKind.suicaJpy,
@@ -325,71 +272,43 @@ const _yenWallet = FelicaWallet(
   readState: FelicaWalletReadState.success,
 );
 
-FelicaTransaction _rail({
+// Keep the decoded model independent from the raw record parser under test.
+FelicaTransaction _record({
+  SuicaRecordKind kind = SuicaRecordKind.rail,
+  int process = 1,
   int block = 0,
   int balance = 900,
-  int? change = -100,
+  int change = -100,
   String? currency = 'JPY',
   SuicaStationCode? entry,
-}) => FelicaTransaction(
-  time: DateTime(2025, 10, 20),
-  amountMinorUnits: balance,
-  decoded: true,
-  sequence: block,
-  currency: currency,
-  walletKind: FelicaWalletKind.suicaJpy,
-  amountIsBalance: true,
-  rawHex: '16010000335401010103840300000200',
-  suica: SuicaTransactionDetails(
-    terminalCode: 0x16,
-    processCode: 1,
-    recordSequence: 2,
-    regionCode: 0,
-    hasTime: false,
-    kind: SuicaRecordKind.rail,
-    balanceChangeYen: change,
-    entryStation:
-        entry ??
-        const SuicaStationCode(
-          areaCode: 0,
-          lineCode: 1,
-          stationCode: 1,
-          status: SuicaStationStatus.available,
-        ),
-    exitStation: const SuicaStationCode(
-      areaCode: 0,
-      lineCode: 1,
-      stationCode: 3,
-      status: SuicaStationStatus.available,
+}) {
+  final rail = kind == SuicaRecordKind.rail;
+  const tokyo = SuicaStationCode(areaCode: 0, lineCode: 1, stationCode: 1);
+  const shimbashi = SuicaStationCode(areaCode: 0, lineCode: 1, stationCode: 3);
+  return FelicaTransaction(
+    time: DateTime(2025, 10, 20),
+    amountMinorUnits: balance,
+    decoded: true,
+    sequence: block,
+    currency: currency,
+    walletKind: FelicaWalletKind.suicaJpy,
+    amountIsBalance: true,
+    rawHex: rail
+        ? '16010000335401010103840300000200'
+        : 'C7460000335400000103840300000200',
+    suica: SuicaTransactionDetails(
+      terminalCode: rail ? 0x16 : 0x12,
+      processCode: process,
+      recordSequence: 2,
+      regionCode: 0,
+      hasTime: false,
+      kind: kind,
+      balanceChangeYen: change,
+      entryStation: rail ? entry ?? tokyo : null,
+      exitStation: rail ? shimbashi : null,
     ),
-  ),
-);
-
-FelicaTransaction _record({
-  required SuicaRecordKind kind,
-  required int process,
-  int block = 0,
-  int balance = 900,
-  int? change,
-}) => FelicaTransaction(
-  time: DateTime(2025, 10, 20),
-  amountMinorUnits: balance,
-  decoded: true,
-  sequence: block,
-  currency: 'JPY',
-  walletKind: FelicaWalletKind.suicaJpy,
-  amountIsBalance: true,
-  rawHex: 'C7460000335400000103840300000200',
-  suica: SuicaTransactionDetails(
-    terminalCode: kind == SuicaRecordKind.shopping ? 0xC7 : 0x12,
-    processCode: process,
-    recordSequence: 2,
-    regionCode: 0,
-    hasTime: kind == SuicaRecordKind.shopping,
-    kind: kind,
-    balanceChangeYen: change,
-  ),
-);
+  );
+}
 
 Future<SuicaStationRepository> _stations() async {
   final temporary = await Directory.systemTemp.createTemp('trafarch-suica-ui-');

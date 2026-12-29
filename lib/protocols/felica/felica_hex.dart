@@ -2,13 +2,12 @@ library;
 
 import 'dart:typed_data';
 
+import '../bytes.dart';
+
 /// FeliCa 模块内部 HEX / 字节序工具：只做无符号字节读写，
 /// 不解释任何业务字段（字段语义由各卡种解析器负责）。
 class FelicaHex {
-  static String bytesToHex(List<int> bytes) => bytes
-      .map((b) => (b & 0xFF).toRadixString(16).padLeft(2, '0'))
-      .join()
-      .toUpperCase();
+  static String bytesToHex(List<int> bytes) => compactMaskedHex(bytes);
 
   static Uint8List hexToBytes(String hex) {
     final cleaned = hex.replaceAll(' ', '');
@@ -39,14 +38,10 @@ class FelicaHex {
     return ((value >> 4) & 0x0F) <= 9 && (value & 0x0F) <= 9;
   }
 
-  static int bcdToInt(int byte) {
-    final value = byte & 0xFF;
-    return ((value >> 4) & 0x0F) * 10 + (value & 0x0F);
-  }
+  static int bcdToInt(int byte) => bcdByteValue(byte);
 
   /// 2 位 / 4 位 HEX 文本（状态码、终端码等展示用）。
-  static String byteCode(int value) =>
-      '0x${(value & 0xFF).toRadixString(16).toUpperCase().padLeft(2, '0')}';
+  static String byteCode(int value) => '0x${formatHexByte(value & 0xFF)}';
 
   static String wordCode(int value) =>
       '0x${(value & 0xFFFF).toRadixString(16).toUpperCase().padLeft(4, '0')}';

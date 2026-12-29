@@ -1,22 +1,19 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+import 'support/gallery_fixture.dart';
+
 void main() {
   late GalleryController controller;
 
   setUp(() {
-    controller = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    controller = sampleGalleryController();
     controller.hasRead = true;
     controller.monet = false;
   });
@@ -27,9 +24,7 @@ void main() {
     GalleryRecord record, {
     required bool archived,
   }) async {
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(const Size(412, 892));
     if (archived) {
       controller.navigate(GalleryPage.cards);
       final card = controller.current;
@@ -41,8 +36,7 @@ void main() {
       controller.trips = [record];
       controller.navigate(GalleryPage.trips);
     }
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: controller));
   }
 
   for (final archived in [false, true]) {
@@ -75,10 +69,7 @@ void main() {
         expect(ticket, findsOneWidget);
         final expectedStops = oneWay ? ['未记录'] : ['延安东路', '静安寺'];
         for (final stop in expectedStops) {
-          expect(
-            find.descendant(of: ticket, matching: find.text(stop)),
-            findsOneWidget,
-          );
+          expect(ticket.descendant(find.text(stop)), findsOneWidget);
         }
         expect(find.text(fare), findsOneWidget);
         final expectedSummary = '公交 71 路，${expectedStops.join(' → ')}，$fare';
@@ -95,29 +86,23 @@ void main() {
         }
         if (!archived) {
           expect(
-            find.descendant(
-              of: find.byKey(const ValueKey('trips-summary')),
-              matching: find.text(controller.current.balance(false)),
-            ),
+            find
+                .byValueKey('trips-summary')
+                .descendant(find.text(controller.current.balance(false))),
             findsOneWidget,
           );
         }
 
-        await tester.ensureVisible(ticket);
-        await tester.pumpAndSettle();
-        await tester.tap(ticket);
-        await tester.pumpAndSettle();
-        final sheet = find.byKey(const ValueKey('gallery-modal-surface'));
+        await tester.ensureVisibleAndSettle(ticket);
+        await tester.tapAndSettle(ticket);
+        final sheet = find.byValueKey('gallery-modal-surface');
         expect(sheet, findsOneWidget);
         for (final (label, value) in [
           ('交易后余额', balance ?? '未知'),
           ('交易金额', fare == '—' ? '未知' : fare),
         ]) {
-          final field = find.byKey(ValueKey('trip-detail-field-$label'));
-          expect(
-            find.descendant(of: field, matching: find.text(value)),
-            findsOneWidget,
-          );
+          final field = find.byValueKey('trip-detail-field-$label');
+          expect(field.descendant(find.text(value)), findsOneWidget);
         }
         expect(find.textContaining('¥57.88'), findsNothing);
         expect(tester.takeException(), isNull);
@@ -137,15 +122,9 @@ void main() {
         'amount': ?fare,
         'balanceAfter': '¥63.00',
       }, archived: true);
-      final row = find.byKey(const ValueKey('gallery-transaction'));
-      expect(
-        find.descendant(of: row, matching: find.text(fare ?? '—')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: row, matching: find.text('¥63.00')),
-        findsNothing,
-      );
+      final row = find.byValueKey('gallery-transaction');
+      expect(row.descendant(find.text(fare ?? '—')), findsOneWidget);
+      expect(row.descendant(find.text('¥63.00')), findsNothing);
     });
   }
 
@@ -160,15 +139,10 @@ void main() {
     expect(find.text('−¥4.41'), findsOneWidget);
     expect(find.text('¥85.12'), findsNothing);
     final station = find.text('陆家嘴');
-    await tester.ensureVisible(station);
-    await tester.pumpAndSettle();
-    await tester.tap(station);
-    await tester.pumpAndSettle();
-    final sheet = find.byKey(const ValueKey('gallery-modal-surface'));
-    expect(
-      find.descendant(of: sheet, matching: find.text('¥85.12')),
-      findsOneWidget,
-    );
+    await tester.ensureVisibleAndSettle(station);
+    await tester.tapAndSettle(station);
+    final sheet = find.byValueKey('gallery-modal-surface');
+    expect(sheet.descendant(find.text('¥85.12')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

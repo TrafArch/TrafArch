@@ -13,23 +13,15 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/qr/jt_t1179_qr_parser.dart';
 
+import 'support/gallery_actions.dart';
 import 'support/jt_t1179_sample.dart';
+import 'support/platform_channels.dart';
 import 'support/test_database.dart';
 
 void main() {
   testWidgets('扫码页首帧前返回仍会释放获取入口，可以重新扫码', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final camera = _Camera()..starting.complete(_Camera.attributes);
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
-    final app = AppDependencies(
-      database: testDatabase(),
-      memoryPlatform: NoopMemoryPlatform(),
-      bundle: MissingTestAssets(),
-      logger: AppLogger(store: MemoryLogStore()),
-      settingsStore: MemorySettingsStore(),
-    );
-    addTearDown(app.dispose);
+    final camera = _installCamera();
+    final app = _scanApp();
     await tester.pumpWidget(const MaterialApp(home: Scaffold()));
     final context = tester.element(find.byType(Scaffold));
     final navigator = Navigator.of(context);
@@ -61,12 +53,7 @@ void main() {
   });
 
   testWidgets('拒绝相机权限后回到前台只显示授权提示，点重试才再次申请', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final frames = StreamController<BarcodeCapture?>.broadcast();
-    addTearDown(frames.close);
-    final camera = _Camera()..barcodesStream = frames.stream;
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final (frames, camera) = _streamingCamera();
     await tester.pumpWidget(const MaterialApp(home: QrScanPage()));
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -90,8 +77,7 @@ void main() {
     expect(find.textContaining('相机权限'), findsOneWidget);
     expect(frames.hasListener, isFalse);
     expect(camera.stops, 0);
-    await tester.tap(find.text('重试相机'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('重试相机'));
     expect(camera.starts, 2);
     expect(find.text('重试相机'), findsNothing);
     expect(frames.hasListener, isTrue);
@@ -114,8 +100,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('没有可用的扫码相机'), findsOneWidget);
-    await tester.tap(find.text('重试相机'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('重试相机'));
     expect(find.text('重试相机'), findsNothing);
     expect(camera.stops, 1);
     expect(camera.starts, 2);
@@ -125,17 +110,9 @@ void main() {
   });
 
   testWidgets('相机启动抛出平台异常时仍可重试并识别新画面', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final frames = StreamController<BarcodeCapture?>.broadcast();
-    addTearDown(frames.close);
-    final camera = _Camera()..barcodesStream = frames.stream;
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final (frames, camera) = _streamingCamera();
     await tester.pumpWidget(const MaterialApp(home: SizedBox()));
-    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
-    final result = navigator.push<List<int>>(
-      MaterialPageRoute(builder: (_) => const QrScanPage()),
-    );
+    final result = _pushScanner(tester);
     await tester.pumpAndSettle();
     camera.starting.completeError(
       PlatformException(code: 'START', message: 'content://private'),
@@ -143,8 +120,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('content://private'), findsNothing);
     expect(find.textContaining('相机暂时不可用'), findsOneWidget);
-    await tester.tap(find.text('重试相机'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('重试相机'));
     expect(camera.starts, 2);
     expect(find.text('重试相机'), findsNothing);
     frames.add(const BarcodeCapture(barcodes: [Barcode(rawValue: 'fresh')]));
@@ -155,12 +131,8 @@ void main() {
   });
 
   testWidgets('相机暂停异常不显示原始错误，重新回到前台仍可扫码', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final camera = _Camera()..starting.complete(_Camera.attributes);
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
-    await tester.pumpWidget(const MaterialApp(home: QrScanPage()));
-    await tester.pumpAndSettle();
+    final camera = _installCamera();
+    await tester.mountAndSettle(const MaterialApp(home: QrScanPage()));
     final stop = camera.stopping = Completer<void>();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump();
@@ -185,10 +157,7 @@ void main() {
   });
 
   testWidgets('相机初始化前禁用闪光灯，就绪后才允许操作', (t) async {
-    final previous = MobileScannerPlatform.instance;
-    final camera = _Camera();
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final camera = _installCamera(ready: false);
     await t.pumpWidget(const MaterialApp(home: QrScanPage()));
     await t.pump();
     final button = find.byWidgetPredicate(
@@ -202,24 +171,8 @@ void main() {
     await t.pump();
   });
   testWidgets('浅色主题进入黑色扫码页后导航图标变白，返回后恢复', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final camera = _Camera()..starting.complete(_Camera.attributes);
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
-    final calls = <MethodCall>[];
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
-      (call) async {
-        calls.add(call);
-        return null;
-      },
-    );
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        null,
-      ),
-    );
+    _installCamera();
+    final style = interceptSystemStyle(tester);
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData.light(),
@@ -244,17 +197,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    Map<dynamic, dynamic> style() =>
-        calls
-                .lastWhere(
-                  (call) =>
-                      call.method == 'SystemChrome.setSystemUIOverlayStyle',
-                )
-                .arguments
-            as Map<dynamic, dynamic>;
     expect(style()['systemNavigationBarIconBrightness'], 'Brightness.dark');
-    await tester.tap(find.text('扫码'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('扫码'));
     expect(style()['systemNavigationBarIconBrightness'], 'Brightness.light');
     expect(style()['statusBarIconBrightness'], 'Brightness.light');
     await tester.pageBack();
@@ -266,10 +210,7 @@ void main() {
   });
 
   testWidgets('扫码页在失去焦点时挂载，回到前台后才启动相机', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final camera = _Camera()..starting.complete(_Camera.attributes);
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final camera = _installCamera();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pumpWidget(const MaterialApp(home: QrScanPage()));
     await tester.pump();
@@ -283,19 +224,9 @@ void main() {
   });
 
   testWidgets('相机画面识别异常时提示相册导入，后续正常帧仍可识别', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final frames = StreamController<BarcodeCapture?>.broadcast();
-    addTearDown(frames.close);
-    final camera = _Camera()
-      ..starting.complete(_Camera.attributes)
-      ..barcodesStream = frames.stream;
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final (frames, camera) = _streamingCamera(ready: true);
     await tester.pumpWidget(const MaterialApp(home: SizedBox()));
-    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
-    final result = navigator.push<List<int>>(
-      MaterialPageRoute(builder: (_) => const QrScanPage()),
-    );
+    final result = _pushScanner(tester);
     await tester.pumpAndSettle();
     for (var i = 0; i < 3; i++) {
       frames.addError(const MobileScannerBarcodeException('content://private'));
@@ -317,24 +248,14 @@ void main() {
   });
 
   testWidgets('扫码失去焦点后忽略迟到的识别结果，恢复后可读取新码', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final camera = _Camera()..starting.complete(_Camera.attributes);
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final camera = _installCamera();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpWidget(const MaterialApp(home: SizedBox()));
-    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
-    final result = navigator.push<List<int>>(
-      MaterialPageRoute(builder: (_) => const QrScanPage()),
-    );
+    final result = _pushScanner(tester);
     await tester.pumpAndSettle();
-    void detect(String value) {
-      final scanner = tester.widget<MobileScanner>(find.byType(MobileScanner));
-      scanner.onDetect!(BarcodeCapture(barcodes: [Barcode(rawValue: value)]));
-    }
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    detect('late');
+    _detect(tester, 'late');
     tester
         .widget<MobileScanner>(find.byType(MobileScanner))
         .onDetectError(
@@ -347,7 +268,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(QrScanPage), findsOneWidget);
     expect(camera.starts, 2);
-    detect('fresh');
+    _detect(tester, 'fresh');
     await tester.pumpAndSettle();
     expect(await result, 'fresh'.codeUnits);
     expect(camera.stops, 2);
@@ -355,10 +276,7 @@ void main() {
 
   for (final sameFrame in [false, true]) {
     testWidgets('快速回前台只接收新一轮扫码结果，同帧切换=$sameFrame', (tester) async {
-      final previous = MobileScannerPlatform.instance;
-      final camera = _Camera()..starting.complete(_Camera.attributes);
-      MobileScannerPlatform.instance = camera;
-      addTearDown(() => MobileScannerPlatform.instance = previous);
+      final camera = _installCamera();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
       final navigator = tester.state<NavigatorState>(find.byType(Navigator));
@@ -369,18 +287,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      void detect(String value) {
-        final scanner = tester.widget<MobileScanner>(
-          find.byType(MobileScanner),
-        );
-        scanner.onDetect!(BarcodeCapture(barcodes: [Barcode(rawValue: value)]));
-      }
 
       final stop = camera.stopping = Completer<void>();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       if (!sameFrame) await tester.pump();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      detect('late');
+      _detect(tester, 'late');
       await tester.pump();
       final beforeRelease = detections;
       stop.complete();
@@ -388,7 +300,7 @@ void main() {
       expect(beforeRelease, 0);
       expect(camera.starts, 2);
       expect(find.byType(QrScanPage), findsOneWidget);
-      detect('fresh');
+      _detect(tester, 'fresh');
       await tester.pumpAndSettle();
       expect(await result, 'fresh'.codeUnits);
       expect(detections, 1);
@@ -397,10 +309,7 @@ void main() {
   }
 
   testWidgets('扫码前后台快速切换和权限启动中暂停均恢复相机', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final camera = _Camera();
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final camera = _installCamera(ready: false);
     await tester.pumpWidget(const MaterialApp(home: QrScanPage()));
     await tester.pump();
     expect(camera.starts, 1);
@@ -423,18 +332,8 @@ void main() {
   });
 
   testWidgets('相机关闭失败后重试，获取时间保留首次成功识别时刻', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final camera = _Camera()..starting.complete(_Camera.attributes);
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
-    final app = AppDependencies(
-      database: testDatabase(),
-      memoryPlatform: NoopMemoryPlatform(),
-      bundle: MissingTestAssets(),
-      logger: AppLogger(store: MemoryLogStore()),
-      settingsStore: MemorySettingsStore(),
-    );
-    addTearDown(app.dispose);
+    final camera = _installCamera();
+    final app = _scanApp();
     await tester.pumpWidget(const MaterialApp(home: Scaffold()));
     bool? parseFailed;
     final clock = tester.binding.clock;
@@ -461,8 +360,7 @@ void main() {
     expect(app.qr.qrRaw, isNull);
     camera.stopping = null;
     await tester.pump(const Duration(seconds: 6));
-    await tester.tap(find.text('重试相机'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('重试相机'));
     expect(find.byType(QrScanPage), findsNothing);
     expect(app.qrAcquiring, isFalse);
     await result;
@@ -478,32 +376,18 @@ void main() {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1024, 800);
     addTearDown(tester.view.reset);
-    final previous = MobileScannerPlatform.instance;
-    final camera = _Camera()..starting.complete(_Camera.attributes);
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
-    final app = AppDependencies(
-      database: testDatabase(),
-      memoryPlatform: NoopMemoryPlatform(),
-      bundle: MissingTestAssets(),
-      logger: AppLogger(store: MemoryLogStore()),
-      settingsStore: MemorySettingsStore(),
-    );
-    addTearDown(app.dispose);
+    final camera = _installCamera();
+    final app = _scanApp();
     await tester.runAsync(app.init);
-    await tester.pumpWidget(GalleryApp(liveApp: app));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('扫码'));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(liveApp: app));
+    await tester.tapAndSettle(find.byTooltip('扫码'));
     final cards = find.byKey(const ValueKey('nav-cards')).hitTestable();
     expect(cards, findsOneWidget);
-    await tester.tap(find.text('扫描二维码'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('扫描二维码'));
     expect(camera.starts, 1);
     final stop = camera.stopping = Completer<void>();
     if (cards.evaluate().isNotEmpty) {
-      await tester.tap(cards);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(cards);
     }
     expect(find.byType(QrScanPage), findsOneWidget);
     await tester.binding.handlePopRoute();
@@ -515,42 +399,22 @@ void main() {
     expect(find.textContaining('相机尚未确认关闭'), findsOneWidget);
     expect(cards, findsNothing);
     camera.stopping = null;
-    await tester.tap(find.text('重试相机'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('重试相机'));
     expect(app.qrAcquiring, isFalse);
     expect(find.text('乘车码解析'), findsOneWidget);
     expect(cards, findsOneWidget);
-    await tester.tap(cards);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(cards);
     expect(find.text('乘车码解析'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('扫码返回等待相机关闭，失败留在原页并可重试', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final camera = _Camera()..starting.complete(_Camera.attributes);
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final camera = _installCamera();
     bool? released;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () => Navigator.of(context).push<List<int>>(
-                MaterialPageRoute(
-                  builder: (_) =>
-                      QrScanPage(onReleased: (value) => released = value),
-                ),
-              ),
-              child: const Text('扫码'),
-            ),
-          ),
-        ),
-      ),
+      _scanLauncher((_) => QrScanPage(onReleased: (value) => released = value)),
     );
-    await tester.tap(find.text('扫码'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('扫码'));
     expect(camera.starts, 1);
     final stop = camera.stopping = Completer<void>();
     await tester.binding.handlePopRoute();
@@ -565,32 +429,15 @@ void main() {
     expect(find.byType(QrScanPage), findsOneWidget);
     expect(released, isNull);
     camera.stopping = null;
-    await tester.tap(find.text('重试相机'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('重试相机'));
     expect(camera.stops, 2);
     expect(released, isTrue);
     expect(find.byType(QrScanPage), findsNothing);
   });
 
   testWidgets('相机权限启动尚未完成时返回，等待启动与关闭后才离开', (tester) async {
-    final previous = MobileScannerPlatform.instance;
-    final camera = _Camera();
-    MobileScannerPlatform.instance = camera;
-    addTearDown(() => MobileScannerPlatform.instance = previous);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () => Navigator.of(context).push<List<int>>(
-                MaterialPageRoute(builder: (_) => const QrScanPage()),
-              ),
-              child: const Text('扫码'),
-            ),
-          ),
-        ),
-      ),
-    );
+    final camera = _installCamera(ready: false);
+    await tester.pumpWidget(_scanLauncher((_) => const QrScanPage()));
     await tester.tap(find.text('扫码'));
     await tester.pump(const Duration(milliseconds: 350));
     expect(camera.starts, 1);
@@ -604,6 +451,66 @@ void main() {
     expect(find.byType(QrScanPage), findsNothing);
   });
 }
+
+_Camera _installCamera({bool ready = true}) {
+  final previous = MobileScannerPlatform.instance;
+  final camera = _Camera();
+  if (ready) camera.starting.complete(_Camera.attributes);
+  MobileScannerPlatform.instance = camera;
+  addTearDown(() => MobileScannerPlatform.instance = previous);
+  return camera;
+}
+
+(StreamController<BarcodeCapture?>, _Camera) _streamingCamera({
+  bool ready = false,
+}) {
+  final previous = MobileScannerPlatform.instance;
+  final frames = StreamController<BarcodeCapture?>.broadcast();
+  addTearDown(frames.close);
+  final camera = _Camera();
+  if (ready) camera.starting.complete(_Camera.attributes);
+  camera.barcodesStream = frames.stream;
+  MobileScannerPlatform.instance = camera;
+  addTearDown(() => MobileScannerPlatform.instance = previous);
+  return (frames, camera);
+}
+
+AppDependencies _scanApp() {
+  final app = AppDependencies(
+    database: testDatabase(),
+    memoryPlatform: NoopMemoryPlatform(),
+    bundle: MissingTestAssets(),
+    logger: AppLogger(store: MemoryLogStore()),
+    settingsStore: MemorySettingsStore(),
+  );
+  addTearDown(app.dispose);
+  return app;
+}
+
+Future<List<int>?> _pushScanner(WidgetTester tester) {
+  final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+  return navigator.push<List<int>>(
+    MaterialPageRoute(builder: (_) => const QrScanPage()),
+  );
+}
+
+void _detect(WidgetTester tester, String value) {
+  final scanner = tester.widget<MobileScanner>(find.byType(MobileScanner));
+  scanner.onDetect!(BarcodeCapture(barcodes: [Barcode(rawValue: value)]));
+}
+
+Widget _scanLauncher(WidgetBuilder buildPage) => MaterialApp(
+  home: Builder(
+    builder: (context) => Scaffold(
+      body: TextButton(
+        onPressed: () =>
+            Navigator.of(context)
+                .push<List<int>>(MaterialPageRoute(builder: buildPage)),
+        child: const Text('扫码'),
+      ),
+    ),
+  ),
+);
 
 // Android can allocate a surface before CameraX binding fails. With no
 // texture id the plugin's dispose() skips the native stop call.

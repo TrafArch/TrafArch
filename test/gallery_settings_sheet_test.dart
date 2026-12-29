@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -8,35 +7,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_info.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+import 'support/gallery_back_gesture.dart';
+import 'support/gallery_fixture.dart';
 import 'support/gallery_scroll.dart';
-
-Future<void> backGesture(
-  WidgetTester tester,
-  String method, [
-  double progress = 0,
-  int swipeEdge = 0,
-]) async {
-  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-    'flutter/backgesture',
-    const StandardMethodCodec().encodeMethodCall(
-      MethodCall(
-        method,
-        method == 'startBackGesture' || method == 'updateBackGestureProgress'
-            ? {
-                'touchOffset': <double>[5, 300],
-                'progress': progress,
-                'swipeEdge': swipeEdge,
-              }
-            : null,
-      ),
-    ),
-    (_) {},
-  );
-  await tester.pump();
-}
 
 void main() {
   late GalleryController c;
@@ -44,12 +22,7 @@ void main() {
 
   setUp(() {
     LicenseRegistry.reset();
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    )..monet = false;
+    c = sampleGalleryController()..monet = false;
     preferences = GalleryPreferences();
   });
 
@@ -60,11 +33,9 @@ void main() {
   });
 
   Future<void> mount(WidgetTester tester, {List<String>? links}) async {
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(const Size(412, 892));
     c.navigate(GalleryPage.settings);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(
         controller: c,
         preferences: preferences,
@@ -73,18 +44,12 @@ void main() {
             : (url) async => links.add(url.toString()),
       ),
     );
-    await tester.pumpAndSettle();
   }
 
   Future<void> openSettingsRow(WidgetTester tester, String label) async {
-    await tester.scrollUntilVisible(
-      find.text(label),
-      300,
-      scrollable: galleryVerticalScroll(),
-    );
+    await tester.scrollGalleryTo(find.text(label), 300);
     await tester.pumpAndSettle();
-    await tester.tap(find.text(label));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text(label));
   }
 
   testWidgets('settings keeps the 2.3 information architecture inline', (
@@ -100,11 +65,7 @@ void main() {
     expect(find.text('内置场景'), findsNothing);
     expect(find.text('恢复初始样例'), findsNothing);
     Future<void> reveal(String label) async {
-      await tester.scrollUntilVisible(
-        find.text(label),
-        200,
-        scrollable: galleryVerticalScroll(),
-      );
+      await tester.scrollGalleryTo(find.text(label), 200);
       await tester.pumpAndSettle();
       expect(find.text(label), findsOneWidget, reason: label);
     }
@@ -144,8 +105,7 @@ void main() {
       tester.getTopLeft(filing).dy,
       greaterThan(tester.getBottomLeft(find.text(AppInfo.copyright)).dy),
     );
-    await tester.tap(filing);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(filing);
     expect(links, ['https://beian.miit.gov.cn/']);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -156,16 +116,13 @@ void main() {
     await openSettingsRow(tester, '余额与透支额度');
     final shanghai = find.widgetWithText(SwitchListTile, '上海交通卡可透支余额');
     final octopus = find.widgetWithText(SwitchListTile, '八达通可透支余额');
-    await tester.tap(octopus);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(octopus);
     expect(tester.widget<SwitchListTile>(shanghai).value, isFalse);
     expect(tester.widget<SwitchListTile>(octopus).value, isTrue);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.popAndSettle();
     await openSettingsRow(tester, '余额与透支额度');
     expect(tester.widget<SwitchListTile>(octopus).value, isTrue);
-    await tester.tap(shanghai);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(shanghai);
     expect(tester.widget<SwitchListTile>(octopus).value, isTrue);
   });
 
@@ -196,10 +153,8 @@ void main() {
     await openSettingsRow(tester, '导出卡片记录');
     expect(c.overlay, GalleryOverlay.export);
     expect(find.text('内容预览 · 尚未保存文件'), findsOneWidget);
-    await tester.ensureVisible(find.text('关闭预览'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('关闭预览'));
-    await tester.pumpAndSettle();
+    await tester.ensureVisibleAndSettle(find.text('关闭预览'));
+    await tester.tapAndSettle(find.text('关闭预览'));
     expect(c.overlay, isNull);
     await openSettingsRow(tester, '导入卡片记录');
     await tester.pumpAndSettle();
@@ -209,10 +164,8 @@ void main() {
     expect(find.text('导入预览'), findsOneWidget);
     expect(find.textContaining('识别到 1 张卡片记录'), findsOneWidget);
     expect(find.textContaining('backup.json'), findsOneWidget);
-    await tester.ensureVisible(find.text('关闭预览'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('关闭预览'));
-    await tester.pumpAndSettle();
+    await tester.ensureVisibleAndSettle(find.text('关闭预览'));
+    await tester.tapAndSettle(find.text('关闭预览'));
     expect(c.overlay, isNull);
     expect(tester.takeException(), isNull);
   });
@@ -222,21 +175,14 @@ void main() {
   ) async {
     final links = <String>[];
     await mount(tester, links: links);
-    await tester.scrollUntilVisible(
-      find.text('贡献者'),
-      300,
-      scrollable: galleryVerticalScroll(),
-    );
+    await tester.scrollGalleryTo(find.text('贡献者'), 300);
     await tester.pumpAndSettle();
-    final row = find.byKey(const ValueKey('settings-contributors'));
+    final row = find.byValueKey('settings-contributors');
     expect(row, findsOneWidget);
     expect(find.text('8 位'), findsOneWidget);
     expect(find.text('+5'), findsOneWidget);
     // Only the first three bundled avatars are stacked when collapsed.
-    expect(
-      find.descendant(of: row, matching: find.byType(Image)),
-      findsNWidgets(3),
-    );
+    expect(row.descendant(find.byType(Image)), findsNWidgets(3));
 
     await openSettingsRow(tester, '贡献者');
     expect(c.overlay, GalleryOverlay.contributors);
@@ -270,24 +216,15 @@ void main() {
     expect(find.textContaining('钻石级'), findsNothing);
     // Only contributors with a verified profile show the external link.
     expect(find.text('主页'), findsNWidgets(5));
-    await tester.tap(find.text('主页').first);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('主页').first);
     expect(links, ['https://github.com/kajolno']);
     links.clear();
-    final lintianyiRow = find
-        .ancestor(of: find.text('林天仪'), matching: find.byType(Row))
-        .first;
-    await tester.tap(
-      find.descendant(of: lintianyiRow, matching: find.text('主页')),
-    );
-    await tester.pumpAndSettle();
+    final lintianyiRow = find.text('林天仪').ancestor(find.byType(Row)).first;
+    await tester.tapAndSettle(lintianyiRow.descendant(find.text('主页')));
     expect(links, ['https://github.com/wanghao-create']);
     // A longer list keeps its own scroll position inside the sheet.
-    final sheet = find.byKey(const ValueKey('gallery-sheet'));
-    final scrollable = find.descendant(
-      of: sheet,
-      matching: galleryVerticalScroll(),
-    );
+    final sheet = find.byValueKey('gallery-sheet');
+    final scrollable = sheet.descendant(galleryVerticalScroll());
     await tester.scrollUntilVisible(
       find.text('鳄鱼宝宝'),
       120,
@@ -301,19 +238,16 @@ void main() {
       scrollable: scrollable,
     );
     expect(find.text('DearVa'), findsOneWidget);
-    final dearVaRow = find
-        .ancestor(of: find.text('DearVa'), matching: find.byType(Row))
-        .first;
+    final dearVaRow = find.text('DearVa').ancestor(find.byType(Row)).first;
     final dearVaAvatar = tester.widget<Image>(
-      find.descendant(of: dearVaRow, matching: find.byType(Image)),
+      dearVaRow.descendant(find.byType(Image)),
     );
     expect(
       (dearVaAvatar.image as AssetImage).assetName,
       'assets/contributors/dearva-profile.jpg',
     );
     expect(find.text('全能开发者，2.0界面设计顾问'), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('关闭'));
     expect(c.overlay, isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -333,24 +267,18 @@ void main() {
       await mount(tester);
       await openSettingsRow(tester, '开放源代码许可');
       expect(c.page, GalleryPage.licenses);
-      await tester.tap(find.text('drag-test-package'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('drag-test-package'));
       expect(c.overlay, GalleryOverlay.licenseDetail);
 
-      final sheet = find.byKey(const ValueKey('gallery-sheet'));
+      final sheet = find.byValueKey('gallery-sheet');
       expect(sheet, findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('gallery-sheet-handle')),
-        findsOneWidget,
-      );
+      expect(find.byValueKey('gallery-sheet-handle'), findsOneWidget);
       final barrier = tester.widget<ModalBarrier>(
         find.byType(ModalBarrier).last,
       );
       expect(barrier.color, const Color(0x66000000));
 
-      final material = find
-          .descendant(of: sheet, matching: find.byType(Material))
-          .first;
+      final material = sheet.descendant(find.byType(Material)).first;
       final shape = tester.widget<Material>(material).shape;
       expect(shape, isA<RoundedRectangleBorder>());
       expect(
@@ -364,7 +292,7 @@ void main() {
       expect(find.text('MIT'), findsOneWidget);
       expect(find.text('许可证原文链接'), findsOneWidget);
 
-      final handle = find.byKey(const ValueKey('gallery-sheet-handle'));
+      final handle = find.byValueKey('gallery-sheet-handle');
       final gesture = await tester.startGesture(tester.getCenter(handle));
       for (var step = 1; step <= 3; step++) {
         final elapsed = Duration(milliseconds: 100 * step);
@@ -375,31 +303,24 @@ void main() {
       expect(releasedAt, inExclusiveRange(.74, .9));
       await gesture.up(timeStamp: const Duration(milliseconds: 450));
       await tester.pump();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 65));
+      await tester.pumpFromStart(65);
       final settlingAt = fraction();
       expect(settlingAt, inExclusiveRange(releasedAt, .9));
       expect(settlingAt - releasedAt, greaterThan((.9 - releasedAt) / 4));
       await tester.pumpAndSettle();
       expect(fraction(), closeTo(.9, .01));
 
-      await tester.drag(handle, const Offset(0, 240));
-      await tester.pumpAndSettle();
+      await tester.dragAndSettle(handle, const Offset(0, 240));
       expect(fraction(), closeTo(.57, .02));
 
-      final scrollable = find.descendant(
-        of: sheet,
-        matching: find.byType(Scrollable),
-      );
-      await tester.drag(scrollable.first, const Offset(0, -500));
-      await tester.pumpAndSettle();
+      final scrollable = sheet.descendant(find.byType(Scrollable));
+      await tester.dragAndSettle(scrollable.first, const Offset(0, -500));
       expect(fraction(), closeTo(.9, .02));
 
       // Dragging down past the medium size dismisses through the same route.
-      await tester.drag(scrollable.first, const Offset(0, 700));
-      await tester.pumpAndSettle();
+      await tester.dragAndSettle(scrollable.first, const Offset(0, 700));
       expect(c.overlay, isNull);
-      expect(find.byKey(const ValueKey('gallery-sheet')), findsNothing);
+      expect(find.byValueKey('gallery-sheet'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -418,34 +339,24 @@ void main() {
       );
       await mount(tester);
       await openSettingsRow(tester, '开放源代码许可');
-      await tester.tap(find.text('back-test-package'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('back-test-package'));
       expect(c.overlay, GalleryOverlay.licenseDetail);
       expect(find.text('Apache License 2.0'), findsOneWidget);
 
-      final sheet = find.byKey(const ValueKey('gallery-sheet'));
-      final scrollable = find.descendant(
-        of: sheet,
-        matching: find.byType(Scrollable),
-      );
-      await tester.drag(scrollable.first, const Offset(0, -500));
-      await tester.pumpAndSettle();
-      await tester.drag(scrollable.first, const Offset(0, -300));
-      await tester.pumpAndSettle();
+      final sheet = find.byValueKey('gallery-sheet');
+      final scrollable = sheet.descendant(find.byType(Scrollable));
+      await tester.dragAndSettle(scrollable.first, const Offset(0, -500));
+      await tester.dragAndSettle(scrollable.first, const Offset(0, -300));
       final offset = tester
           .state<ScrollableState>(scrollable.first)
           .position
           .pixels;
       expect(offset, greaterThan(0));
-      final material = find
-          .descendant(of: sheet, matching: find.byType(Material))
-          .first;
+      final material = sheet.descendant(find.byType(Material)).first;
       final height = tester.getTopLeft(material).dy;
 
-      await backGesture(tester, 'startBackGesture');
-      await backGesture(tester, 'updateBackGestureProgress', .5);
-      await backGesture(tester, 'cancelBackGesture');
-      await tester.pumpAndSettle();
+      await tester.previewBackSwipe(.5);
+      await tester.cancelBackSwipeAndSettle();
       expect(c.overlay, GalleryOverlay.licenseDetail);
       expect(tester.getTopLeft(material).dy, closeTo(height, .1));
       expect(
@@ -453,12 +364,12 @@ void main() {
         offset,
       );
 
-      await backGesture(tester, 'startBackGesture', 0, 1);
-      await backGesture(tester, 'updateBackGestureProgress', .6, 1);
-      await backGesture(tester, 'commitBackGesture', 0, 1);
+      await sendBackGesture(tester, 'startBackGesture', 0, 1);
+      await sendBackGesture(tester, 'updateBackGestureProgress', .6, 1);
+      await sendBackGesture(tester, 'commitBackGesture', 0, 1);
       await tester.pumpAndSettle();
       expect(c.overlay, isNull);
-      expect(find.byKey(const ValueKey('gallery-sheet')), findsNothing);
+      expect(find.byValueKey('gallery-sheet'), findsNothing);
       expect(c.page, GalleryPage.licenses);
       await tester.pumpWidget(const SizedBox.shrink());
     },

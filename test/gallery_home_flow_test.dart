@@ -1,21 +1,18 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
+
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_fixture.dart';
 
 void main() {
   late GalleryController c;
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    c = sampleGalleryController();
     c.monet = false;
     c.themeMode = ThemeMode.light;
   });
@@ -29,12 +26,11 @@ void main() {
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await tester.pumpWidget(GalleryApp(controller: c));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: c));
   }
 
   double cardOffset(WidgetTester tester) => tester
-      .widget<Transform>(find.byKey(const ValueKey('home-read-card-position')))
+      .widget<Transform>(find.byValueKey('home-read-card-position'))
       .transform
       .getTranslation()
       .x;
@@ -44,9 +40,7 @@ void main() {
   ) async {
     c.hasRead = true;
     await mount(tester, reduced: true);
-    final cityUnion = tester.widget<Image>(
-      find.byKey(const ValueKey('face-cu-shanghai')),
-    );
+    final cityUnion = tester.widget<Image>(find.byValueKey('face-cu-shanghai'));
     expect(
       cityUnion.image,
       const AssetImage('assets/gallery/city-union-logo.png'),
@@ -59,14 +53,11 @@ void main() {
           tester.platformDispatcher.textScaleFactorTestValue = scale;
           c.update(() => c.themeMode = theme);
           await tester.pumpAndSettle();
-          final panel = find.byKey(const ValueKey('card-face-shanghai'));
+          final panel = find.byValueKey('card-face-shanghai');
           final decoration =
               tester.widget<Container>(panel).decoration! as BoxDecoration;
           expect(decoration.gradient, isA<LinearGradient>());
-          expect(
-            find.byKey(const ValueKey('face-divider-shanghai')),
-            findsNothing,
-          );
+          expect(find.byValueKey('face-divider-shanghai'), findsNothing);
           expect(find.text('当前余额'), findsNothing);
           expect(find.text('CN ¥'), findsOneWidget);
           expect(find.bySemanticsLabel('交通联合 CHINA T-UNION'), findsOneWidget);
@@ -88,10 +79,8 @@ void main() {
     await tester.pumpAndSettle();
     final faceImage = tester.widget<Image>(
       find
-          .descendant(
-            of: find.byKey(const ValueKey('card-face-shanghai')),
-            matching: find.byType(Image),
-          )
+          .byValueKey('card-face-shanghai')
+          .descendant(find.byType(Image))
           .first,
     );
     expect((faceImage.image as MemoryImage).bytes, same(image));
@@ -117,17 +106,11 @@ void main() {
     expect(find.textContaining('读取中'), findsNothing);
     expect(find.text('内置卡片已就绪'), findsNothing);
     expect(find.byType(LinearProgressIndicator), findsNothing);
-    final group = find.byKey(const ValueKey('main-action-group'));
-    expect(
-      find.descendant(of: group, matching: find.byType(IconButton)),
-      findsNWidgets(3),
-    );
-    expect(
-      find.descendant(of: group, matching: find.byType(VerticalDivider)),
-      findsNWidgets(2),
-    );
+    final group = find.byValueKey('main-action-group');
+    expect(group.descendant(find.byType(IconButton)), findsNWidgets(3));
+    expect(group.descendant(find.byType(VerticalDivider)), findsNWidgets(2));
     for (final button in tester.widgetList<IconButton>(
-      find.descendant(of: group, matching: find.byType(IconButton)),
+      group.descendant(find.byType(IconButton)),
     )) {
       for (final state in [
         WidgetState.hovered,
@@ -140,11 +123,8 @@ void main() {
       }
     }
 
-    final prompt = tester.element(
-      find.byKey(const ValueKey('home-read-prompt')),
-    );
-    await tester.tap(find.text('开始读取'));
-    await tester.pump();
+    final prompt = tester.element(find.byValueKey('home-read-prompt'));
+    await tester.tapAndPump(find.text('开始读取'));
     expect(c.readState, GalleryReadState.reading);
     final start = cardOffset(tester);
     await tester.pump(const Duration(milliseconds: 200));
@@ -158,20 +138,15 @@ void main() {
     expect(early, greaterThan(middle));
     // The contact motion advances faster than a constant-speed translation.
     expect(early, lessThan(start + (middle - start) / 3 - 1));
-    expect(
-      tester.element(find.byKey(const ValueKey('home-read-prompt'))),
-      same(prompt),
-    );
-    expect(find.byKey(const ValueKey('home-read-ripples')), findsNothing);
-    final progress = find.byKey(const ValueKey('home-read-progress'));
+    expect(tester.element(find.byValueKey('home-read-prompt')), same(prompt));
+    expect(find.byValueKey('home-read-ripples'), findsNothing);
+    final progress = find.byValueKey('home-read-progress');
     expect(progress, findsOneWidget);
     expect(tester.widget<LinearProgressIndicator>(progress).value, isNull);
     expect(
       tester.getTopLeft(progress).dy,
       greaterThan(
-        tester
-            .getBottomLeft(find.byKey(const ValueKey('home-read-illustration')))
-            .dy,
+        tester.getBottomLeft(find.byValueKey('home-read-illustration')).dy,
       ),
     );
     expect(find.text('贴卡，了解你的每一次出行'), findsNothing);
@@ -183,17 +158,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1000));
     await tester.pumpAndSettle();
     expect(c.hasRead, isTrue);
-    expect(find.byKey(const ValueKey('home-read-prompt')), findsNothing);
+    expect(find.byValueKey('home-read-prompt'), findsNothing);
     expect(find.text('保存卡片'), findsOneWidget);
     tester.view.physicalSize = const Size(412, 892);
     await tester.pumpAndSettle();
-    final face = tester.getRect(
-      find.byKey(const ValueKey('card-face-shanghai')),
-    );
+    final face = tester.rectByValueKey('card-face-shanghai');
     final tripPanel = tester.getRect(
-      find
-          .ancestor(of: find.text('最近一次行程'), matching: find.byType(Material))
-          .first,
+      find.text('最近一次行程').ancestor(find.byType(Material)).first,
     );
     expect(face.left, tripPanel.left);
     expect(face.right, tripPanel.right);
@@ -210,7 +181,7 @@ void main() {
     await tester.pump();
     expect(find.text('贴卡，了解你的每一次出行'), findsNothing);
     expect(find.text('把交通卡贴近手机背面'), findsOneWidget);
-    expect(find.byKey(const ValueKey('home-read-ripples')), findsNothing);
+    expect(find.byValueKey('home-read-ripples'), findsNothing);
     final offset = cardOffset(tester);
     await tester.pump(const Duration(milliseconds: 500));
     expect(cardOffset(tester), offset);
@@ -240,8 +211,8 @@ void main() {
     await tester.pump();
     for (var frame = 0; frame < 52; frame++) {
       await tester.pump(const Duration(milliseconds: 40));
-      final prompt = find.byKey(const ValueKey('home-read-prompt'));
-      final result = find.byKey(const ValueKey('card-face-shanghai'));
+      final prompt = find.byValueKey('home-read-prompt');
+      final result = find.byValueKey('card-face-shanghai');
       expect(
         prompt.evaluate().isNotEmpty && result.evaluate().isNotEmpty,
         isFalse,
@@ -263,9 +234,9 @@ void main() {
       await mount(tester);
       c.read();
       await tester.pump();
-      final stage = find.byKey(const ValueKey('home-read-stage'));
-      final prompt = find.byKey(const ValueKey('home-read-prompt'));
-      final result = find.byKey(const ValueKey('card-face-shanghai'));
+      final stage = find.byValueKey('home-read-stage');
+      final prompt = find.byValueKey('home-read-prompt');
+      final result = find.byValueKey('card-face-shanghai');
       var sawSuccess = false;
       double? previousOpacity;
       for (var frame = 0; frame < 220; frame++) {
@@ -278,7 +249,7 @@ void main() {
         final fade = tester.widget<FadeTransition>(stage);
         sawSuccess = true;
         expect(prompt, findsNothing, reason: 'frame $frame');
-        expect(find.byKey(const ValueKey('home-read-progress')), findsNothing);
+        expect(find.byValueKey('home-read-progress'), findsNothing);
         expect(result, findsOneWidget, reason: 'frame $frame');
         expect(find.text('开始读取'), findsNothing, reason: 'frame $frame');
         if (previousOpacity != null) {
@@ -309,22 +280,19 @@ void main() {
     c.readState = GalleryReadState.success;
     await mount(tester);
     c.read(fail: true);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 160));
+    await tester.pumpFromStart(160);
     await tester.pump(const Duration(milliseconds: 1440));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('home-read-failure')), findsOneWidget);
-    expect(find.byKey(const ValueKey('home-read-progress')), findsNothing);
+    expect(find.byValueKey('home-read-failure'), findsOneWidget);
+    expect(find.byValueKey('home-read-progress'), findsNothing);
     expect(find.text('未能读到卡片'), findsOneWidget);
     expect(find.text('读取失败，保留上次结果'), findsOneWidget);
-    expect(find.byKey(const ValueKey('card-face-shanghai')), findsOneWidget);
+    expect(find.byValueKey('card-face-shanghai'), findsOneWidget);
     await tester.ensureVisible(find.text('重新读取'));
-    await tester.tap(find.text('重新读取'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 160));
+    await tester.tapAndPump(find.text('重新读取'), advanceMs: 160);
     await tester.pump(const Duration(milliseconds: 1440));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('home-read-failure')), findsNothing);
+    expect(find.byValueKey('home-read-failure'), findsNothing);
     expect(find.text('今天 09:41 读取成功'), findsOneWidget);
     expect(c.hasRead, isTrue);
   });
@@ -334,8 +302,7 @@ void main() {
     (tester) async {
       await mount(tester);
       c.read();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pumpFromStart(80);
       c.cancelRead();
       c.update(() {});
       await tester.pumpAndSettle();
@@ -349,7 +316,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1600));
       await tester.pumpAndSettle();
       expect(find.text('未能读到卡片'), findsOneWidget);
-      expect(find.byKey(const ValueKey('home-read-failure')), findsOneWidget);
+      expect(find.byValueKey('home-read-failure'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -361,11 +328,9 @@ void main() {
       final settings = find.byTooltip('设置');
       final settingsElement = tester.element(settings);
       final settingsRect = tester.getRect(settings);
-      final header = find.byKey(const ValueKey('main-page-header'));
+      final header = find.byValueKey('main-page-header');
       final headerHeight = tester.getSize(header).height;
-      final groupElement = tester.element(
-        find.byKey(const ValueKey('main-action-group')),
-      );
+      final groupElement = tester.element(find.byValueKey('main-action-group'));
       for (final page in [
         GalleryPage.trips,
         GalleryPage.expert,
@@ -373,22 +338,19 @@ void main() {
         GalleryPage.home,
       ]) {
         c.navigate(page);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 70));
+        await tester.pumpFromStart(70);
         expect(tester.element(settings), same(settingsElement));
         expect(tester.getRect(settings), settingsRect);
         expect(tester.getSize(header).height, headerHeight);
         expect(
-          tester.element(find.byKey(const ValueKey('main-action-group'))),
+          tester.element(find.byValueKey('main-action-group')),
           same(groupElement),
         );
         if (page == GalleryPage.expert || page == GalleryPage.home) {
           final fade = tester.widget<FadeTransition>(
             find
-                .ancestor(
-                  of: find.byKey(ValueKey('header-extra-${page.name}')),
-                  matching: find.byType(FadeTransition),
-                )
+                .byValueKey('header-extra-${page.name}')
+                .ancestor(find.byType(FadeTransition))
                 .first,
           );
           expect(fade.opacity.value, inExclusiveRange(0, 1));
@@ -413,11 +375,9 @@ void main() {
       c.navigate(GalleryPage.home);
       await tester.pumpAndSettle();
       c.navigate(GalleryPage.cards);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pumpFromStart(40);
       c.navigate(GalleryPage.trips);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pumpFromStart(40);
       c.navigate(GalleryPage.home);
       await tester.pumpAndSettle();
       expect(find.byTooltip('扫码'), findsOneWidget);
@@ -435,9 +395,7 @@ void main() {
       await mount(tester);
       expect(find.text('通勤交通卡'), findsOneWidget);
       expect(find.textContaining('交易 '), findsNothing);
-      final header = tester.getRect(
-        find.byKey(const ValueKey('main-page-header')),
-      );
+      final header = tester.rectByValueKey('main-page-header');
       expect(
         tester.getTopLeft(find.text('通勤交通卡')).dy,
         greaterThan(header.bottom),
@@ -445,16 +403,12 @@ void main() {
       c.update(() => c.current.name = '重新命名的交通卡');
       await tester.pumpAndSettle();
       expect(find.text('重新命名的交通卡'), findsOneWidget);
-      await tester.drag(
+      await tester.dragAndSettle(
         find.byType(CustomScrollView).first,
         const Offset(0, -240),
       );
-      await tester.pumpAndSettle();
-      final capsule = find.byKey(const ValueKey('trips-summary'));
-      expect(
-        find.descendant(of: capsule, matching: find.text('重新命名的交通卡')),
-        findsOneWidget,
-      );
+      final capsule = find.byValueKey('trips-summary');
+      expect(capsule.descendant(find.text('重新命名的交通卡')), findsOneWidget);
       expect(tester.getTopLeft(capsule).dy, closeTo(header.bottom, .1));
       expect(find.textContaining('交易 '), findsNothing);
       expect(tester.takeException(), isNull);

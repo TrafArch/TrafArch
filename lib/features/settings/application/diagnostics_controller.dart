@@ -22,7 +22,6 @@ class DiagnosticsController extends OwnedNotifier {
   String? get logExportMessage => _logExportMessage;
   bool get logExportFailed => _logExportFailed;
   String? get storageIssue => _logger.storageIssue;
-  Stream<String> get prunedSessions => _logger.prunedSessions;
   Stream<DiagnosticCleanup> get cleanupResults => _logger.cleanupResults;
   bool isRecording(String id) => _logger.isRecording(id);
   Future<List<DiagnosticSession>> sessions({Set<String>? ids}) async =>

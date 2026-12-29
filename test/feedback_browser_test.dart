@@ -73,34 +73,33 @@ void main() {
     expect(copied, isNull);
   });
 
+  TypeMatcher<FeedbackBrowserException> copiedError() =>
+      isA<FeedbackBrowserException>().having(
+        (e) => e.copiedToClipboard,
+        'copiedToClipboard',
+        isTrue,
+      );
+
+  Future<void> expectCopiedWithHint(String url) async {
+    await expectLater(
+      browser.open(Uri.parse(url)),
+      throwsA(
+        copiedError().having((e) => e.message, 'message', '链接已复制到剪贴板，请前往浏览器打开'),
+      ),
+    );
+    expect(copied, url);
+  }
+
   test('原生层返回 null 时复制链接并带剪贴板标记抛错', () async {
     messenger.setMockMethodCallHandler(channel, (_) async => null);
 
-    await expectLater(
-      browser.open(Uri.parse('https://example.com/form')),
-      throwsA(
-        isA<FeedbackBrowserException>()
-            .having((e) => e.copiedToClipboard, 'copiedToClipboard', isTrue)
-            .having(
-              (e) => e.message,
-              'message',
-              '链接已复制到剪贴板，请前往浏览器打开',
-            ),
-      ),
-    );
-    expect(copied, 'https://example.com/form');
+    await expectCopiedWithHint('https://example.com/form');
   });
 
   test('没有原生通道时复制链接并带剪贴板标记抛错', () async {
     await expectLater(
       browser.open(Uri.parse('https://example.com/form')),
-      throwsA(
-        isA<FeedbackBrowserException>().having(
-          (e) => e.copiedToClipboard,
-          'copiedToClipboard',
-          isTrue,
-        ),
-      ),
+      throwsA(copiedError()),
     );
     expect(copied, 'https://example.com/form');
   });
@@ -110,19 +109,7 @@ void main() {
       throw PlatformException(code: 'BROWSER_UNAVAILABLE');
     });
 
-    await expectLater(
-      browser.open(Uri.parse('https://example.com/survey')),
-      throwsA(
-        isA<FeedbackBrowserException>()
-            .having((e) => e.copiedToClipboard, 'copiedToClipboard', isTrue)
-            .having(
-              (e) => e.message,
-              'message',
-              '链接已复制到剪贴板，请前往浏览器打开',
-            ),
-      ),
-    );
-    expect(copied, 'https://example.com/survey');
+    await expectCopiedWithHint('https://example.com/survey');
   });
 
   test('无效地址标记 INVALID_URL 时不假报复制', () async {

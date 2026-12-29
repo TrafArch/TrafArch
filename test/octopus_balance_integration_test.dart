@@ -14,6 +14,7 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
+import 'support/felica_frames.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -39,9 +40,7 @@ void main() {
       expect(ids, containsAllInOrder(['octopus', 'tu']));
       expect(app.applications.first.observations['跨接口核对'], contains('首个接口'));
       expect(app.pendingCardSave?.balanceFen, 4205);
-      final snapshot = CardSessionSnapshot.decode(
-        app.pendingCardSave!.sessionDataJson!,
-      )!;
+      final snapshot = app.snapshot;
       expect((snapshot.extensions['octopusPurse'] as Map)['amountMinor'], 0);
       expect(app.pendingCardSave?.currencyCode, 'CNY');
       expect(radio.discoveries, [
@@ -50,10 +49,7 @@ void main() {
         first,
       ]);
       expect(radio.sessionIds.toSet().length, radio.discoveries.length);
-      expect(app.scan.frames.map((f) => f.transport).toSet(), {
-        'iso-dep',
-        'nfc-f',
-      });
+      expect(app.transports, {'iso-dep', 'nfc-f'});
       expect(
         app.scan.frames.map((f) => f.index),
         List.generate(app.scan.frames.length, (i) => i),
@@ -191,9 +187,7 @@ void main() {
         final fFirst = first == NfcProbeRadio.nfcF;
         expect(app.currentOctopusResult?.balanceMinor, fFirst ? 0 : null);
         expect(app.parsedCard?.info.balanceFen, fFirst ? null : 4205);
-        expect(app.scan.frames.map((f) => f.transport).toSet(), {
-          fFirst ? 'nfc-f' : 'iso-dep',
-        });
+        expect(app.transports, {fFirst ? 'nfc-f' : 'iso-dep'});
       });
     }
   }
@@ -248,7 +242,7 @@ void main() {
       expect(capture.canSave, isFalse);
       final primary = first == NfcProbeRadio.nfcF ? 'nfc-f' : 'iso-dep';
       expect(capture.frames.map((f) => f['transport']).toSet(), {primary});
-      expect(app.scan.frames.map((f) => f.transport).toSet(), {primary});
+      expect(app.transports, {primary});
       expect(
         app.apduLog.where((s) => s.startsWith('>> ')).length,
         capture.frames.length,
@@ -273,9 +267,7 @@ void main() {
       expect(radio.discoveries, hasLength(3));
       expect(app.currentOctopusResult?.balanceMinor, fFirst ? 0 : null);
       expect(app.parsedCard?.info.balanceFen, fFirst ? null : 4205);
-      expect(app.scan.frames.map((f) => f.transport).toSet(), {
-        fFirst ? 'nfc-f' : 'iso-dep',
-      });
+      expect(app.transports, {fFirst ? 'nfc-f' : 'iso-dep'});
     });
 
     for (final invalid in {
@@ -295,13 +287,9 @@ void main() {
         expect(app.hasCompletedRead, isTrue, reason: app.error);
         expect(app.currentOctopusResult?.balanceMinor, fFirst ? 0 : null);
         expect(app.parsedCard?.info.balanceFen, fFirst ? null : 4205);
-        final snapshot = CardSessionSnapshot.decode(
-          app.pendingCardSave!.sessionDataJson!,
-        )!;
+        final snapshot = app.snapshot;
         expect(snapshot.extensions.containsKey('octopusPurse'), fFirst);
-        expect(app.scan.frames.map((f) => f.transport).toSet(), {
-          fFirst ? 'nfc-f' : 'iso-dep',
-        });
+        expect(app.transports, {fFirst ? 'nfc-f' : 'iso-dep'});
       });
     }
   }
@@ -318,10 +306,7 @@ void main() {
     expect(app.currentOctopusResult?.balanceMinor, 0);
     expect(app.parsedCard?.info.balanceFen, 4205);
     expect(app.applications.first.observations['跨接口核对'], contains('同一次标签发现'));
-    expect(app.scan.frames.map((f) => f.transport).toSet(), {
-      'nfc-f',
-      'iso-dep',
-    });
+    expect(app.transports, {'nfc-f', 'iso-dep'});
   });
 
   for (final ic in [0x0332, 0x0144, 0x0999]) {
@@ -338,11 +323,9 @@ void main() {
         expect(app.currentOctopusResult?.purseValue.raw, 350);
         expect(app.parsedCard, isNull);
         expect(app.applications.single.appId, 'octopus');
-        final snapshot = CardSessionSnapshot.decode(
-          app.pendingCardSave!.sessionDataJson!,
-        )!;
+        final snapshot = app.snapshot;
         expect(snapshot.extensions['octopusPurse'], isNotNull);
-        expect(app.scan.frames.map((f) => f.transport).toSet(), {'nfc-f'});
+        expect(app.transports, {'nfc-f'});
       },
     );
 
@@ -354,7 +337,7 @@ void main() {
       expect(app.currentOctopusResult, isNull);
       expect(app.parsedCard?.info.balanceFen, 4205);
       expect(radio.discoveries, [NfcProbeRadio.isoDep, NfcProbeRadio.nfcF]);
-      expect(app.scan.frames.map((f) => f.transport).toSet(), {'iso-dep'});
+      expect(app.transports, {'iso-dep'});
     });
   }
   test('定向 NFC-F 应答换卡时，错误中的 IDm 不混入原卡的应用证据和快照', () async {
@@ -368,7 +351,7 @@ void main() {
     expect(radio.activeId, isNull);
     expect(app.hasCompletedRead, isTrue, reason: app.error);
     expect(app.pendingCardSave?.balanceFen, 4205);
-    expect(app.scan.frames.map((f) => f.transport).toSet(), {'iso-dep'});
+    expect(app.transports, {'iso-dep'});
     final session = (await app.diagnostics.sessions()).single;
     final last = session.events.lastWhere((e) => e.type == 'physical_frame');
     expect(last.data['response'], [
@@ -459,6 +442,12 @@ void main() {
     expect(app.currentOctopusResult, isNull);
     expect(app.pendingCardSave, isNull);
   });
+}
+
+extension on AppDependencies {
+  Set<String> get transports => scan.frames.map((f) => f.transport).toSet();
+  CardSessionSnapshot get snapshot =>
+      CardSessionSnapshot.decode(pendingCardSave!.sessionDataJson!)!;
 }
 
 class _Checkpoint extends NoopMemoryPlatform {
@@ -709,30 +698,9 @@ class _F implements SessionFelicaChannel {
       throw PlatformException(code: 'TRANSCEIVE_FAILED');
     }
     return switch (frame[1]) {
-      0 => [
-        20,
-        1,
-        ..._Radio.idm,
-        radio.ic >> 8,
-        radio.ic & 0xff,
-        ...List.filled(6, 0),
-        0x80,
-        8,
-      ],
-      12 => [13, 13, ...radio.systemReplyIdm, 1, 0x80, 8],
-      6 => [
-        29,
-        7,
-        ..._Radio.idm,
-        0,
-        0,
-        1,
-        0,
-        0,
-        1,
-        0x5e,
-        ...List.filled(12, 0),
-      ],
+      0 => pollReply(_Radio.idm, ic: radio.ic, system: 0x8008),
+      12 => systemsReply(radio.systemReplyIdm, [0x8008]),
+      6 => blocksReply(_Radio.idm, [octopusBlock(0x015E)]),
       _ => throw StateError('Unexpected FeliCa command'),
     };
   }

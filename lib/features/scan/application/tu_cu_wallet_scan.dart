@@ -5,7 +5,7 @@ import '../../../protocols/transit/local/local_card_models.dart';
 import '../../../protocols/transit/multiapp/application_evidence.dart';
 import '../../../protocols/transit/tunion/tunion_cash_log.dart';
 import '../../../protocols/transit/tunion/tunion_reader.dart';
-import '../../../protocols/transport/transport_failure.dart';
+import 'src/wallet_capture.dart';
 
 /// The card, protocol records and probe status all belong to one selected AID.
 class TransitWalletRead {
@@ -72,7 +72,7 @@ class TuCuWalletScan {
         await cuReader.readSelectedWallet(readBalance: true);
       }
     } on Exception catch (error) {
-      cu.error = error;
+      cu.fail(error);
     }
 
     // Finish the wallet while its files are selected. Some chips cannot
@@ -91,7 +91,7 @@ class TuCuWalletScan {
         tu.confirmed = await tuReader.select(tu.info, tu.records);
         if (tu.confirmed) await tuReader.read(tu.info, tu.records);
       } on Exception catch (error) {
-        tu.error = error;
+        tu.fail(error);
       }
       tu.observations.addAll(tuReader.observations);
       if (tuReader.transactionIssue case final issue?) tu.notes.add(issue);
@@ -157,26 +157,16 @@ class TuCuWalletScan {
   }
 }
 
-class _WalletAttempt {
+class _WalletAttempt extends WalletCapture {
   _WalletAttempt(this.id, this.name);
 
   final String id;
   final String name;
-  final info = CardInfo();
-  final records = <ApduRecord>[];
-  final extras = CardExtras();
   final notes = <String>[];
   final observations = <String, String>{};
   bool probed = false;
   bool confirmed = false;
   ParsedCard? card;
-  Object? error;
-
-  TransportFailure? get failure => switch (error) {
-    ApduTransportException(:final failure) => failure,
-    TransportFailure e => e,
-    _ => null,
-  };
 
   TransitWalletRead finish() {
     if (card != null &&
@@ -192,13 +182,7 @@ class _WalletAttempt {
       _ when error != null || notes.isNotEmpty => ApplicationProbeState.partial,
       _ => ApplicationProbeState.readSucceeded,
     };
-    final read = ReadResult(
-      info: info,
-      records: List.unmodifiable(records),
-      extras: extras,
-      readError: error,
-      transportFailure: failure,
-    );
+    final read = snapshot();
     return TransitWalletRead._(
       card: card,
       readResult: read,

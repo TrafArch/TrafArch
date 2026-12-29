@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -13,27 +12,24 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_design.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+import 'support/gallery_fixture.dart';
+
 void main() {
   late GalleryController c;
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    c = sampleGalleryController();
     c.monet = false;
     c.themeMode = ThemeMode.light;
   });
   tearDown(() => c.dispose());
 
   Future<void> mount(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(360, 2400);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(const Size(360, 2400));
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await tester.pumpWidget(GalleryApp(controller: c));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: c));
   }
 
   group('system gallery card faces', () {
@@ -73,13 +69,7 @@ void main() {
     Future<void> pickAndFinish(WidgetTester tester) async {
       await tester.runAsync(() async {
         await tester.tap(find.text('从相册选择图片'));
-        final deadline = DateTime.now().add(const Duration(seconds: 15));
-        do {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-          await tester.pump();
-          if (find.text('正在打开相册…').evaluate().isEmpty) return;
-        } while (DateTime.now().isBefore(deadline));
-        fail('The gallery image operation did not finish');
+        await tester.waitForGalleryPicker();
       });
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
@@ -89,10 +79,9 @@ void main() {
         card.image = File(imagePath).readAsBytesSync();
 
     Uint8List? faceImageBytes(WidgetTester tester, GalleryCard card) {
-      final images = find.descendant(
-        of: find.byKey(ValueKey('card-face-${card.id}')),
-        matching: find.byType(Image),
-      );
+      final images = find
+          .byValueKey('card-face-${card.id}')
+          .descendant(find.byType(Image));
       return tester
           .widgetList<Image>(images)
           .map((image) => image.image)
@@ -103,12 +92,9 @@ void main() {
 
     // 选图后先完成裁切，再由更换卡面 sheet 的完成提交。
     Future<void> commitCrop(WidgetTester tester) async {
-      await tester.tap(find.text('完成'));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('完成'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('完成'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('完成'));
+      await tester.ensureVisibleAndSettle(find.text('完成'));
+      await tester.tapAndSettle(find.text('完成'));
     }
 
     testWidgets(
@@ -119,7 +105,7 @@ void main() {
         await mountFace(tester);
         final card = c.current;
         final cityUnion = tester.widget<Image>(
-          find.byKey(ValueKey('face-cu-${card.id}')),
+          find.byValueKey('face-cu-${card.id}'),
         );
         expect(
           cityUnion.image,
@@ -128,7 +114,7 @@ void main() {
         expect(card.image, isNull);
         expect(
           tester
-              .widget<Text>(find.byKey(ValueKey('face-title-${card.id}')))
+              .widget<Text>(find.byValueKey('face-title-${card.id}'))
               .style!
               .color,
           GalleryCardFace.byId(card.face).foreground,
@@ -142,7 +128,7 @@ void main() {
         expect(card.image, isNull);
         expect(
           tester
-              .widget<Text>(find.byKey(ValueKey('face-title-${card.id}')))
+              .widget<Text>(find.byValueKey('face-title-${card.id}'))
               .style!
               .color,
           Colors.white,
@@ -153,10 +139,8 @@ void main() {
         expect(card.image!.take(8), [137, 80, 78, 71, 13, 10, 26, 10]);
         final walletImage = tester.widget<Image>(
           find
-              .descendant(
-                of: find.byKey(ValueKey('wallet-card-${card.id}')),
-                matching: find.byType(Image),
-              )
+              .byValueKey('wallet-card-${card.id}')
+              .descendant(find.byType(Image))
               .first,
         );
         expect((walletImage.image as MemoryImage).bytes, same(card.image));
@@ -263,17 +247,12 @@ void main() {
       final pending = Completer<String?>();
       mockPicker(() => pending.future);
       await mountFace(tester);
-      await tester.tap(find.text('从相册选择图片'));
-      await tester.pump();
+      await tester.tapAndPump(find.text('从相册选择图片'));
       final button = tester.widget<TextButton>(
-        find.ancestor(
-          of: find.text('正在打开相册…'),
-          matching: find.byType(TextButton),
-        ),
+        find.text('正在打开相册…').ancestor(find.byType(TextButton)),
       );
       expect(button.onPressed, isNull);
-      await tester.tap(find.text('正在打开相册…'));
-      await tester.pump();
+      await tester.tapAndPump(find.text('正在打开相册…'));
       expect(calls, hasLength(1));
       await tester.pump(const Duration(minutes: 5, seconds: 1));
       await tester.pumpAndSettle();
@@ -297,8 +276,7 @@ void main() {
         mockPicker(() => pending.future);
         await mountFace(tester);
         final generation = c.generation;
-        await tester.tap(find.text('从相册选择图片'));
-        await tester.pump();
+        await tester.tapAndPump(find.text('从相册选择图片'));
         if (leave == 'close sheet') {
           await tester.tap(find.text('完成'));
         } else {
@@ -329,20 +307,18 @@ void main() {
       await mountFace(tester);
       await pickAndFinish(tester);
       // 回到更换卡面界面后，预设仍可清除未提交的图片会话。
-      await tester.tap(find.text('完成'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('完成'));
       c.update(() => c.current.face = 'amber');
       await tester.pumpAndSettle();
       // 独立“恢复默认卡面”按钮已移除，改由卡面预设回到默认。
       expect(find.text('恢复默认卡面'), findsNothing);
-      await tester.tap(find.text('海蓝'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('海蓝'));
       expect(c.current.image, isNull);
       expect(c.current.face, 'blue');
       expect(faceImageBytes(tester, c.current), isNull);
       expect(
         tester
-            .widget<Text>(find.byKey(const ValueKey('face-title-shanghai')))
+            .widget<Text>(find.byValueKey('face-title-shanghai'))
             .style!
             .color,
         GalleryCardFace.byId('blue').foreground,
@@ -354,30 +330,25 @@ void main() {
   testWidgets(
     'wallet summary contracts into a pinned capsule while scrolling',
     (tester) async {
-      tester.view.physicalSize = const Size(360, 520);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
+      tester.useGallerySize(const Size(360, 520));
       c.navigate(GalleryPage.cards);
-      await tester.pumpWidget(GalleryApp(controller: c));
-      await tester.pumpAndSettle();
-      final summary = find.byKey(const ValueKey('wallet-summary'));
+      await tester.mountAndSettle(GalleryApp(controller: c));
+      final summary = find.byValueKey('wallet-summary');
       expect(summary, findsOneWidget);
       final expanded = tester.getSize(summary).height;
       expect(find.text('我的卡片'), findsOneWidget);
-      await tester.drag(
+      await tester.dragAndSettle(
         find.byType(CustomScrollView).last,
         const Offset(0, -500),
       );
-      await tester.pumpAndSettle();
       final compact = tester.getSize(summary).height;
       expect(compact, lessThan(expanded));
       expect(summary, findsOneWidget);
       expect(find.text('我的卡片'), findsOneWidget);
-      await tester.drag(
+      await tester.dragAndSettle(
         find.byType(CustomScrollView).last,
         const Offset(0, 500),
       );
-      await tester.pumpAndSettle();
       expect(tester.getSize(summary).height, closeTo(expanded, .1));
       expect(tester.takeException(), isNull);
     },
@@ -395,9 +366,7 @@ void main() {
           c.themeMode = mode;
         });
         await tester.pumpAndSettle();
-        final panel = find.byKey(
-          ValueKey('wallet-card-${c.savedCards.first.id}'),
-        );
+        final panel = find.byValueKey('wallet-card-${c.savedCards.first.id}');
         final tokens = Theme.of(tester.element(panel))
             .extension<GalleryTokens>()!;
         final background =
@@ -446,43 +415,27 @@ void main() {
           tester.platformDispatcher.textScaleFactorTestValue = scale;
           await tester.pumpAndSettle();
           for (final card in c.savedCards) {
-            final number = tester.getRect(
-              find.byKey(ValueKey('wallet-number-${card.id}')),
-            );
-            expect(
-              find.byKey(ValueKey('wallet-count-${card.id}')),
-              findsNothing,
-            );
-            final divider = tester.getRect(
-              find.byKey(ValueKey('wallet-divider-${card.id}')),
-            );
-            final unit = tester.getRect(
-              find.byKey(ValueKey('wallet-currency-${card.id}')),
-            );
+            final number = tester.rectByValueKey('wallet-number-${card.id}');
+            expect(find.byValueKey('wallet-count-${card.id}'), findsNothing);
+            final divider = tester.rectByValueKey('wallet-divider-${card.id}');
+            final unit = tester.rectByValueKey('wallet-currency-${card.id}');
             expect(number.left - unit.right, inInclusiveRange(0, 4.1));
             expect(number.bottom, lessThan(divider.top));
-            final panel = find.byKey(ValueKey('wallet-card-${card.id}'));
-            final title = find.descendant(
-              of: panel,
-              matching: find.text(card.name),
-            );
+            final panel = find.byValueKey('wallet-card-${card.id}');
+            final title = panel.descendant(find.text(card.name));
             expect(number.top, greaterThan(tester.getBottomLeft(title).dy));
             expect(
               tester
-                  .widget<Text>(
-                    find.byKey(ValueKey('wallet-number-${card.id}')),
-                  )
+                  .widget<Text>(find.byValueKey('wallet-number-${card.id}'))
                   .style!
                   .fontSize,
               lessThan(tester.widget<Text>(title).style!.fontSize!),
             );
-            final metadata = find.descendant(
-              of: panel,
-              matching: find.text('${card.city} · ${card.type}'),
+            final metadata = panel.descendant(
+              find.text('${card.city} · ${card.type}'),
             );
-            final when = find.descendant(
-              of: panel,
-              matching: find.text('最近读取 ${card.readDateLabel}'),
+            final when = panel.descendant(
+              find.text('最近读取 ${card.readDateLabel}'),
             );
             expect(metadata, findsOneWidget);
             expect(when, findsOneWidget);
@@ -494,49 +447,32 @@ void main() {
             expect(tester.widget<Text>(when).style?.fontSize, 11);
             expect(tester.getTopLeft(metadata).dy, greaterThan(divider.bottom));
             expect(tester.getTopLeft(when).dy, greaterThan(divider.bottom));
-            final tail = find.descendant(
-              of: panel,
-              matching: find.text('尾号 ${card.tail}'),
-            );
+            final tail = panel.descendant(find.text('尾号 ${card.tail}'));
             expect(tail, findsNothing);
             expect(
               tester.getRect(metadata).center.dy,
               closeTo(tester.getRect(when).center.dy, .1),
             );
             expect(
-              find.descendant(
-                of: panel,
-                matching: find.textContaining(RegExp(r'\d{1,2}:\d{2}')),
-              ),
+              panel.descendant(find.textContaining(RegExp(r'\d{1,2}:\d{2}'))),
               findsNothing,
             );
-            expect(
-              find.descendant(of: panel, matching: find.textContaining('••••')),
-              findsNothing,
-            );
+            expect(panel.descendant(find.textContaining('••••')), findsNothing);
             expect(find.textContaining('交联'), findsNothing);
             final label = tester.widget<Text>(
-              find.byKey(ValueKey('wallet-currency-${card.id}')),
+              find.byValueKey('wallet-currency-${card.id}'),
             );
             final value = GalleryBalancePresentation.parse(
               card.balance(c.includeOverdraft),
               currencyCode: card.currency?.name.toUpperCase(),
             );
             expect(label.data, value.currencyLabel);
-            expect(
-              find.byKey(ValueKey('card-thumbnail-${card.id}')),
-              findsNothing,
-            );
-            final item = tester.getRect(
-              find.byKey(ValueKey('wallet-card-${card.id}')),
-            );
+            expect(find.byValueKey('card-thumbnail-${card.id}'), findsNothing);
+            final item = tester.rectByValueKey('wallet-card-${card.id}');
             expect(item.contains(number.center), isTrue);
-            final footer = find.byKey(ValueKey('wallet-footer-${card.id}'));
+            final footer = find.byValueKey('wallet-footer-${card.id}');
             expect(item.contains(tester.getRect(footer).center), isTrue);
-            final scroll = find.descendant(
-              of: footer,
-              matching: find.byType(Scrollable),
-            );
+            final scroll = footer.descendant(find.byType(Scrollable));
             final position = tester.state<ScrollableState>(scroll).position;
             position.jumpTo(position.maxScrollExtent);
             await tester.pump();
@@ -562,41 +498,32 @@ void main() {
       c.current.saved = true;
       c.navigate(GalleryPage.cards);
       await mount(tester);
-      final group = find.byKey(const ValueKey('main-action-group'));
+      final group = find.byValueKey('main-action-group');
       final tokens = Theme.of(tester.element(group))
           .extension<GalleryTokens>()!;
       expect(
         (tester.widget<DecoratedBox>(group).decoration as BoxDecoration).color,
         tokens.surface2,
       );
-      expect(
-        find.descendant(of: group, matching: find.byType(VerticalDivider)),
-        findsNothing,
-      );
+      expect(group.descendant(find.byType(VerticalDivider)), findsNothing);
       c.navigate(GalleryPage.expert);
       await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: group, matching: find.byType(VerticalDivider)),
-        findsOneWidget,
-      );
+      expect(group.descendant(find.byType(VerticalDivider)), findsOneWidget);
       c.navigate(GalleryPage.cards);
       await tester.pumpAndSettle();
       for (final card in c.savedCards) {
         final item = tester.widget<Container>(
-          find.byKey(ValueKey('wallet-card-${card.id}')),
+          find.byValueKey('wallet-card-${card.id}'),
         );
         final decoration = item.decoration as BoxDecoration;
         expect(decoration.color, tokens.surface);
         expect(decoration.border, isNotNull);
-        final badge = find.byKey(ValueKey('wallet-badge-${card.id}'));
+        final badge = find.byValueKey('wallet-badge-${card.id}');
         expect(tester.getSize(badge), const Size(48, 56));
-        expect(
-          find.descendant(of: badge, matching: find.byType(DecoratedBox)),
-          findsNothing,
-        );
+        expect(badge.descendant(find.byType(DecoratedBox)), findsNothing);
         for (final application in card.applications) {
           final brand = application == 'tu' ? 'tunion' : application;
-          final logo = find.byKey(ValueKey('wallet-$brand-${card.id}'));
+          final logo = find.byValueKey('wallet-$brand-${card.id}');
           if (brand == 'cu') {
             final image = tester.widget<Image>(logo);
             expect(
@@ -613,13 +540,11 @@ void main() {
             expect(svg.colorFilter, isNull);
           }
         }
-        expect(find.byKey(ValueKey('wallet-drag-${card.id}')), findsOneWidget);
+        expect(find.byValueKey('wallet-drag-${card.id}'), findsOneWidget);
         expect(find.byTooltip('${card.name} 管理'), findsNothing);
       }
-      await tester.tap(find.byKey(const ValueKey('wallet-card-shenzhen')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('深圳通 管理'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('wallet-card-shenzhen'));
+      await tester.tapAndSettle(find.byTooltip('深圳通 管理'));
       expect(c.page, GalleryPage.detail);
       expect(c.selectedCard.id, 'shenzhen');
       expect(c.overlay, GalleryOverlay.cardMenu);
@@ -631,8 +556,7 @@ void main() {
       expect(find.byTooltip('导出卡片记录'), findsNothing);
       c.navigate(GalleryPage.expert);
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('导出卡片记录'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byTooltip('导出卡片记录'));
       expect(c.overlay, GalleryOverlay.export);
     },
   );
@@ -644,8 +568,8 @@ void main() {
     c.current.name = '自定义通勤卡';
     c.navigate(GalleryPage.cards);
     await mount(tester);
-    final tu = find.byKey(const ValueKey('wallet-tunion-shanghai'));
-    final cu = find.byKey(const ValueKey('wallet-cu-shanghai'));
+    final tu = find.byValueKey('wallet-tunion-shanghai');
+    final cu = find.byValueKey('wallet-cu-shanghai');
     expect(tester.getBottomLeft(tu).dy, lessThan(tester.getTopLeft(cu).dy));
     expect(c.current.applications, ['tu', 'cu']);
     final generic = GalleryCard.fromJson({
@@ -657,18 +581,9 @@ void main() {
     });
     c.update(() => c.cards.add(generic));
     await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('wallet-contactless-unidentified')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey('wallet-suica-unidentified')),
-      findsNothing,
-    );
-    expect(
-      find.byKey(const ValueKey('wallet-octopus-unidentified')),
-      findsNothing,
-    );
+    expect(find.byValueKey('wallet-contactless-unidentified'), findsOneWidget);
+    expect(find.byValueKey('wallet-suica-unidentified'), findsNothing);
+    expect(find.byValueKey('wallet-octopus-unidentified'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -715,10 +630,8 @@ void main() {
       c.navigate(GalleryPage.home);
       await mount(tester);
 
-      final tu = find.byKey(const ValueKey('face-tunion-shenzhen-dual'));
-      final shenzhenLogo = find.byKey(
-        const ValueKey('face-shenzhen-tong-shenzhen-dual'),
-      );
+      final tu = find.byValueKey('face-tunion-shenzhen-dual');
+      final shenzhenLogo = find.byValueKey('face-shenzhen-tong-shenzhen-dual');
       expect(tu, findsOneWidget);
       expect(shenzhenLogo, findsOneWidget);
       expect(
@@ -729,25 +642,17 @@ void main() {
         tester.widget<Image>(shenzhenLogo).image,
         const AssetImage('assets/gallery/shenzhen-tong-logo.png'),
       );
-      expect(
-        find.byKey(const ValueKey('face-lingnan-tong-shenzhen-dual')),
-        findsNothing,
-      );
+      expect(find.byValueKey('face-lingnan-tong-shenzhen-dual'), findsNothing);
 
       c.navigate(GalleryPage.cards);
       await tester.pumpAndSettle();
-      final lingnanLogo = find.byKey(
-        const ValueKey('wallet-lingnan-tong-lingnan-single'),
-      );
+      final lingnanLogo = find.byValueKey('wallet-lingnan-tong-lingnan-single');
       expect(lingnanLogo, findsOneWidget);
       expect(
         tester.widget<Image>(lingnanLogo).image,
         const AssetImage('assets/gallery/lingnan-tong-logo.png'),
       );
-      expect(
-        find.byKey(const ValueKey('wallet-tunion-lingnan-single')),
-        findsNothing,
-      );
+      expect(find.byValueKey('wallet-tunion-lingnan-single'), findsNothing);
       c.openCard(lingnan);
       await tester.pumpAndSettle();
       expect(find.text('LNP 3104 8700 0000 0001'), findsOneWidget);
@@ -782,20 +687,12 @@ void main() {
               'Card layout did not settle for $width / $scale / $balance: $error',
             );
           }
-          final face = tester.getRect(
-            find.byKey(const ValueKey('card-face-shanghai')),
-          );
-          final title = tester.getRect(
-            find.byKey(const ValueKey('face-title-shanghai')),
-          );
-          final number = tester.getRect(
-            find.byKey(const ValueKey('face-card-number-shanghai')),
-          );
+          final face = tester.rectByValueKey('card-face-shanghai');
+          final title = tester.rectByValueKey('face-title-shanghai');
+          final number = tester.rectByValueKey('face-card-number-shanghai');
           final amount = tester.getRect(
-            find.byKey(
-              ValueKey(
-                'face-${balance == '—' ? 'unknown' : 'number'}-shanghai',
-              ),
+            find.byValueKey(
+              'face-${balance == '—' ? 'unknown' : 'number'}-shanghai',
             ),
           );
           for (final field in [title, number, amount]) {
@@ -812,10 +709,7 @@ void main() {
           expect(find.text('当前余额'), findsNothing);
           expect(find.textContaining('最近读取'), findsNothing);
           if (balance == '—') {
-            expect(
-              find.byKey(const ValueKey('face-currency-shanghai')),
-              findsNothing,
-            );
+            expect(find.byValueKey('face-currency-shanghai'), findsNothing);
           } else {
             expect(find.text('CN ¥'), findsOneWidget);
           }

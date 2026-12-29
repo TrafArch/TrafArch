@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 
 import 'nfc_models.dart';
 
+const _nfc = MethodChannel('transit_card_analyzer/nfc');
+
 enum NfcAdapterState { enabled, disabled, unavailable }
 
 bool supportsForegroundReading(NfcChannel channel) =>
@@ -24,8 +26,7 @@ Stream<NfcAdapterState> watchNfcAdapterState() {
 Future<bool?> getFelicaReaderSupport({bool? isAndroid}) async {
   if (!(isAndroid ?? Platform.isAndroid)) return null;
   try {
-    return await const MethodChannel('transit_card_analyzer/nfc')
-        .invokeMethod<bool>('getFelicaReaderSupport');
+    return await _nfc.invokeMethod<bool>('getFelicaReaderSupport');
   } on PlatformException {
     return null;
   } on MissingPluginException {
@@ -65,7 +66,10 @@ abstract interface class NfcProbeChannel implements SessionNfcChannel {
 /// Passive discovery owns a normal session, but does not start a logical read
 /// (or replace the displayed result) until a tag arrives.
 abstract interface class ForegroundNfcChannel implements SessionNfcChannel {
-  Future<NfcScanResult> waitForTag(String sessionId, {bool silentRetry = false});
+  Future<NfcScanResult> waitForTag(
+    String sessionId, {
+    bool silentRetry = false,
+  });
 }
 
 class MethodChannelNfcChannel implements NfcProbeChannel, ForegroundNfcChannel {
@@ -100,58 +104,62 @@ class MethodChannelNfcChannel implements NfcProbeChannel, ForegroundNfcChannel {
     return raw == null ? null : NfcScanResult.fromMap(raw);
   }
 
-  static const _channel = MethodChannel('transit_card_analyzer/nfc');
-
   const MethodChannelNfcChannel();
 
   @override
-  Future<NfcScanResult?> scanSession(String sessionId) async {
-    final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('scanOnce', {
-      'sessionId': sessionId,
-    });
+  Future<NfcScanResult?> scanSession(String sessionId) => _scan(sessionId);
+
+  @override
+  Future<NfcScanResult?> scanOnce() => _scan(null);
+
+  Future<NfcScanResult?> _scan(String? sessionId) async {
+    final raw = await _nfc.invokeMethod<Map<dynamic, dynamic>>(
+      'scanOnce',
+      sessionId == null ? null : {'sessionId': sessionId},
+    );
     return raw == null ? null : NfcScanResult.fromMap(raw);
   }
 
   @override
-  Future<void> closeSession(String sessionId) async {
-    await _channel
-        .invokeMethod('stopScan', {'sessionId': sessionId})
-        .timeout(const Duration(seconds: 12));
-  }
+  Future<void> closeSession(String sessionId) => _stop(sessionId);
 
   @override
-  Future<List<int>> exchangeSession(String sessionId, List<int> apdu) async {
-    final raw = await _channel.invokeMethod<List<dynamic>>('transceive', {
-      'sessionId': sessionId,
-      'apdu': apdu.toList(),
-    });
-    return raw?.map((e) => (e as num).toInt() & 0xFF).toList() ?? const [];
-  }
+  Future<void> stopScan() => _stop(null);
 
-  @override
-  Future<NfcScanResult?> scanOnce() async {
-    final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('scanOnce');
-    return raw == null ? null : NfcScanResult.fromMap(raw);
-  }
-
-  @override
-  Future<void> stopScan() async {
+  Future<void> _stop(String? sessionId) async {
     // Native reports failed retirement after ten seconds. The fallback must
     // exceed that deadline and propagate failure instead of pretending success.
-    await _channel
-        .invokeMethod('stopScan')
+    await _nfc
+        .invokeMethod(
+          'stopScan',
+          sessionId == null ? null : {'sessionId': sessionId},
+        )
         .timeout(const Duration(seconds: 12));
   }
 
   @override
-  Future<List<int>> transceive(List<int> apdu) async {
-    // 保留普通 List<int> 的旧调用格式；原生同时支持 ByteArray。
-    final raw = await _channel.invokeMethod<List<dynamic>>(
-      'transceive',
-      apdu is Uint8List ? apdu.toList() : apdu,
-    );
-    // 兼容两种原生返回形态：ByteArray（Uint8List，0~255）或 List<Byte>（-128~127）。
-    // 统一 & 0xFF 归一化为无符号字节，防止 SW1SW2 判断与解析出错。
-    return raw?.map((e) => (e as num).toInt() & 0xFF).toList() ?? const [];
-  }
+  Future<List<int>> exchangeSession(String sessionId, List<int> apdu) =>
+      exchangeNfcBytes(apdu, sessionId: sessionId);
+
+  @override
+  Future<List<int>> transceive(List<int> apdu) => exchangeNfcBytes(apdu);
+}
+
+/// ISO-DEP 与 NFC-F 共用原生连接，按传输方式保留不同的方法名和会话参数键。
+Future<List<int>> exchangeNfcBytes(
+  List<int> bytes, {
+  String? sessionId,
+  bool felica = false,
+}) async {
+  // 旧调用传普通 List<int>，将 Uint8List 转为 List，避免编码成 ByteArray。
+  // 带会话的调用始终复制输入并放入参数表。
+  final payload = sessionId == null
+      ? (bytes is Uint8List ? bytes.toList() : bytes)
+      : {'sessionId': sessionId, (felica ? 'frame' : 'apdu'): bytes.toList()};
+  final raw = await _nfc.invokeMethod<List<dynamic>>(
+    felica ? 'transceiveFelica' : 'transceive',
+    payload,
+  );
+  // 兼容 ByteArray（Uint8List，0~255）与 List<Byte>（-128~127），避免状态字误判。
+  return raw?.map((e) => (e as num).toInt() & 0xFF).toList() ?? const [];
 }

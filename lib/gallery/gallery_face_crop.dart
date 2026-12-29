@@ -398,55 +398,42 @@ extension _GalleryFaceCropper on _GalleryViewState {
                         : math.min(available * .9, available - gap),
                   ),
                 ),
-                child: FocusScope(
-                  autofocus: true,
-                  child: Focus(
-                    autofocus: true,
-                    skipTraversal: true,
-                    onKeyEvent: (_, event) {
-                      if (event is KeyDownEvent &&
-                          event.logicalKey == LogicalKeyboardKey.escape) {
-                        c.back();
-                        return KeyEventResult.handled;
-                      }
-                      return KeyEventResult.ignored;
-                    },
-                    child: FocusTraversalGroup(
-                      child: Semantics(
-                        scopesRoute: true,
-                        namesRoute: true,
-                        label: cropping ? '调整图片' : '更换卡面',
-                        explicitChildNodes: true,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
+                child: _overlayFocus(
+                  child: FocusTraversalGroup(
+                    child: Semantics(
+                      scopesRoute: true,
+                      namesRoute: true,
+                      label: cropping ? '调整图片' : '更换卡面',
+                      explicitChildNodes: true,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: const BorderRadius.vertical(
+                            top: Radius.circular(24),
+                          ),
+                          boxShadow: t.shadows(GalleryElevation.modal),
+                        ),
+                        child: Material(
+                          key: const ValueKey('gallery-face-surface'),
+                          color: t.raised,
+                          shape: RoundedRectangleBorder(
+                            side: BorderSide(color: t.line),
                             borderRadius: const BorderRadius.vertical(
                               top: Radius.circular(24),
                             ),
-                            boxShadow: t.shadows(GalleryElevation.modal),
                           ),
-                          child: Material(
-                            key: const ValueKey('gallery-face-surface'),
-                            color: t.raised,
-                            shape: RoundedRectangleBorder(
-                              side: BorderSide(color: t.line),
-                              borderRadius: const BorderRadius.vertical(
-                                top: Radius.circular(24),
-                              ),
-                            ),
-                            clipBehavior: Clip.antiAlias,
-                            child: SafeArea(
-                              top: false,
-                              left: false,
-                              right: false,
-                              child: _reduceMotion
-                                  ? content
-                                  : AnimatedSize(
-                                      duration: _GalleryMotion.sheet,
-                                      curve: _GalleryMotion.curve,
-                                      alignment: Alignment.topCenter,
-                                      child: content,
-                                    ),
-                            ),
+                          clipBehavior: Clip.antiAlias,
+                          child: SafeArea(
+                            top: false,
+                            left: false,
+                            right: false,
+                            child: _reduceMotion
+                                ? content
+                                : AnimatedSize(
+                                    duration: _GalleryMotion.sheet,
+                                    curve: _GalleryMotion.curve,
+                                    alignment: Alignment.topCenter,
+                                    child: content,
+                                  ),
                           ),
                         ),
                       ),
@@ -566,11 +553,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
               if (_faceImageError case final error?) ...[
                 Semantics(
                   liveRegion: true,
-                  child: _text(
-                    error,
-                    role: GalleryTypography.caption,
-                    color: t.danger,
-                  ),
+                  child: _caption(error, color: t.danger),
                 ),
                 _gap(8),
               ],
@@ -733,50 +716,44 @@ extension _GalleryFaceCropper on _GalleryViewState {
             onTap: onTap,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      _cardBadge(card, ink, id: id),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _faceRegion(
-                              ink,
-                              _FaceField.title,
-                              _text(
-                                card.name,
-                                role: GalleryTypography.card,
-                                size: 18,
-                                height: 24 / 18,
-                                color: ink?.primary ?? t.cardTextPrimary,
-                              ),
-                            ),
-                            _gap(1),
-                            _faceRegion(
-                              ink,
-                              _FaceField.amount,
-                              _walletAmount(card, ink),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (trailing != null) ...[
-                        const SizedBox(width: 8),
+              child: _stretchColumn([
+                Row(
+                  children: [
+                    _cardBadge(card, ink, id: id),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _stretchColumn([
                         _faceRegion(
                           ink,
-                          _FaceField.handle,
-                          trailing(ink?.secondary ?? t.cardTextSecondary),
+                          _FaceField.title,
+                          _text(
+                            card.name,
+                            role: GalleryTypography.card,
+                            size: 18,
+                            height: 24 / 18,
+                            color: ink?.primary ?? t.cardTextPrimary,
+                          ),
                         ),
-                      ],
+                        _gap(1),
+                        _faceRegion(
+                          ink,
+                          _FaceField.amount,
+                          _walletAmount(card, ink),
+                        ),
+                      ]),
+                    ),
+                    if (trailing != null) ...[
+                      const SizedBox(width: 8),
+                      _faceRegion(
+                        ink,
+                        _FaceField.handle,
+                        trailing(ink?.secondary ?? t.cardTextSecondary),
+                      ),
                     ],
-                  ),
-                  _cardMetadata(card, ink, id: id),
-                ],
-              ),
+                  ],
+                ),
+                _cardMetadata(card, ink, id: id),
+              ]),
             ),
           ),
         ),

@@ -1,6 +1,3 @@
-import 'dart:io';
-
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_application_display.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
@@ -13,37 +10,38 @@ import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/reference_controller.dart';
 import 'support/tu_scenario.dart';
 
 // Exercise compact and padded keys using two synthetic endpoints.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const paths = MethodChannel('plugins.flutter.io/path_provider');
-  late Directory directory;
   late ReferenceDataController controller;
   late KnowledgeBase knowledge;
 
   setUpAll(() async {
-    directory = Directory.systemTemp.createTempSync('trafarch-chongqing-');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => directory.path);
-    controller = ReferenceDataController(
-      stationScenario((data) {
+    controller = await openTestReference(
+      'trafarch-chongqing-',
+      () => stationScenario((data) {
         data.add('6900', '69001801', 'M0.e0.a', '18号线', '甲站', prefix: '690018');
         data.add('6900', '69001810', 'M0.e0.a', '18号线', '乙站');
       }),
     );
-    await controller.initialize();
     knowledge = controller.knowledge!;
     expect(knowledge.loadIssues, isEmpty);
   });
 
-  tearDownAll(() {
-    controller.dispose();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, null);
-    directory.deleteSync(recursive: true);
-  });
+  StationMatch resolve(String field, {int? appType = 1}) =>
+      controller.resolveCycleStationMatch('6900', field, appType: appType);
+
+  void expectLineOnly(StationMatch match, String field) {
+    expect(match.lineName, '18号线');
+    expect(match.stationName ?? '', isEmpty);
+    expect(match.entry?.sourceKey, '690018');
+    final captured = captureProcessDisplay(knowledge, _record(field));
+    expect(captured['line'], '18号线');
+    expect(captured.containsKey('station'), isFalse);
+  }
 
   for (final (field, key, station) in [
     ('18010000000000', '69001801', '甲站'),
@@ -53,11 +51,7 @@ void main() {
     ('00180001000000', '69001801', '甲站'),
   ]) {
     test('Chongqing 18 resolver completes synthetic $field', () {
-      final match = controller.resolveCycleStationMatch(
-        '6900',
-        field,
-        appType: 1,
-      );
+      final match = resolve(field);
       expect(match.confidence, StationMatchConfidence.exact);
       expect(match.lineName, '18号线');
       expect(match.stationName, station);
@@ -87,46 +81,24 @@ void main() {
 
   test('unknown and absent stations retain only the proven line prefix', () {
     for (final field in ['1800FF00000000', '18000000000000']) {
-      final match = controller.resolveCycleStationMatch(
-        '6900',
-        field,
-        appType: 1,
-      );
+      final match = resolve(field);
       expect(match.confidence, StationMatchConfidence.exact);
-      expect(match.lineName, '18号线');
-      expect(match.stationName ?? '', isEmpty);
-      expect(match.entry?.sourceKey, '690018');
-      final captured = captureProcessDisplay(knowledge, _record(field));
-      expect(captured['line'], '18号线');
-      expect(captured.containsKey('station'), isFalse);
+      expectLineOnly(match, field);
     }
   });
 
   for (final field in ['18990100000000', '18000101000000']) {
     test('non-padding bytes cannot become a known station: $field', () {
-      final match = controller.resolveCycleStationMatch(
-        '6900',
-        field,
-        appType: 1,
-      );
+      final match = resolve(field);
       // In the first field the compact station is unknown 99; later 01 is
       // not station evidence. In the second, 0101 cannot be truncated to 01.
-      expect(match.lineName, '18号线');
-      expect(match.stationName ?? '', isEmpty);
-      expect(match.entry?.sourceKey, '690018');
-      final captured = captureProcessDisplay(knowledge, _record(field));
-      expect(captured['line'], '18号线');
-      expect(captured.containsKey('station'), isFalse);
+      expectLineOnly(match, field);
     });
   }
 
   test('non-rail classifications cannot complete a Chongqing rail station', () {
     for (final appType in [null, 0, 2, 0xFE]) {
-      final match = controller.resolveCycleStationMatch(
-        '6900',
-        '18000100000000',
-        appType: appType,
-      );
+      final match = resolve('18000100000000', appType: appType);
       expect(match.isUnmatched, isTrue);
       if (appType != null) {
         final captured = captureProcessDisplay(

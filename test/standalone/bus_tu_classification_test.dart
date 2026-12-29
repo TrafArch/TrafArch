@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../standalone/bus_tu/bus_tu_classification.dart';
+import '../support/hex_fixture.dart';
 
 void main() {
   int? classify(
@@ -14,21 +15,12 @@ void main() {
     int byte25 = 0,
   }) {
     final raw = List<int>.filled(48, 0);
-    void writeHex(int start, String value) {
-      for (var offset = 0; offset < value.length; offset += 2) {
-        raw[start + offset ~/ 2] = int.parse(
-          value.substring(offset, offset + 2),
-          radix: 16,
-        );
-      }
-    }
-
     raw[0] = transactionType;
     raw[9] = subtype;
     raw[25] = byte25;
-    writeHex(1, terminal);
-    writeHex(10, line);
-    writeHex(34, area);
+    raw.setAll(1, fromHex(terminal));
+    raw.setAll(10, fromHex(line));
+    raw.setAll(34, fromHex(area));
     return classifyTuBusRecord(cityCode: city, raw: raw, amountCents: amount);
   }
 

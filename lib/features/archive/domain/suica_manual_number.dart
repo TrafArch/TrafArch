@@ -13,10 +13,9 @@ String? normalizeSuicaManualNumber(String? input) {
 }
 
 class SuicaManualNumber {
-  const SuicaManualNumber._(this.value, this.updatedAt);
+  const SuicaManualNumber._(this.value);
 
   final String value;
-  final int updatedAt;
 
   String get formatted =>
       '${value.substring(0, 5)} ${value.substring(5, 9)} '
@@ -44,9 +43,7 @@ class SuicaManualNumber {
   /// displayed as an observed or user-confirmed printed card number.
   static SuicaManualNumber? fromJson(Object? json) {
     if (!isSupportedJson(json)) return null;
-    final fields = json as Map;
-    final value = fields['value'];
-    if (value is! String) return null;
-    return SuicaManualNumber._(value, fields['updatedAt'] as int);
+    final value = (json as Map)['value'];
+    return value is String ? SuicaManualNumber._(value) : null;
   }
 }

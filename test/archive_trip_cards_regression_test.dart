@@ -5,7 +5,6 @@ import 'package:transit_card_analyzer/features/archive/application/card_records_
 import 'package:transit_card_analyzer/features/archive/presentation/archive_record_presenter.dart';
 
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
@@ -13,6 +12,7 @@ import 'package:transit_card_analyzer/features/archive/data/card_repository.dart
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 
+import 'support/archive_captures.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -52,15 +52,10 @@ void main() {
             fields: Map<String, dynamic>.from(
               kind == ArchiveRecordKind.transaction ? fields : process,
             ),
-            context: const ArchiveContext(
-              currencyCode: 'CNY',
-              minorUnitDigits: 2,
-            ),
+            context: cnyContext,
             sources: const [],
           );
-          final info = presentArchiveTrips([
-            record,
-          ], onDiagnostics: (_) {}).entries.single.info;
+          final info = presentRecordsOnly([record]).entries.single.info;
           expect(info.subText, '记录余额 ${record.context.formatAmount(expected)}');
           expect(
             info.fields.where((f) => f.$1 == '记录余额').single.$2,
@@ -101,9 +96,10 @@ void main() {
     expect(archiveRecordBalanceFen(computedRecord), 9000);
     expect(archiveRecordBalanceIsRecorded(computedRecord), isFalse);
     expect(archiveRecordText(computedRecord), contains('交易后余额 ¥ 90.00'));
-    final computedInfo = presentArchiveTrips([
-      computedRecord,
-    ], onDiagnostics: (_) {}).entries.single.info;
+    final computedInfo = presentRecordsOnly([computedRecord])
+        .entries
+        .single
+        .info;
     expect(computedInfo.fields, contains(('交易后余额', '¥ 90.00')));
     expect(computedInfo.subText, '交易后余额 ¥ 90.00');
 
@@ -164,9 +160,7 @@ void main() {
       expect(archiveRecordBalanceFen(record), isNull);
       expect(archiveRecordBalanceIsRecorded(record), isFalse);
       expect(archiveRecordText(record), isNot(contains('余额')));
-      final info = presentArchiveTrips([
-        record,
-      ], onDiagnostics: (_) {}).entries.single.info;
+      final info = presentRecordsOnly([record]).entries.single.info;
       expect(info.subText ?? '', isNot(contains('余额')));
       expect(info.fields.where((f) => f.$1.contains('余额')), isEmpty);
       final exported = buildArchiveHistoryExport([history]);
@@ -268,17 +262,14 @@ void main() {
         fields.remove('entryTime');
         fields.remove('exitTime');
       }
-      final entries = presentArchiveTrips([
+      final entries = presentRecordsOnly([
         ArchiveHistoryRecord(
           kind: ArchiveRecordKind.rail,
           fields: fields,
-          context: const ArchiveContext(
-            currencyCode: 'CNY',
-            minorUnitDigits: 2,
-          ),
+          context: cnyContext,
           sources: const [],
         ),
-      ], onDiagnostics: (_) {}).entries;
+      ]).entries;
       expect(
         entries.where((e) => e.info.subText != null).length,
         hasTimes ? 1 : 0,
@@ -359,9 +350,6 @@ Map<String, Object?> _snapshot({
   List<Object?> rails = const [],
   List<Object?> buses = const [],
   List<Object?> cycle = const [],
-  String currency = 'HKD',
-  int digits = 2,
-  String marker = 'first capture',
 }) => {
   'v': 3,
   'parseVersion': 1,
@@ -369,8 +357,8 @@ Map<String, Object?> _snapshot({
   'context': {
     'systemId': 'TU',
     'applicationId': 'wallet-01',
-    'currencyCode': currency,
-    'minorUnitDigits': digits,
+    'currencyCode': 'HKD',
+    'minorUnitDigits': 2,
     'timeZoneOffsetMinutes': 480,
     'clockBasis': 'card-civil',
   },
@@ -380,7 +368,7 @@ Map<String, Object?> _snapshot({
   'cycle': cycle,
   'rawEvidence': [],
   'recordProvenance': {},
-  'captureMarker': marker,
+  'captureMarker': 'first capture',
 };
 
 Future<String> _save(

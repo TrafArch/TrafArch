@@ -95,6 +95,11 @@ class CjField {
   };
 }
 
+List<String> _fieldErrors(List<CjField> fields) => [
+  for (final f in fields)
+    if (f.error != null) '${f.name}：${f.error}',
+];
+
 /// City Union 文件解析结果的统一视图：[CityUnionFileParser] 按 SFI 分发后
 /// 返回本接口，展示层只依赖本接口渲染原始值、解码值与异常信息。
 abstract interface class CityUnionFileView {
@@ -259,11 +264,9 @@ class CjT331PublicInfo implements CityUnionFileView {
     String part(int start) => hex.substring(start * 2, 40);
     final decimal = int.parse(part(16), radix: 16).toString().padLeft(10, '0');
     switch (city) {
-      case 1160:
-      case 2253:
+      case 1160 || 2253:
         return hex.substring(30, 32) + decimal;
-      case 2000:
-      case 2140:
+      case 2000 || 2140:
         final reversed = [
           for (var i = 8; i >= 0; i -= 2) decimal.substring(i, i + 2),
         ].join();
@@ -274,15 +277,9 @@ class CjT331PublicInfo implements CityUnionFileView {
           sum += i.isOdd ? doubled[digit] : digit;
         }
         return '${(10 - sum % 10) % 10}$reversed';
-      case 2153:
-      case 3000:
-      case 3100:
-      case 3120:
-      case 3150:
-      case 3500:
+      case 2153 || 3000 || 3100 || 3120 || 3150 || 3500:
         return part(12);
-      case 2300:
-      case 5240:
+      case 2300 || 5240:
         return part(16);
       case 3250:
         return part(10);
@@ -324,10 +321,7 @@ class CjT331PublicInfo implements CityUnionFileView {
   }
 
   @override
-  List<String> get errors => [
-    for (final f in fields)
-      if (f.error != null) '${f.name}：${f.error}',
-  ];
+  List<String> get errors => _fieldErrors(fields);
 
   @override
   Map<String, dynamic> toJson() => {
@@ -359,15 +353,15 @@ String _consumptionTypeLabel(int type) => switch (type) {
   _ => '未知类型',
 };
 
-abstract class _CjT331ConsumptionRecord implements CityUnionWalletTransaction {
-  /// 字节01-02：电子钱包消费交易序号（HEX 大端解码值）。
+abstract class _CjT331WalletRecord implements CityUnionWalletTransaction {
+  /// 字节01-02：电子钱包交易序号（HEX 大端解码值）。
   @override
   final int sequence;
 
   /// 字节01-02：交易序号 HEX 原始值（4 位大写，如 "0001"）。
   final String sequenceHex;
 
-  /// 字节03-05：预留字段（连续大写 HEX；表 7、表 8 未定义内容，原样保留）。
+  /// 字节03-05：预留字段（连续大写 HEX；表 7 至表 9 未定义内容，原样保留）。
   final String reservedHex;
 
   /// 字节06-09：交易金额 HEX 大端解码值（金额单位未定义，不换算）。
@@ -378,7 +372,7 @@ abstract class _CjT331ConsumptionRecord implements CityUnionWalletTransaction {
   @override
   final String amountHex;
 
-  /// 字节10：交易类型原始值（0x06 消费 / 0x09 复合消费）。
+  /// 字节10：交易类型原始值（0x02 充值 / 0x06 消费 / 0x09 复合消费）。
   @override
   final int transactionType;
 
@@ -410,7 +404,7 @@ abstract class _CjT331ConsumptionRecord implements CityUnionWalletTransaction {
   /// Actual selected file, retained separately from its transaction role.
   final int sourceSfi;
 
-  const _CjT331ConsumptionRecord({
+  const _CjT331WalletRecord({
     this.recordNumber,
     required this.sourceSfi,
     required this.sequence,
@@ -432,15 +426,12 @@ abstract class _CjT331ConsumptionRecord implements CityUnionWalletTransaction {
   /// 交易类型 HEX 原始值（如 "06"）。
   String get transactionTypeHex => CityUnionCodec.hexByte(transactionType);
 
-  /// 交易类型名称：06 消费 / 09 复合消费 / 其他未知类型。
+  /// 表 7 和表 8 的交易类型；表 9 在充值记录中单独解释。
   @override
   String get transactionTypeName => _consumptionTypeLabel(transactionType);
 
   @override
-  List<String> get errors => [
-    for (final f in fields)
-      if (f.error != null) '${f.name}：${f.error}',
-  ];
+  List<String> get errors => _fieldErrors(fields);
 
   @override
   Map<String, dynamic> toJson() => {
@@ -456,6 +447,8 @@ abstract class _CjT331ConsumptionRecord implements CityUnionWalletTransaction {
     'amountHex': amountHex,
     'transactionType': transactionTypeHex,
     'transactionTypeName': transactionTypeName,
+    if (this case CjT331WalletRecharge(:final isRecharge))
+      'isRecharge': isRecharge,
     'terminalNumber': terminalNumber,
     'transactionDate': transactionDate,
     'transactionTime': transactionTime,
@@ -486,9 +479,7 @@ abstract class _CjT331ConsumptionRecord implements CityUnionWalletTransaction {
 /// 而非 HEX（必须保留 12 位数字前导零）。BCD / 日期 / 时间非法时类型化
 /// 字段为 null（日期 / 时间非法保留 BCD 数字串），异常标记在 [fields]
 /// 对应条目上，其他字段照常解析。
-class CjT331WalletOfflineTransaction extends _CjT331ConsumptionRecord {
-  static String transactionTypeLabel(int type) => _consumptionTypeLabel(type);
-
+class CjT331WalletOfflineTransaction extends _CjT331WalletRecord {
   const CjT331WalletOfflineTransaction({
     super.recordNumber,
     super.sourceSfi = CityUnionFileIds.walletOfflineTransaction,
@@ -533,7 +524,7 @@ class CjT331WalletOfflineTransaction extends _CjT331ConsumptionRecord {
 /// 而非 HEX（必须保留 12 位数字前导零）。BCD / 日期 / 时间非法时类型化
 /// 字段为 null（日期 / 时间非法保留 BCD 数字串），异常标记在 [fields]
 /// 对应条目上，其他字段照常解析。
-class CjT331WalletLocalConsumption extends _CjT331ConsumptionRecord {
+class CjT331WalletLocalConsumption extends _CjT331WalletRecord {
   static String transactionTypeLabel(int type) => _consumptionTypeLabel(type);
 
   const CjT331WalletLocalConsumption({
@@ -579,87 +570,31 @@ class CjT331WalletLocalConsumption extends _CjT331ConsumptionRecord {
 /// 而非 HEX（必须保留 12 位数字前导零）。BCD / 日期 / 时间非法时类型化
 /// 字段为 null（日期 / 时间非法保留 BCD 数字串），异常标记在 [fields]
 /// 对应条目上，其他字段照常解析。
-class CjT331WalletRecharge implements CityUnionWalletTransaction {
-  /// 字节01-02：电子钱包充值交易序号（HEX 大端解码值）。
-  @override
-  final int sequence;
-
-  /// 字节01-02：充值交易序号 HEX 原始值（4 位大写，如 "0001"）。
-  final String sequenceHex;
-
-  /// 字节03-05：预留字段（连续大写 HEX；表 9 未定义内容，原样保留）。
-  final String reservedHex;
-
-  /// 字节06-09：交易金额 HEX 大端解码值（金额单位未定义，不换算）。
-  @override
-  final int amountRaw;
-
-  /// 字节06-09：交易金额 HEX 原始值（8 位大写，如 "000003E8"）。
-  @override
-  final String amountHex;
-
-  /// 字节10：交易类型原始值（0x02 充值）。
-  @override
-  final int transactionType;
-
-  /// 字节11-16：交易终端编号（BCD 12 位数字，保留前导零）；
-  /// BCD 非法时为 null。
-  @override
-  final String? terminalNumber;
-
-  /// 字节17-20：交易日期（BCD）；合法时为 "YYYY-MM-DD"，日期非法时
-  /// 保留 BCD 数字串并标记异常（不猜测修正），BCD 非法时为 null。
-  @override
-  final String? transactionDate;
-
-  /// 字节21-23：交易时间（BCD）；合法时为 "HH:MM:SS"，时刻非法时
-  /// 保留 BCD 数字串并标记异常（不猜测修正），BCD 非法时为 null。
-  @override
-  final String? transactionTime;
-
-  @override
-  final List<CjField> fields;
-
-  @override
-  final String rawHex;
-
-  /// Actual READ RECORD position; independent of the card transaction counter.
-  @override
-  final int? recordNumber;
-
-  /// Actual selected file, retained separately from its transaction role.
-  final int sourceSfi;
-
-  @override
-  CityUnionTransactionKind get kind => CityUnionTransactionKind.recharge;
-
+class CjT331WalletRecharge extends _CjT331WalletRecord {
   const CjT331WalletRecharge({
-    this.recordNumber,
-    this.sourceSfi = CityUnionFileIds.walletRecharge,
-    required this.sequence,
-    required this.sequenceHex,
-    required this.reservedHex,
-    required this.amountRaw,
-    required this.amountHex,
-    required this.transactionType,
-    this.terminalNumber,
-    this.transactionDate,
-    this.transactionTime,
-    required this.fields,
-    required this.rawHex,
+    super.recordNumber,
+    super.sourceSfi = CityUnionFileIds.walletRecharge,
+    required super.sequence,
+    required super.sequenceHex,
+    required super.reservedHex,
+    required super.amountRaw,
+    required super.amountHex,
+    required super.transactionType,
+    super.terminalNumber,
+    super.transactionDate,
+    super.transactionTime,
+    required super.fields,
+    required super.rawHex,
   });
 
   @override
-  int get sfi => sourceSfi;
+  CityUnionTransactionKind get kind => CityUnionTransactionKind.recharge;
 
   @override
   String get fileLabel => '电子钱包充值交易明细记录文件';
 
   /// 是否为充值交易（表 9 规定 0x02 为充值）。
   bool get isRecharge => transactionType == 0x02;
-
-  /// 交易类型 HEX 原始值（如 "02"）。
-  String get transactionTypeHex => CityUnionCodec.hexByte(transactionType);
 
   /// 交易类型名称：02 充值 / 其他未知类型（保留原始记录便于排查）。
   @override
@@ -669,35 +604,6 @@ class CjT331WalletRecharge implements CityUnionWalletTransaction {
   static String transactionTypeLabel(int type) => switch (type) {
     0x02 => '充值',
     _ => '未知类型',
-  };
-
-  @override
-  List<String> get errors => [
-    for (final f in fields)
-      if (f.error != null) '${f.name}：${f.error}',
-  ];
-
-  @override
-  Map<String, dynamic> toJson() => {
-    'sfi': CityUnionCodec.sfiLabel(sfi),
-    'recordNumber': recordNumber,
-    'recordKind': kind.name,
-    'terminalHex': terminalHex,
-    'fileLabel': fileLabel,
-    'sequence': sequence,
-    'sequenceHex': sequenceHex,
-    'reservedHex': reservedHex,
-    'amountRaw': amountRaw,
-    'amountHex': amountHex,
-    'transactionType': transactionTypeHex,
-    'transactionTypeName': transactionTypeName,
-    'isRecharge': isRecharge,
-    'terminalNumber': terminalNumber,
-    'transactionDate': transactionDate,
-    'transactionTime': transactionTime,
-    'rawHex': rawHex,
-    'errors': errors,
-    'fields': [for (final f in fields) f.toJson()],
   };
 }
 

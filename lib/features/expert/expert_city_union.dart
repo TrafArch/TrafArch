@@ -37,16 +37,6 @@ class ExpertCuFile extends ExpertCuFileHeader {
   const ExpertCuFile(super.sfi, super.slot, super.kind, this.rows);
   final List<List<String>> rows;
 
-  factory ExpertCuFile.live(CityUnionFileView file, String? station) {
-    final header = ExpertCuFileHeader.live(file);
-    return ExpertCuFile(
-      header.sfi,
-      header.slot,
-      header.kind,
-      liveRows(file, station),
-    );
-  }
-
   static List<List<String>> liveRows(CityUnionFileView file, String? station) =>
       [
         if (file.fields.isEmpty)
