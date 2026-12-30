@@ -5,35 +5,34 @@ cd -- "$(dirname -- "$0")/.."
 : "${TRAFARCH_PUB_SEED:?}" "${TRAFARCH_GRADLE_SEED:?}" "${ANDROID_HOME:?}" "${FLUTTER_ROOT:?}"
 export FLUTTER_SUPPRESS_ANALYTICS=true PUB_CACHE="$TRAFARCH_PUB_SEED/pub-cache"
 export GRADLE_USER_HOME="$PWD/.seed-gradle"
-mkdir -p "$PUB_CACHE" "$GRADLE_USER_HOME/init.d" "$TRAFARCH_GRADLE_SEED/caches"
+workers=${PREWARM_WORKERS:-32}
+case "$workers" in 16|32|48) ;; *) echo "Unsupported prewarm worker count" >&2; exit 2 ;; esac
+mkdir -p "$PUB_CACHE" "$GRADLE_USER_HOME"/{caches,init.d} .extra-gradle
 cp pubspec.lock "$TRAFARCH_PUB_SEED/"
 flutter --no-version-check pub get --enforce-lockfile --no-precompile
 cmp pubspec.lock "$TRAFARCH_PUB_SEED/pubspec.lock"
 
+# Use a writable copy for resolution. The final Docker stage overlays only
+# changed files onto the untouched parent image, including updated indexes.
+cmp android/gradle/wrapper/gradle-wrapper.properties "$TRAFARCH_GRADLE_SEED/gradle-wrapper.properties"
+cp -a "$TRAFARCH_GRADLE_SEED/wrapper" "$GRADLE_USER_HOME/"
+cp -a "$TRAFARCH_GRADLE_SEED/caches/modules-2" "$GRADLE_USER_HOME/caches/"
+python3 .cnb/gradle_seed.py restore "$TRAFARCH_GRADLE_SEED" "$GRADLE_USER_HOME"
 cp .cnb/gradle-repositories.init.gradle "$GRADLE_USER_HOME/init.d/trafarch-repositories.init.gradle"
 cp .cnb/gradle-prewarm.init.gradle "$GRADLE_USER_HOME/init.d/trafarch-prewarm.init.gradle"
 (
   cd android
   printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$FLUTTER_ROOT" "$ANDROID_HOME" > local.properties
   wrapper=gradle/wrapper/gradle-wrapper.properties
-  cp "$wrapper" "$TRAFARCH_GRADLE_SEED/"
   # Pin the mirror download against the upstream Gradle 9.7.1 binary digest.
   grep -q '^distributionUrl=.*/gradle-9\.7\.1-bin\.zip[[:space:]]*$' "$wrapper"
   printf '\ndistributionSha256Sum=acd53f1edaf02f1a8ff99879f8a34b302661a057d9b063ae9e35b552f804d20a\n' >> "$wrapper"
-  bash gradlew --no-daemon --max-workers=16 --console=plain :app:trafArchWarmPublicDependencies
+  echo "[cnb-perf] Public plugin prewarm workers=$workers"
+  bash gradlew --no-daemon --parallel --max-workers="$workers" --build-cache --console=plain --info \
+    -PunsignedApk=true -Pkotlin.incremental=true -Pkotlin.compiler.execution.strategy=daemon \
+    -Ptarget-platform=android-arm,android-arm64,android-x64 -Psplit-per-abi=true \
+    :app:trafArchWarmPublicDependencies > ../plugins.log
 )
-
-# Never export an entire Gradle home, project outputs, or coordination files.
-mkdir "$TRAFARCH_GRADLE_SEED/wrapper"
-mv "$GRADLE_USER_HOME/wrapper/dists" "$TRAFARCH_GRADLE_SEED/wrapper/"
-mv "$GRADLE_USER_HOME/caches/modules-2" "$TRAFARCH_GRADLE_SEED/caches/"
-# Gradle 9.7.1 stores checksum -> checksum lookups for public plugin JARs.
-# The prewarm daemon has exited. Keep neither path-based fileHashes.bin nor
-# locks, execution history, signing inputs or FileSystemWatching state.
-for index in kotlinDslCompileAvoidanceClasspathHashCache.bin resourceHashesCache.bin; do
-  source_index="$GRADLE_USER_HOME/caches/9.7.1/fileHashes/$index"
-  if [[ -s "$source_index" ]]; then
-    install -Dm644 "$source_index" "$TRAFARCH_GRADLE_SEED/classpath/9.7.1/$index"
-  fi
-done
-find "$TRAFARCH_GRADLE_SEED" -type f \( -name '*.lock' -o -name '*.lck' -o -name gc.properties \) -delete
+# Detailed Gradle diagnostics stay in the disposable image builder.
+grep -E '^\[cnb-perf\] Maven prewarm external=[0-9]+ unresolved=[0-9]+$' plugins.log || true
+python3 .cnb/gradle_seed.py collect "$GRADLE_USER_HOME" .extra-gradle plugins.log "$TRAFARCH_GRADLE_SEED"

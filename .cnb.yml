@@ -26,8 +26,8 @@
         tags: cnb:arch:amd64
         cpus: 64
       docker: &androidDocker
-        # The manual pipeline coordinator only allocates version codes.
-        image: python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+        # Git-dependent steps use the Android image already on this node.
+        image: &pythonSlim python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
         volumes:
           - /opt/trafarch-run:data
           - "${CNB_EVENT}:/opt/trafarch-node:copy-on-write"
@@ -37,6 +37,7 @@
         TRAFARCH_NODE_CACHE: /opt/trafarch-node
         TRAFARCH_EARLY_KERNEL: "1"
         TRAFARCH_PARALLEL_RELEASE: "1"
+        TRAFARCH_EARLY_LINT: "1"
       stages:
         - &androidSdk
           name: 复用 Flutter 和 Android 工具链镜像
@@ -47,14 +48,40 @@
             sync: true
           exports:
             name: TRAFARCH_SDK_IMAGE
-        - &androidDeps
-          name: 预热锁定的 Pub、Gradle 和 Maven 公开依赖
+        - &checkAndroidInputs
+          name: 核对 Flutter SDK 锁定版本与构建输入
+          image: ${TRAFARCH_SDK_IMAGE}
+          script: python3 .cnb/check_android_inputs.py
+        - &gradleTools
+          name: 复用 Gradle、AGP 和 Kotlin 工具链
           type: docker:cache
           timeout: 1h
           options:
-            dockerfile: .cnb/dependencies.Dockerfile
+            dockerfile: .cnb/gradle.Dockerfile
             buildArgs:
               SDK_IMAGE: ${TRAFARCH_SDK_IMAGE}
+            sync: true
+            by:
+              - android/gradlew
+              - android/gradle/wrapper/gradle-wrapper.jar
+              - android/gradle/wrapper/gradle-wrapper.properties
+              - android/gradle.properties
+              - android/settings.gradle.kts
+              - android/build.gradle.kts
+              - .cnb/gradle-repositories.init.gradle
+              - .cnb/gradle_seed.py
+              - .cnb/prewarm_gradle.sh
+          exports:
+            name: TRAFARCH_GRADLE_IMAGE
+        - &androidDeps
+          name: 复用锁定的 Pub、Maven 依赖和 Android 插件编译缓存
+          type: docker:cache
+          timeout: 1h
+          options: &dependencyOptions
+            dockerfile: .cnb/dependencies.Dockerfile
+            buildArgs:
+              GRADLE_IMAGE: ${TRAFARCH_GRADLE_IMAGE}
+              PREWARM_WORKERS: "32"
             by:
               - pubspec.yaml
               - pubspec.lock
@@ -67,8 +94,9 @@
               - android/app/build.gradle.kts
               - .cnb/gradle-repositories.init.gradle
               - .cnb/gradle-prewarm.init.gradle
+              - .cnb/gradle_seed.py
               - .cnb/prewarm_android.sh
-            # SDK_IMAGE and the Dockerfile are included automatically. Keep
+            # GRADLE_IMAGE and the Dockerfile are included automatically. Keep
             # the app's auto-incrementing version out of this cache key.
             versionBy:
               - pubspec.lock
@@ -81,6 +109,7 @@
               - android/app/build.gradle.kts
               - .cnb/gradle-repositories.init.gradle
               - .cnb/gradle-prewarm.init.gradle
+              - .cnb/gradle_seed.py
               - .cnb/prewarm_android.sh
           exports:
             name: TRAFARCH_ANDROID_IMAGE
@@ -107,7 +136,8 @@
           exports:
             gradle_timing: TRAFARCH_GRADLE_TIMING
             flutter_timing: TRAFARCH_FLUTTER_TIMING
-        - name: 上传 APK 和 SHA256 校验清单 ${TRAFARCH_GRADLE_TIMING} ${TRAFARCH_FLUTTER_TIMING}
+            plugin_cache: TRAFARCH_PLUGIN_CACHE
+        - name: 上传 APK 和 SHA256 校验清单 ${TRAFARCH_GRADLE_TIMING} ${TRAFARCH_FLUTTER_TIMING} ${TRAFARCH_PLUGIN_CACHE}
           image: cnbcool/attachments@sha256:c959fe4db313ee35d801bfbb3d042b394c7dc80ed4b94e3cfca4685619f549e1
           settings:
             commit: ${CNB_COMMIT}
@@ -115,15 +145,49 @@
               - build/cnb-apk/*.apk
               - build/cnb-apk/*.txt
 
+# Shared images contain only public inputs. Neither the key imports nor the
+# writable release volume are available to this pipeline.
+"dev/harumakigohan":
+  web_trigger_android_cache:
+    - &publicAndroidCache
+      name: 预热 Android 公开依赖和插件
+      runner: *androidRunner
+      docker:
+        image: *pythonSlim
+      stages:
+        - *androidSdk
+        - *checkAndroidInputs
+        - *gradleTools
+        - <<: *androidDeps
+          options:
+            <<: *dependencyOptions
+            sync: true
+  push:
+    - <<: *publicAndroidCache
+      ifModify:
+        - .cnb.yml
+        - .cnb/*.Dockerfile
+        - .cnb/gradle-*.init.gradle
+        - .cnb/gradle_seed.py
+        - .cnb/check_android_inputs.py
+        - .cnb/prewarm_*.sh
+        - android/gradlew
+        - android/gradle/wrapper/**
+        - android/gradle.properties
+        - android/settings.gradle.kts
+        - android/build.gradle.kts
+        - android/app/build.gradle.kts
+        - pubspec.yaml
+        - pubspec.lock
+
 main:
+  web_trigger_android_cache:
+    - *publicAndroidCache
   push:
     # The existing GitHub mirror pushes refs/heads/main. Do not publish on tag_push.
     - name: 发布 Android 通用及分架构安装包
       runner: *androidRunner
-      docker:
-        <<: *androidDocker
-        # Release tag checks and the Latest guard also need git.
-        image: python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7
+      docker: *androidDocker
       env:
         <<: *androidEnv
         APK_MODE: all
@@ -134,6 +198,8 @@ main:
         timeout: 14400
       stages:
         - *androidSdk
+        - *checkAndroidInputs
+        - *gradleTools
         - *androidDeps
         - *prepareAndroid
         - *reserveVersion
@@ -144,11 +210,13 @@ main:
             tag: RELEASE_TAG
             title: RELEASE_TITLE
             sums_sha256: RELEASE_SUMS_SHA256
-        - name: 根据已核验的安装包和上次 Latest 生成 latest.json
+        - name: 根据已核验的安装包和上次 Latest 生成 latest.json ${TRAFARCH_PLUGIN_CACHE}
+          image: ${TRAFARCH_ANDROID_IMAGE}
           script: python3 .cnb/prepare_latest.py
           exports:
             latest_sha256: RELEASE_JSON_SHA256
         - name: 防止重用已有标签
+          image: ${TRAFARCH_ANDROID_IMAGE}
           script: |
             set -eu
             existing=$(git ls-remote --refs https://cnb.cool/TrafArch/TrafArch.git "refs/tags/$RELEASE_TAG")
@@ -164,6 +232,7 @@ main:
         - name: 反向上传并核验六个预发布附件，latest.json 显示在最后
           script: python3 .cnb/upload_release.py
         - name: 检查本次提交是否仍为 main 最新提交
+          image: ${TRAFARCH_ANDROID_IMAGE}
           script: |
             set -eu
             head=$(git ls-remote --exit-code https://cnb.cool/TrafArch/TrafArch.git refs/heads/main)

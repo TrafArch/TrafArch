@@ -1,11 +1,25 @@
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 
-// Used only in the dependency image. Resolve external modules on demand,
-// without scheduling Android project artifacts or invoking the APK lifecycle.
+// Used only in the disposable dependency image. No application sources,
+// Google Services configuration or signing inputs exist here.
 if (gradle.parent == null) {
+    def libraries = ['dynamic_color', 'jni', 'jni_flutter', 'mobile_scanner', 'url_launcher_android']
+    def targets = ['compileReleaseKotlin', 'compileReleaseJavaWithJavac',
+                   'extractReleaseAnnotations', 'lintVitalAnalyzeRelease']
+    gradle.taskGraph.whenReady { graph ->
+        if (graph.allTasks.any { t ->
+            !(t.project.name in libraries || t.path == ':app:trafArchWarmPublicDependencies') ||
+                t.name in ['assembleRelease', 'packageRelease', 'bundleRelease', 'validateSigningRelease']
+        }) throw new GradleException('Disallowed task in the public dependency image')
+    }
     gradle.beforeProject { p ->
         if (p.path == ':app') {
             p.tasks.register('trafArchWarmPublicDependencies') {
+                dependsOn {
+                    p.rootProject.subprojects.findAll { it.name in libraries }.collect { lib ->
+                        lib.tasks.matching { it.name in targets }
+                    }
+                }
                 doLast {
                     def artifacts = p.configurations.getByName('releaseRuntimeClasspath').incoming.artifactView {
                         componentFilter { id -> id instanceof ModuleComponentIdentifier }
