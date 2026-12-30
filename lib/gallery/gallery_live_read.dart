@@ -40,7 +40,11 @@ class _GalleryLiveRead extends ChangeNotifier
     WidgetsBinding.instance.addObserver(this);
     refreshCalendarDay();
     _walletOrderReady = _loadWalletOrder();
-    navigation.attachLive(this, saveWalletOrder: _saveWalletOrder);
+    navigation.attachLive(
+      this,
+      saveWalletOrder: _saveWalletOrder,
+      saveTftBalanceSource: app.settings.setTftBalanceSource,
+    );
     app.addListener(_appChanged);
     navigation.addListener(_navigationChanged);
     _indexer.start();
@@ -1152,6 +1156,13 @@ class _GalleryLiveRead extends ChangeNotifier
       changed = true;
     }
     final settings = app.settings;
+    for (final kind in TftCardKind.values) {
+      final source = settings.tftBalanceSource(kind);
+      if (navigation.tftBalanceSource(kind) != source) {
+        navigation.tftBalanceSources[kind] = source;
+        changed = true;
+      }
+    }
     final palette = GalleryThemeSpec.byId(settings.manualPalette).id;
     if (navigation.themeMode != settings.themeMode ||
         navigation.palette != palette ||
@@ -1422,6 +1433,7 @@ class _GalleryLiveRead extends ChangeNotifier
       name: sameSavedRead ? saved.card.name : summary.name,
       cardNumber: summary.cardNumber,
       applicationNumbers: _observedApplicationNumbers(app.applications),
+      evidence: app.applications,
       balance: summary.balance ?? '余额未知',
       octopusInclusiveBalanceMinor:
           app.currentOctopusResult?.purseValue.includingReserveMinor,
@@ -1711,6 +1723,7 @@ class _GalleryLiveRead extends ChangeNotifier
                 '上次读取的交通卡',
       cardNumber: cardNumber,
       applicationNumbers: _observedApplicationNumbers(evidence),
+      evidence: evidence,
       balance:
           walletBalance ??
           rawBalance ??
@@ -2686,9 +2699,17 @@ class _LiveArchiveCard extends _WalletCardView {
     ArchiveHistoryResult history,
     int? count,
   ) {
-    final confirmedApplications = _archivedConfirmedApplications(history);
+    final raw =
+        history.latestCapture?.snapshot?.extensions['applicationEvidence'];
+    final evidence = ApplicationEvidence.parseList(raw);
+    final confirmedApplications = raw is List && raw.isNotEmpty
+        ? {
+            for (final app in evidence)
+              if (app.confirmed) app.appId,
+          }
+        : null;
     final observedNumbers = _observedApplicationNumbers([
-      ..._snapshotApplications(history.latestCapture),
+      ...evidence,
       for (final batch in history.batches)
         ..._snapshotApplications(batch.decoded),
     ]);
@@ -2738,6 +2759,7 @@ class _LiveArchiveCard extends _WalletCardView {
       saved: true,
       name: tuReaderText(saved.customName) ?? importedName ?? saved.displayName,
       cardNumber: capturedNumber ?? importedNumbers.values.firstOrNull,
+      evidence: evidence,
       applicationNumbers: Map.unmodifiable({
         for (final protocol in ['TU', 'CU'])
           protocol: ?applicationNumbers[protocol],
@@ -2848,6 +2870,7 @@ GalleryCard _liveCard({
   required String name,
   required String? cardNumber,
   Map<String, String> applicationNumbers = const {},
+  required List<ApplicationEvidence> evidence,
   required String balance,
   int? octopusInclusiveBalanceMinor,
   required String? currencyCode,
@@ -2867,6 +2890,11 @@ GalleryCard _liveCard({
   applicationNumbers: applicationNumbers,
   rawBalance: balance,
   octopusInclusiveBalanceMinor: octopusInclusiveBalanceMinor,
+  tftBalances:
+      (currencyCode == null || currencyCode == 'CNY') &&
+          !applications.contains('octopus')
+      ? TftBalances.fromApplications(evidence, readAt)
+      : null,
   city: city.isEmpty ? '未知' : city,
   type: type,
   valid: valid,
@@ -2964,18 +2992,6 @@ Map<String, String> _importedApplicationNumbers(
   return {
     for (final protocol in ['TU', 'CU', '岭南通'])
       protocol: ?numbers[protocol]?.singleOrNull,
-  };
-}
-
-Set<String>? _archivedConfirmedApplications(ArchiveHistoryResult history) {
-  final raw =
-      history.latestCapture?.snapshot?.extensions['applicationEvidence'];
-  if (raw is! List || raw.isEmpty) return null;
-  return {
-    for (final item in raw)
-      if (ApplicationEvidence.tryParse(item) case final application?
-          when application.confirmed)
-        application.appId,
   };
 }
 
@@ -4135,7 +4151,9 @@ extension _GalleryLivePages on _GalleryViewState {
                 ['${entry.key} 卡号', entry.value],
             ['识别城市', identified?.identity.cityName ?? c.current.city],
             ['卡种', identified?.identity.cardType ?? c.current.type],
-            if (local?.info.isCika != true && live.recoveredCountWallet == null)
+            if (local?.info.isCika != true &&
+                live.recoveredCountWallet == null &&
+                c.tftSourceFor(c.current) != TftBalanceSource.busPass)
               ['货币', _expertCurrency(app)],
             ['读取时间', c.current.when],
           ],
@@ -4254,7 +4272,9 @@ extension _GalleryLivePages on _GalleryViewState {
         : CardParserIds.isTUnionFamily(parserId)
         ? live.recoveredTuBalance
         : null;
+    final tftSource = c.tftSourceFor(c.current);
     final isCountWallet =
+        tftSource == TftBalanceSource.busPass ||
         live.recoveredCountWallet != null ||
         (parsed?.parserId == CardParserIds.localCard &&
             app.localReadResult?.info.isCika == true);
@@ -4275,7 +4295,11 @@ extension _GalleryLivePages on _GalleryViewState {
                   : '${GalleryCurrency.hkd.format(purse.reserveMinor!)}（按卡类）',
             ],
           ],
-          if (!isCountWallet) ['余额语义', isCityUnionBalance ? '城市一卡通钱包' : '读取结果'],
+          if (!isCountWallet)
+            [
+              '余额语义',
+              tftSource?.label ?? (isCityUnionBalance ? '城市一卡通钱包' : '读取结果'),
+            ],
           ['卡种', info?.cardKind ?? '未知'],
           ['发卡机构', info?.issuerId ?? '未知'],
           ['剩余有效天数', daysRemainingText(daysRemaining)],

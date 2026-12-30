@@ -39,10 +39,7 @@ class _GalleryModalLayout {
     BuildContext context,
     GalleryOverlay overlay,
   ) {
-    if (overlay == GalleryOverlay.cardMenu ||
-        overlay == GalleryOverlay.source ||
-        overlay == GalleryOverlay.mode ||
-        overlay == GalleryOverlay.annualYear) {
+    if (overlay.isMenu) {
       return const _GalleryModalLayout(_GalleryModalPresentation.menu);
     }
     if (!overlay.isBottomSheet) {

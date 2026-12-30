@@ -316,6 +316,13 @@ class _ArchiveDisplayCodec {
       'balance': card.rawBalance,
       'excluded': excluded.rawBalance,
       'octopus': card.octopusInclusiveBalanceMinor,
+      if (card.tftBalances case final tft?)
+        'tft': {
+          'kind': tft.kind.name,
+          'tuFen': tft.tuFen,
+          'localFen': tft.localFen,
+          'remainingTrips': tft.remainingTrips,
+        },
       'currency': card.currencyCode,
       'city': card.city,
       'type': card.type,
@@ -331,6 +338,7 @@ class _ArchiveDisplayCodec {
   static GalleryCard readHeader(String id, GalleryRecord data, bool overdraft) {
     if (id != data['id']) throw const FormatException('卡片摘要不匹配');
     final at = data['readAt'] as int?;
+    final tft = data['tft'] as GalleryRecord?;
     return GalleryCard.live(
       id: id,
       saved: true,
@@ -339,6 +347,14 @@ class _ArchiveDisplayCodec {
       pan: data['pan'] as String,
       rawBalance: data[overdraft ? 'balance' : 'excluded'] as String,
       octopusInclusiveBalanceMinor: data['octopus'] as int?,
+      tftBalances: tft == null
+          ? null
+          : TftBalances(
+              kind: TftCardKind.values.byName(tft['kind'] as String),
+              tuFen: tft['tuFen'] as int?,
+              localFen: tft['localFen'] as int?,
+              remainingTrips: tft['remainingTrips'] as int?,
+            ),
       currencyCode: data['currency'] as String?,
       city: data['city'] as String,
       type: data['type'] as String,

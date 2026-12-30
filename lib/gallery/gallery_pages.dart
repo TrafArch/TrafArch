@@ -1676,7 +1676,41 @@ extension _GalleryPages on _GalleryViewState {
         subtitle: '港币余额${c.includeOctopusOverdraft ? '包含' : '扣除'}该卡的可透支额度',
       ),
     ]),
+    _sectionTitle('天府通余额展示'),
+    _panelRows([
+      _tftBalanceRow(GalleryOverlay.tftTunionBalance),
+      const Divider(),
+      _tftBalanceRow(GalleryOverlay.tftStandaloneBalance),
+    ]),
+    _gap(8),
+    _caption('公交次卡显示读卡当月的剩余次数。'),
   ]);
+
+  Widget _tftBalanceRow(GalleryOverlay overlay) {
+    final kind = overlay.tftKind!;
+    final label = c.tftBalanceSource(kind).label;
+    return SizedBox(
+      width: double.infinity,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            _text(kind.label, size: 14),
+            _selectorButton(
+              overlay,
+              anchor: 'tft-${kind.name}-balance-selector',
+              label: label,
+              tooltip: '选择${kind.label}余额，当前$label',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _settings() {
     final live = _GalleryLiveScope.of(context);
@@ -1705,7 +1739,7 @@ extension _GalleryPages on _GalleryViewState {
         _settingRow(
           '余额与透支额度',
           () => c.navigate(GalleryPage.overdraftSettings),
-          subtitle: '分别设置上海交通卡和八达通的余额是否包含可透支额度',
+          subtitle: '选择天府通显示的余额，设置上海交通卡和八达通是否包含透支额度',
           icon: Icons.account_balance_wallet_outlined,
         ),
         const Divider(),

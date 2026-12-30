@@ -155,6 +155,8 @@ extension _GalleryOverlays on _GalleryViewState {
     GalleryOverlay.source => '记录来源',
     GalleryOverlay.mode => '交通方式',
     GalleryOverlay.annualYear => '选择年份',
+    GalleryOverlay.tftTunionBalance ||
+    GalleryOverlay.tftStandaloneBalance => '选择${type.tftKind!.label}余额',
     GalleryOverlay.export => _entry.exportTitle,
     GalleryOverlay.importPreview => _entry.exportTitle,
     GalleryOverlay.contributors => '贡献者',
@@ -209,6 +211,8 @@ extension _GalleryOverlays on _GalleryViewState {
     GalleryOverlay.cardMenu ||
     GalleryOverlay.source ||
     GalleryOverlay.mode ||
+    GalleryOverlay.tftTunionBalance ||
+    GalleryOverlay.tftStandaloneBalance ||
     GalleryOverlay.annualYear => Column(children: _dropdownItems(type)),
     GalleryOverlay.face => _faceSheet(),
     GalleryOverlay.trip => SingleChildScrollView(
@@ -299,13 +303,32 @@ extension _GalleryOverlays on _GalleryViewState {
   List<Widget> _dropdownOverlay(GalleryOverlay type) {
     final cardMenu = type == GalleryOverlay.cardMenu;
     final annualYear = type == GalleryOverlay.annualYear;
-    final anchor = cardMenu
-        ? 'card-${_selectedCard.id}'
-        : annualYear
-        ? 'annual-year-selector'
-        : 'filter-${type.name}';
-    final radius = BorderRadius.circular(cardMenu || annualYear ? 14 : 12);
-    final geometry = _GalleryMenuGeometry(alignEnd: cardMenu || annualYear);
+    final tftKind = type.tftKind;
+    final alignEnd = cardMenu || annualYear || tftKind != null;
+    final anchor = switch (type) {
+      GalleryOverlay.cardMenu => 'card-${_selectedCard.id}',
+      GalleryOverlay.annualYear => 'annual-year-selector',
+      GalleryOverlay.tftTunionBalance || GalleryOverlay.tftStandaloneBalance =>
+        'tft-${tftKind!.name}-balance-selector',
+      _ => 'filter-${type.name}',
+    };
+    final radius = BorderRadius.circular(alignEnd ? 14 : 12);
+    final geometry = _GalleryMenuGeometry(alignEnd: alignEnd);
+    // Reserve space for the selected checkmark, its gap and both paddings.
+    final scale = 1 + _extraTextScale;
+    final width = switch (type) {
+      GalleryOverlay.cardMenu => 158 * scale,
+      GalleryOverlay.annualYear => 140 * scale,
+      GalleryOverlay.tftTunionBalance || GalleryOverlay.tftStandaloneBalance =>
+        52 +
+            tftKind!.sources
+                .map(
+                  (source) =>
+                      _measureTextWidth(source.label, GalleryTypography.body),
+                )
+                .reduce(math.max),
+      _ => 170 * scale,
+    };
     return [
       Positioned.fill(
         child: CustomSingleChildLayout(
@@ -314,14 +337,8 @@ extension _GalleryOverlays on _GalleryViewState {
                 ? _menuBounds(_entry.anchorId!)
                 : _entry.anchor ?? _menuBounds(anchor),
             geometry: geometry,
-            alignEnd: cardMenu || annualYear,
-            width:
-                (cardMenu
-                    ? 158
-                    : annualYear
-                    ? 140
-                    : 170) *
-                (1 + _extraTextScale),
+            alignEnd: alignEnd,
+            width: width,
             bottomInset: MediaQuery.paddingOf(context).bottom,
           ),
           child: _GalleryMenuTransition(
@@ -475,6 +492,20 @@ extension _GalleryOverlays on _GalleryViewState {
       );
 
   List<Widget> _dropdownItems(GalleryOverlay type) {
+    if (type.tftKind case final kind?) {
+      final selected = c.tftBalanceSource(kind);
+      return [
+        for (final source in kind.sources)
+          _dropdownItem(source.label, () {
+            if (c.navigationStack.last.id != _entry.id) return;
+            c.back();
+            if (source != selected) {
+              _selectionClick();
+              c.setTftBalanceSource(kind, source);
+            }
+          }, selected: source == selected),
+      ];
+    }
     if (type == GalleryOverlay.annualYear) {
       final live = _GalleryLiveScope.of(context);
       final years = live?.annualReport?.years ?? const <int>[];

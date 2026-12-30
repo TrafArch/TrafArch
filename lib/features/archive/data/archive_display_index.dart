@@ -104,7 +104,7 @@ class ArchiveDisplayIndex {
   final AppDatabase db;
 
   // Increment whenever projection, matching or presentation semantics change.
-  static const format = 2;
+  static const format = 3;
   // A wallet containing many short histories is still a large report.
   // Inspect only small envelopes. Never parse a large document in a trigger.
   static const _alwaysIndex = 8 * 1024;
@@ -268,7 +268,15 @@ class ArchiveDisplayIndex {
   // full repository query. Never use a single-card answer in its place.
   static const _eligible =
       '''
-    v.format IN (1,$format) AND typeof(v.body)='blob' AND typeof(v.annual)='blob'
+    v.format IN (1,2,$format) AND typeof(v.body)='blob' AND typeof(v.annual)='blob'
+    -- Older headers lack the separate TFT purse and monthly pass. Only
+    -- those cards need the full projection while the new header is pending.
+    AND CASE WHEN v.format=$format THEN 1
+      WHEN json_valid(s.session_data_json) THEN NOT EXISTS (
+        SELECT 1 FROM json_each(s.session_data_json, '\$.applicationEvidence') e
+        WHERE e.type='object' AND json_extract(e.value, '\$.appId')='tft'
+          AND json_extract(e.value, '\$.confirmed')=1
+      ) ELSE 1 END
     AND NOT EXISTS (SELECT 1 FROM archive_import_pending)
     AND CASE WHEN json_valid(v.identities) THEN
       json_type(v.identities)='array' AND

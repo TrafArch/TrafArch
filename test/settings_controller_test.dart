@@ -5,6 +5,7 @@ import 'package:transit_card_analyzer/features/settings/application/settings_con
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
+import 'package:transit_card_analyzer/shared/domain/tft_balance_source.dart';
 
 class _BlockingSettingsStore implements SettingsStore {
   final values = <String, String>{};
@@ -172,6 +173,50 @@ void main() {
       );
       await controller.initialize();
       expect(controller.archiveConflictPolicy, ArchiveConflictPolicy.overwrite);
+    });
+  });
+
+  group('天府通余额来源', () {
+    const tu = TftCardKind.tunion;
+    const single = TftCardKind.standalone;
+
+    test('缺失、未知或当前卡种不支持的选项沿用各自默认值', () async {
+      final store = MemorySettingsStore({
+        SettingsKeys.tftTunionBalance: 'unknown',
+        SettingsKeys.tftStandaloneBalance: 'tu',
+      });
+      final controller = _settings(store);
+      expect(controller.tftBalanceSource(tu), TftBalanceSource.tu);
+      expect(controller.tftBalanceSource(single), TftBalanceSource.local);
+      await controller.initialize();
+      expect(controller.tftBalanceSource(tu), TftBalanceSource.tu);
+      expect(controller.tftBalanceSource(single), TftBalanceSource.local);
+      await controller.setTftBalanceSource(single, TftBalanceSource.tu);
+      expect(controller.tftBalanceSource(single), TftBalanceSource.local);
+    });
+
+    test('快速切换按卡种分别记住最后一次选择', () async {
+      final store = _BlockingSettingsStore();
+      final controller = _settings(store);
+      await controller.initialize();
+      final first = controller.setTftBalanceSource(
+        tu,
+        TftBalanceSource.busPass,
+      );
+      await store.firstWriteStarted.future;
+      final second = controller.setTftBalanceSource(
+        single,
+        TftBalanceSource.busPass,
+      );
+      final last = controller.setTftBalanceSource(tu, TftBalanceSource.local);
+      expect(controller.tftBalanceSource(tu), TftBalanceSource.local);
+      expect(controller.tftBalanceSource(single), TftBalanceSource.busPass);
+      store.releaseFirstWrite.complete();
+      await Future.wait([first, second, last]);
+      final restored = _settings(store);
+      await restored.initialize();
+      expect(restored.tftBalanceSource(tu), TftBalanceSource.local);
+      expect(restored.tftBalanceSource(single), TftBalanceSource.busPass);
     });
   });
 

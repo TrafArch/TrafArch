@@ -832,7 +832,17 @@ class CardRepository {
           'applicationEvidence', CASE WHEN json_type(j, '$.applicationEvidence')='array'
             THEN json((SELECT json_group_array(CASE WHEN e.type='object' THEN json_object(
               'appId', e.value -> '$.appId', 'displayName', e.value -> '$.displayName',
-              'confirmed', e.value -> '$.confirmed', 'cardNumber', e.value -> '$.cardNumber'
+              'confirmed', e.value -> '$.confirmed', 'cardNumber', e.value -> '$.cardNumber',
+              'balanceFen', CASE WHEN json_extract(e.value, '$.appId') IN ('tft','tu')
+                THEN e.value -> '$.balanceFen' END,
+              'payload', CASE WHEN json_extract(e.value, '$.appId')='tft' THEN json_object(
+                'kind', e.value -> '$.payload.kind',
+                'balanceFen', e.value -> '$.payload.balanceFen',
+                'currencyCode', e.value -> '$.payload.currencyCode',
+                'observations', json_object(
+                  'tft.monthlyCounts', e.value -> '$.payload.observations."tft.monthlyCounts"'
+                )
+              ) END
             ) END) FROM json_each(j,'$.applicationEvidence') e)) END,
           'trips', json('[]'), 'rails', json('[]'), 'buses', json('[]'),
           'cycle', json('[]'), 'rawEvidence', json('[]')

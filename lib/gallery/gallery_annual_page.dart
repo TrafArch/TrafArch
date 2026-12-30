@@ -207,50 +207,11 @@ extension _GalleryAnnualPage on _GalleryViewState {
       padding: const EdgeInsets.only(top: 12, bottom: 14),
       child: LayoutBuilder(
         builder: (_, constraints) {
-          final menu = _menuAnchor(
-            'annual-year-selector',
-            Semantics(
-              button: true,
-              expanded: c.overlay == GalleryOverlay.annualYear,
-              child: Tooltip(
-                message: '选择年份，当前 $year 年',
-                child: InkWell(
-                  key: const ValueKey('annual-year-selector'),
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: () => _openDropdown(
-                    GalleryOverlay.annualYear,
-                    'annual-year-selector',
-                  ),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: t.surfaceContainer,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 12,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _text(
-                            '$year 年',
-                            role: GalleryTypography.label,
-                            color: t.action,
-                          ),
-                          Icon(
-                            Icons.expand_more_rounded,
-                            color: t.action,
-                            size: 18,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          final menu = _selectorButton(
+            GalleryOverlay.annualYear,
+            anchor: 'annual-year-selector',
+            label: '$year 年',
+            tooltip: '选择年份，当前 $year 年',
           );
           final stacked =
               constraints.maxWidth <
