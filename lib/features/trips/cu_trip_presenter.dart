@@ -20,13 +20,14 @@ List<TripCardPresentation<CuTripSourceFilter>> describeCuTrips(
   List<CuTransactionView> transactions, {
   Set<CuTransactionView>? amountsInFen,
 }) {
-  final links = completeQingdaoMetroLinks(transactions);
+  final links = completeCuMetroLinks(transactions);
   return [
     for (final transaction in transactions)
       describeCuTrip(
         transaction,
         amountInFen: amountsInFen?.contains(transaction) ?? true,
         showQingdaoMetroLink: links.contains(transaction.qingdaoMetro?.id),
+        showInferredMetroLink: links.contains(transaction.inferredMetro?.id),
       ),
   ];
 }
@@ -38,12 +39,17 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
   String? savedSource,
   bool amountInFen = true,
   bool showQingdaoMetroLink = true,
+  bool showInferredMetroLink = true,
 }) {
   final record = transaction.record;
   final isRecharge = record.kind == CityUnionTransactionKind.recharge;
   final metro = showQingdaoMetroLink && !isRecharge
       ? transaction.qingdaoMetro
       : null;
+  final inferred = showInferredMetroLink && !isRecharge
+      ? transaction.inferredMetro
+      : null;
+  final link = metro ?? inferred;
   final location = metro == null ? transaction.location.value : null;
   final kind =
       CityUnionLookupRules.presentation(transaction.carrier)?.$1 ??
@@ -64,13 +70,19 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
       : location?.line;
   final city = transaction.regionCode == null
       ? null
-      : '地区 ${transaction.regionCode}';
+      : journeyText(transaction.regionName) ?? '地区 ${transaction.regionCode}';
   final amountText = amountInFen ? transaction.amountText() : null;
+  final locationNote = switch (transaction.location.status) {
+    ReferenceMatchStatus.matched => null,
+    ReferenceMatchStatus.unavailable => '线路或站点资料未加载或暂时不可用',
+    ReferenceMatchStatus.ambiguous => '终端有多个匹配结果，无法确认线路或站点',
+    ReferenceMatchStatus.unknown => '未匹配到该终端的线路或站点',
+  };
   final info = TripEntryInfo(
     sourceLabel: transaction.sourceLabel,
     title: isRecharge
         ? '充值'
-        : '${metro == null ? transaction.kindLabel : (metro.isEntry ? '进站' : '出站')} · '
+        : '${link == null ? transaction.kindLabel : (link.isEntry ? '进站' : '出站')} · '
               '${metro == null ? transaction.locationLabel : '站点未记录'} · '
               '序号 ${record.sequence}',
     line: line,
@@ -81,7 +93,9 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
     category: metro == null && !isRecharge
         ? CityUnionLookupRules.presentation(transaction.carrier)?.$2
         : null,
-    badges: metro != null
+    badges: inferred != null
+        ? const ['方向推断']
+        : metro != null
         ? const []
         : switch (transaction.location.status) {
             ReferenceMatchStatus.ambiguous => const ['站名歧义'],
@@ -96,8 +110,11 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
       ('交易序号', '${record.sequence}'),
       ('交易时间', transaction.timeLabel),
       if (metro != null) ('地铁时刻依据', '琴岛通 0x19 第 ${metro.isEntry ? 3 : 7} 槽'),
+      if (inferred != null) ('进出站依据', '根据同次读取的相邻轨道流水、交易序号、时间和金额推断'),
       ('地点', metro == null ? transaction.locationLabel : '站点未记录'),
       ('终端原始编码', record.terminalHex ?? '未知'),
+      if (!isRecharge && metro == null && locationNote != null)
+        ('线路站点识别', locationNote),
       if (metro == null && transaction.regionCode != null)
         ('受理地区代码', transaction.regionCode!),
       if (location?.lineCode case final code?) ('线路原始编码', code),
@@ -118,8 +135,10 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
     info: info,
     source: switch (record.sfi) {
       0x18 => CuTripSourceFilter.transaction,
+      0x10 when !isRecharge => CuTripSourceFilter.foreign,
       0x10 => CuTripSourceFilter.recharge,
       0x06 => CuTripSourceFilter.shanghaiForeign,
+      0x1A when isRecharge => CuTripSourceFilter.recharge,
       0x1A => CuTripSourceFilter.foreign,
       _ => CuTripSourceFilter.other,
     },
@@ -129,16 +148,16 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
     journeyEvent: JourneyEvent(
       payload: info,
       mode: mode,
-      role: metro == null
+      role: link == null
           ? JourneyEventRole.unknown
-          : metro.isEntry
+          : link.isEntry
           ? JourneyEventRole.entry
           : JourneyEventRole.exit,
       cityCode: metro == null ? transaction.regionCode : '4520',
       cityLabel: metro == null ? city : '青岛',
-      scopeKey: metro?.id,
-      sourceIds: metro == null ? const {} : {metro.id},
-      applicationRecordId: metro?.id,
+      scopeKey: link?.id,
+      sourceIds: link == null ? const {} : {link.id},
+      applicationRecordId: link?.id,
       endpoint: JourneyEndpoint(
         line: line,
         station: metro != null

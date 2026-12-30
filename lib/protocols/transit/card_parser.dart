@@ -65,6 +65,10 @@ class ParsedCard {
   /// 不单凭 SFI 推测充值或异地消费；上海双应用也可携带此视图。
   final List<CityUnionFileView> cityUnionFiles;
 
+  /// The CU wallet's own public file, including when TU is primary.
+  CjT331PublicInfo? get cityUnionPublicInfo =>
+      cityUnionFiles.whereType<CjT331PublicInfo>().firstOrNull;
+
   /// 地方交通卡识读结果（卡信息 + 乘车流水 + 扩展槽位）；
   /// 由地方钱包探测产出，其他解析结果可为空。
   final ReadResult? localCard;

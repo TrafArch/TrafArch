@@ -6,16 +6,22 @@ import '../reference_data/data/city_union_lookup_rules.dart';
 import '../reference_data/data/tunion_knowledge_base.dart';
 import '../reference_data/domain/reference_match.dart';
 import '../reference_data/domain/station_codes.dart';
+import 'legacy_cu_terminal.dart';
 import 'src/transaction_order.dart';
 
-typedef QingdaoMetroLink = ({String id, bool isEntry});
+typedef CuMetroLink = ({String id, bool isEntry});
+typedef QingdaoMetroLink = CuMetroLink;
 
-Set<String> completeQingdaoMetroLinks(Iterable<CuTransactionView> views) {
+Set<String> completeQingdaoMetroLinks(Iterable<CuTransactionView> views) =>
+    _completeLinks(views.map((view) => view.qingdaoMetro));
+
+Set<String> completeCuMetroLinks(Iterable<CuTransactionView> views) =>
+    _completeLinks(views.map((view) => view.metroLink));
+
+Set<String> _completeLinks(Iterable<CuMetroLink?> links) {
   final roles = <String, List<bool>>{};
-  for (final view in views) {
-    if (view.qingdaoMetro case final link?) {
-      roles.putIfAbsent(link.id, () => []).add(link.isEntry);
-    }
+  for (final link in links.nonNulls) {
+    roles.putIfAbsent(link.id, () => []).add(link.isEntry);
   }
   return {
     for (final group in roles.entries)
@@ -32,25 +38,38 @@ class CuTransactionView {
     required this.location,
     this.transactionTime,
     this.regionCode,
+    this.regionName,
     this.carrier,
     this.qingdaoMetro,
+    this.inferredMetro,
   });
 
   final CityUnionWalletTransaction record;
   final DateTime? transactionTime;
   final String? regionCode;
+  final String? regionName;
   final int? carrier;
   final QingdaoMetroLink? qingdaoMetro;
+
+  /// Inferred only from two independently classified local rail operations.
+  /// Never treat this as a clock read from Qingdao's 0x19 file.
+  final CuMetroLink? inferredMetro;
+  CuMetroLink? get metroLink => qingdaoMetro ?? inferredMetro;
   final ReferenceMatch<StationCodeEntry> location;
 
   CuTransactionView withQingdaoMetro(QingdaoMetroLink? evidence) =>
+      withMetro(qingdao: evidence);
+
+  CuTransactionView withMetro({CuMetroLink? qingdao, CuMetroLink? inferred}) =>
       CuTransactionView(
         record: record,
         location: location,
         transactionTime: transactionTime,
         regionCode: regionCode,
+        regionName: regionName,
         carrier: carrier,
-        qingdaoMetro: evidence,
+        qingdaoMetro: qingdao,
+        inferredMetro: inferred,
       );
 
   String get kindLabel => switch (record.kind) {
@@ -109,8 +128,31 @@ List<CuTransactionView> analyzeCuTransactions(
 ) {
   final results = <CuTransactionView>[];
   final metro = _matchLatestQingdaoMetro(files);
+  final public = files.whereType<CjT331PublicInfo>().singleOrNull;
+  final legacy = public?.walletProfile == CuWalletProfile.chongqingLegacy;
   for (final record in files.whereType<CityUnionWalletTransaction>()) {
     final time = _transactionTime(record);
+    if (legacy && record.kind != CityUnionTransactionKind.recharge) {
+      final terminal = resolveLegacyCuTerminal(
+        knowledge,
+        public!,
+        record,
+        time,
+      );
+      results.add(
+        CuTransactionView(
+          record: record,
+          transactionTime: time,
+          regionCode: terminal.region,
+          regionName: terminal.region == null
+              ? null
+              : knowledge.cuCities?.lookup(terminal.region!)?.name,
+          carrier: terminal.carrier,
+          location: terminal.location,
+        ),
+      );
+      continue;
+    }
     // Issuer city is not proof of the transaction's accepting region. Only an
     // independently recognized terminal classification can establish it here.
     final link = metro[record];
@@ -143,7 +185,71 @@ List<CuTransactionView> analyzeCuTransactions(
       ),
     );
   }
-  return newestTransactions(results, (view) => view.transactionTime);
+  final ordered = newestTransactions(results, (view) => view.transactionTime);
+  if (!legacy) return ordered;
+  final links = inferCuMetroPairs(ordered);
+  return List.unmodifiable([
+    for (final row in ordered)
+      if (links[row] case final link?) row.withMetro(inferred: link) else row,
+  ]);
+}
+
+/// L0.d.e distinguishes zero-value boarding and paid alighting only after
+/// establishing rail. L0.d.b bounds a ride by 12 hours. Require chronological,
+/// physical AND counter adjacency within this capture before combining sides.
+Map<CuTransactionView, CuMetroLink> inferCuMetroPairs(
+  List<CuTransactionView> newestFirst,
+) {
+  final links = <CuTransactionView, CuMetroLink>{};
+  final sequences = <int, int>{};
+  final slots = <int, int>{};
+  final clocks = <DateTime, int>{};
+  for (final row in newestFirst) {
+    if (row.record.sfi == 0x18) {
+      sequences.update(row.record.sequence, (v) => v + 1, ifAbsent: () => 1);
+      if (row.record.recordNumber case final slot?) {
+        slots.update(slot, (v) => v + 1, ifAbsent: () => 1);
+      }
+    }
+    if (row.transactionTime case final time?) {
+      clocks.update(time, (v) => v + 1, ifAbsent: () => 1);
+    }
+  }
+  bool rail(CuTransactionView row) =>
+      row.record.sfi == 0x18 &&
+      row.record.kind == CityUnionTransactionKind.consumption &&
+      row.carrier == 2 &&
+      row.regionCode != null &&
+      row.location.value?.kind == 'metro' &&
+      (row.record.recordNumber ?? 0) >= 1 &&
+      row.record.recordNumber! <= 31 &&
+      slots[row.record.recordNumber] == 1 &&
+      sequences[row.record.sequence] == 1 &&
+      clocks[row.transactionTime] == 1;
+  String raw(CuTransactionView row) =>
+      row.record.rawHex.replaceAll(' ', '').toUpperCase();
+  for (var i = 1; i < newestFirst.length; i++) {
+    final entry = newestFirst[i];
+    final exit = newestFirst[i - 1];
+    if (!rail(entry) ||
+        !rail(exit) ||
+        entry.regionCode != exit.regionCode ||
+        entry.record.terminalHex == exit.record.terminalHex ||
+        entry.interpretedAmountFen != 0 ||
+        (exit.interpretedAmountFen ?? 0) >= 0 ||
+        exit.record.sequence != (entry.record.sequence + 1) % 0x10000 ||
+        entry.record.recordNumber != exit.record.recordNumber! + 1) {
+      continue;
+    }
+    final elapsed = exit.transactionTime!.difference(entry.transactionTime!);
+    if (elapsed <= Duration.zero || elapsed > const Duration(hours: 12)) {
+      continue;
+    }
+    final id = '${raw(entry)}/${raw(exit)}';
+    links[entry] = (id: id, isEntry: true);
+    links[exit] = (id: id, isEntry: false);
+  }
+  return links;
 }
 
 /// Only the vendor-specific latest in/out clocks can establish direction.

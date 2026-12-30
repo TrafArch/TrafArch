@@ -1,7 +1,6 @@
 import '../../transit_analysis/tunion_analysis_models.dart';
 import '../../../protocols/transit/card_parser.dart';
 import '../../reference_data/data/tunion_knowledge_base.dart';
-import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../domain/card_archive_identity.dart';
 import '../domain/card_fingerprint.dart';
 import '../domain/card_types.dart';
@@ -172,17 +171,12 @@ class CardIdentificationService {
 
   /// CU 卡名按公共信息四字节发行标识识别；城市目录仅提供地区参考。
   IdentifiedCard? _identifyCityUnion(ParsedCard card) {
-    final publicInfo = card.cityUnionFiles
-        .whereType<CjT331PublicInfo>()
-        .firstOrNull;
+    final publicInfo = card.cityUnionPublicInfo;
     // An erased CU serial still has raw bytes, but cannot identify a card.
     if (publicInfo == null || publicInfo.applicationSerialNumber == null) {
       return null;
     }
-    final catalog = knowledge.cityUnionCards.resolveCard(
-      cityCode: publicInfo.cityCode,
-      rawHex: publicInfo.rawHex.replaceAll(' ', ''),
-    );
+    final catalog = knowledge.resolveCityUnionCard(publicInfo);
     final officialName = catalog?.cardName;
     final catalogCity = catalog?.city.trim();
     final cityName = catalogCity != null && catalogCity.isNotEmpty
@@ -192,7 +186,9 @@ class CardIdentificationService {
       cardType: _parserTypes[card.parserId] ?? CardTypes.cityUnion,
       officialName: officialName,
       cityName: cityName,
-      source: _source(officialName, cityName),
+      source: catalog?.hasParserName == true
+          ? CardIdentificationSources.parserOnly
+          : _source(officialName, cityName),
     );
     final fingerprint = CardFingerprint.build(
       system: CardParserIds.cityUnion,

@@ -64,7 +64,7 @@ class TuCuWalletScan {
     final cu = _WalletAttempt('cu', CommonUnitCu.moduleName);
     final hints = directory ?? TransitDirectoryHints();
     final cuReader = CommonUnitCu(apdu);
-    onStage?.call(cu.name);
+    onStage?.call(CommonUnitCu.probeName);
     cu.probed = true;
     try {
       cu.confirmed = await cuReader.select(cu.info, cu.records);
@@ -137,6 +137,7 @@ class TuCuWalletScan {
           (parsed.cityUnionFiles.isNotEmpty ||
               parsed.info.balanceFen != null)) {
         cu.card = parsed;
+        cu.notes.addAll(cuReader.walletIssues);
       }
       if (cuReader.balanceResponses.isNotEmpty) {
         cu.extras.slots['cu.balanceResponses'] = Map.of(
@@ -171,7 +172,7 @@ class _WalletAttempt extends WalletCapture {
   TransitWalletRead finish() {
     if (card != null &&
         info.observedBalance == null &&
-        (id == 'tu' || notes.isEmpty)) {
+        !extras.slots.containsKey('cu.balanceResponses')) {
       notes.add('钱包余额未读取');
     }
     final state = switch ((probed, confirmed, card != null, error != null)) {
@@ -188,7 +189,7 @@ class _WalletAttempt extends WalletCapture {
       readResult: read,
       evidence: ApplicationEvidence(
         appId: id,
-        displayName: name,
+        displayName: card?.parserName ?? name,
         state: state,
         probed: probed,
         confirmed: confirmed,

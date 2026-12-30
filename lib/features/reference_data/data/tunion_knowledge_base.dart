@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../domain/city_union_knowledge_base.dart';
 import 'city_union_region_database.dart';
 import '../domain/station_codes.dart';
@@ -41,6 +42,31 @@ class KnowledgeBase {
   /// 城市一卡通（City Union / CJ/T 331-2016）卡片识别库：城市代码
   /// （邮编前四位 / CU 城市项目代码）→ 城市名 / 省份 / 本地卡名称参考。
   final CityUnionCardTable cityUnionCards;
+
+  /// A confirmed wallet layout can identify the product even when the CU
+  /// catalog is unavailable. Keep catalog names and their source intact.
+  CityUnionCardInfo? resolveCityUnionCard(CjT331PublicInfo? public) {
+    if (public == null) return null;
+    final entry = cityUnionCards.resolveCard(
+      cityCode: public.cityCode,
+      rawHex: public.rawHex.replaceAll(' ', ''),
+    );
+    final profile = public.walletProfile;
+    if (profile.cardName == null) return entry;
+    final city = entry?.city;
+    return CityUnionCardInfo(
+      city: city == null || city.isEmpty ? profile.city ?? '' : city,
+      cardName: entry?.cardName ?? profile.cardName,
+      cardNameStatus: entry?.cardName == null
+          ? CityUnionCardInfo.parserSupported
+          : entry?.cardNameStatus,
+      cuCityProjectCode: entry?.cuCityProjectCode ?? public.cityCode,
+      postalPrefix: entry?.postalPrefix,
+      province: entry?.province,
+      areaType: entry?.areaType,
+      codeStatus: entry?.codeStatus,
+    );
+  }
 
   /// 城市一卡通终端索引匹配器（terminal_index 精确 / 前缀）：CU 行程交易
   /// 终端编号 → 站点。空表示未加载 CU 站点数据库（展示层回退，不猜测）。
