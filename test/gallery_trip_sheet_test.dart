@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
@@ -11,7 +12,6 @@ import 'support/gallery_finders.dart';
 import 'support/gallery_view.dart';
 import 'support/gallery_capture.dart';
 import 'support/gallery_fixture.dart';
-import 'support/platform_channels.dart';
 
 void main() {
   late GalleryController controller;
@@ -471,13 +471,12 @@ void main() {
     expect(find.text('交易后余额'), findsNothing);
   });
 
-  testWidgets('半模态背景覆盖系统导航区并同步导航栏颜色', (tester) async {
+  testWidgets('半模态背景覆盖系统导航区，导航栏透明且图标按表面取色', (tester) async {
     tester.view.physicalSize = const Size(412, 892);
     tester.view.devicePixelRatio = 1;
     tester.view.viewPadding = const FakeViewPadding(bottom: 24);
     tester.view.padding = const FakeViewPadding(bottom: 24);
     addTearDown(tester.view.reset);
-    final style = interceptSystemStyle(tester);
 
     controller.hasRead = true;
     controller.navigate(GalleryPage.trips);
@@ -488,7 +487,13 @@ void main() {
     expect(surface, findsOneWidget);
     expect(tester.getRect(surface).bottom, tester.view.physicalSize.height);
     final fill = tester.widget<Material>(surface).color!;
-    expect(style()['systemNavigationBarColor'], fill.toARGB32());
+    final style = SystemChrome.latestStyle!;
+    expect(style.systemNavigationBarColor, Colors.transparent);
+    expect(style.systemNavigationBarContrastEnforced, isFalse);
+    expect(
+      style.systemNavigationBarIconBrightness,
+      fill.computeLuminance() < .179 ? Brightness.light : Brightness.dark,
+    );
   });
 
   testWidgets('行程详情半模态按内容定高，短明细不留大片空白，长明细到上限才滚动', (tester) async {

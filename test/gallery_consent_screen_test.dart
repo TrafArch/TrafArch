@@ -14,6 +14,7 @@ import 'package:transit_card_analyzer/shared/app_support.dart';
 import 'support/gallery_actions.dart';
 import 'support/gallery_finders.dart';
 import 'support/gallery_wallpaper.dart';
+import 'support/platform_channels.dart';
 
 const _home = Key('protected-home');
 
@@ -34,6 +35,18 @@ void main() {
     );
   });
   tearDown(() => messenger.setMockMethodCallHandler(analytics, null));
+  testWidgets('浅色协议页按遮罩合成后的背景选择亮图标，退出后恢复深色', (tester) async {
+    final style = interceptSystemStyle(tester);
+    await tester.mountAndSettle(_gate(MemorySettingsStore()));
+    expect(style()['statusBarIconBrightness'], 'Brightness.light');
+    expect(style()['systemNavigationBarIconBrightness'], 'Brightness.light');
+    expect(style()['systemNavigationBarColor'], Colors.transparent.toARGB32());
+    expect(style()['systemNavigationBarContrastEnforced'], isFalse);
+    await tester.tapAndSettle(find.text('同意并继续'));
+    expect(style()['statusBarIconBrightness'], 'Brightness.dark');
+    expect(style()['systemNavigationBarIconBrightness'], 'Brightness.dark');
+  });
+
   testWidgets('首次启动时协议入场动画从第一帧沿用系统莫奈', (tester) async {
     const seed = Color(0xff438157);
     mockGalleryWallpaper(tester, () => seed);

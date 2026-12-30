@@ -166,7 +166,7 @@ extension _GalleryInformation on _GalleryViewState {
           ),
           padding: EdgeInsets.fromLTRB(
             16,
-            6,
+            _listTop,
             16,
             30 + MediaQuery.paddingOf(context).bottom,
           ),

@@ -6,14 +6,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/app/legal_consent_gate.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
+import 'package:transit_card_analyzer/gallery/gallery_popup.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/main.dart' as production;
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
 import 'support/gallery_actions.dart';
-import 'support/test_app.dart';
+import 'support/gallery_fixture.dart';
 import 'support/platform_channels.dart';
+import 'support/test_app.dart';
 import 'support/test_database.dart';
 
 void _window(WidgetTester tester, Size size, FakeViewPadding insets) {
@@ -123,6 +127,46 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('内层确认框和根对话框按遮罩调整图标，关闭后恢复', (tester) async {
+    addTearDown(tester.view.reset);
+    _window(
+      tester,
+      const Size(412, 892),
+      const FakeViewPadding(top: 40, bottom: 24),
+    );
+    final c = sampleGalleryController()
+      ..hasRead = true
+      ..navigate(GalleryPage.cards);
+    addTearDown(c.dispose);
+    await tester.mountAndSettle(GalleryApp(controller: c));
+    void expectIcons(Brightness brightness) {
+      final style = SystemChrome.latestStyle!;
+      expect(style.statusBarIconBrightness, brightness);
+      expect(style.systemNavigationBarIconBrightness, brightness);
+      expect(style.systemNavigationBarContrastEnforced, isFalse);
+    }
+
+    c.showOverlay(GalleryOverlay.delete, card: c.current);
+    await tester.pumpAndSettle();
+    expectIcons(Brightness.light);
+    c.back();
+    await tester.pumpAndSettle();
+    expectIcons(Brightness.dark);
+    final navigator = tester.state<NavigatorState>(
+      find.byType(Navigator).first,
+    );
+    final closed = showGalleryDialog<void>(
+      context: navigator.overlay!.context,
+      builder: (_) => const AlertDialog(title: Text('根对话框')),
+    );
+    await tester.pumpAndSettle();
+    expectIcons(Brightness.light);
+    navigator.pop();
+    await tester.pumpAndSettle();
+    await closed;
+    expectIcons(Brightness.dark);
+  });
+
   testWidgets('系统栏图标跟随明暗主题，进入设置及返回后仍保持可读', (tester) async {
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
@@ -132,7 +176,6 @@ void main() {
       const Size(390, 844),
       const FakeViewPadding(top: 32, bottom: 24),
     );
-    final style = interceptSystemStyle(tester);
     final app = _app();
     await tester.runAsync(app.init);
     tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
@@ -150,22 +193,34 @@ void main() {
     await tester.pump();
     expect(appWidget().themeAnimationDuration, Duration.zero);
 
-    expect(style()['systemNavigationBarIconBrightness'], 'Brightness.dark');
-    expect(style()['statusBarIconBrightness'], 'Brightness.dark');
-    final tokens = appWidget().theme!.extension<GalleryTokens>()!;
-    expect(style()['systemNavigationBarColor'], tokens.canvas.toARGB32());
+    final style = SystemChrome.latestStyle!;
+    expect(style.systemNavigationBarIconBrightness, Brightness.dark);
+    expect(style.statusBarIconBrightness, Brightness.dark);
+    expect(style.systemNavigationBarColor, Colors.transparent);
+    expect(style.statusBarColor, Colors.transparent);
+    expect(style.systemNavigationBarContrastEnforced, isFalse);
+    expect(style.systemStatusBarContrastEnforced, isFalse);
 
     tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
     await tester.pumpAndSettle();
-    expect(style()['systemNavigationBarIconBrightness'], 'Brightness.light');
-    expect(style()['statusBarIconBrightness'], 'Brightness.light');
+    expect(
+      SystemChrome.latestStyle!.systemNavigationBarIconBrightness,
+      Brightness.light,
+    );
+    expect(SystemChrome.latestStyle!.statusBarIconBrightness, Brightness.light);
     await tester.tapAndSettle(find.byTooltip('设置'));
     expect(find.text('读卡与数据'), findsOneWidget);
-    expect(style()['systemNavigationBarIconBrightness'], 'Brightness.light');
+    expect(
+      SystemChrome.latestStyle!.systemNavigationBarIconBrightness,
+      Brightness.light,
+    );
     await tester.popAndSettle();
     tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
     await tester.pumpAndSettle();
-    expect(style()['systemNavigationBarIconBrightness'], 'Brightness.dark');
+    expect(
+      SystemChrome.latestStyle!.systemNavigationBarIconBrightness,
+      Brightness.dark,
+    );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();

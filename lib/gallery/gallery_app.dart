@@ -129,9 +129,11 @@ import 'gallery_feedback.dart';
 import 'gallery_knowledge_index.dart';
 import 'gallery_motion.dart';
 import 'gallery_popup.dart';
+import '../shared/presentation/system_bars.dart';
 import '../services/downloaded_visual_pack.dart';
 import 'gallery_rail_line_catalog.dart';
 import 'gallery_spending.dart';
+import 'gallery_system_gesture.dart';
 import 'gallery_archive_spending.dart';
 
 part 'gallery_components.dart';
@@ -168,25 +170,6 @@ part 'gallery_annual_ticket_art.dart';
 part 'gallery_foreground_read.dart';
 part 'gallery_live_archive.dart';
 part 'gallery_live_knowledge.dart';
-
-SystemUiOverlayStyle _gallerySystemOverlayStyle(
-  GalleryTokens tokens,
-  Color navigationSurface,
-) {
-  final canvasIsDark = tokens.canvas.computeLuminance() < .179;
-  final navIsDark = navigationSurface.computeLuminance() < .179;
-  final style = canvasIsDark
-      ? SystemUiOverlayStyle.light
-      : SystemUiOverlayStyle.dark;
-  return style.copyWith(
-    statusBarColor: Colors.transparent,
-    systemNavigationBarColor: navigationSurface,
-    systemNavigationBarDividerColor: Colors.transparent,
-    systemNavigationBarIconBrightness: navIsDark
-        ? Brightness.light
-        : Brightness.dark,
-  );
-}
 
 class GalleryApp extends StatefulWidget {
   const GalleryApp({
@@ -526,9 +509,9 @@ class _GalleryAppState extends State<GalleryApp> {
               builder: (context, child) => GalleryThemeTransition(
                 builder: (tokens, child) =>
                     AnnotatedRegion<SystemUiOverlayStyle>(
-                      value: _gallerySystemOverlayStyle(
-                        tokens,
-                        c.docked && c.isMainPage
+                      value: gallerySystemBars(
+                        tokens.canvas,
+                        navigationSurface: c.docked && c.isMainPage
                             ? tokens.dockedNavigationSurface
                             : tokens.canvas,
                       ),
@@ -687,6 +670,57 @@ class _GalleryViewState extends State<_GalleryView>
   }
 
   bool get _isMain => _entry.kind == GalleryRouteKind.main;
+  // These routes consume the top inset in their list or pinned sliver, not
+  // outside the viewport. Main tabs and fixed search bars keep their SafeArea.
+  bool get _edgeHeader =>
+      !_isMain &&
+      switch (_viewPage) {
+        GalleryPage.settings ||
+        GalleryPage.overdraftSettings ||
+        GalleryPage.feedback ||
+        GalleryPage.acknowledgements ||
+        GalleryPage.licenses ||
+        GalleryPage.qr ||
+        GalleryPage.detail => true,
+        _ => false,
+      };
+
+  double get _listTop =>
+      6 + (_edgeHeader ? MediaQuery.paddingOf(context).top : 0);
+
+  Widget _protectStatusBar(Widget list) {
+    final top = MediaQuery.paddingOf(context).top;
+    if (top == 0) return list;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        list,
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: top * 1.35,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    t.canvas.withValues(alpha: .96),
+                    t.canvas.withValues(alpha: .84),
+                    t.canvas.withValues(alpha: 0),
+                  ],
+                  stops: const [0, .68, 1],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   GalleryCard get _selectedCard => c.cards.firstWhere(
     (card) => card.id == _entry.cardId,
     orElse: () => c.current,
@@ -1054,24 +1088,29 @@ class _GalleryViewState extends State<_GalleryView>
       }
     }
     if (_entry.overlay != null) {
+      // Only the bottom sheet paints over a system bar. Leave the other
+      // samples to the animated barrier (or the page for transparent menus).
       final sheet = _GalleryModalLayout.resolve(
         context,
         _entry.overlay!,
       ).isSheet;
-      return AnnotatedRegion<SystemUiOverlayStyle>(
-        value: _gallerySystemOverlayStyle(t, sheet ? t.raised : t.canvas),
-        child: Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(context).bottom,
-          ),
-          child: SafeArea(
-            bottom: false,
-            child: Stack(
-              key: _menuRoot,
-              fit: StackFit.expand,
-              children: _overlay(),
-            ),
-          ),
+      final content = Stack(
+        key: _menuRoot,
+        fit: StackFit.expand,
+        children: _overlay(),
+      );
+      return Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SafeArea(
+          bottom: false,
+          child: sheet
+              ? AnnotatedRegion<SystemUiOverlayStyle>(
+                  value: gallerySystemBars(t.raised),
+                  child: content,
+                )
+              : content,
         ),
       );
     }
@@ -1079,9 +1118,10 @@ class _GalleryViewState extends State<_GalleryView>
     // rebuild the covered main content through its LayoutBuilder.
     final navigationRoute = _isMain ? ModalRoute.of<void>(context) : null;
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: _gallerySystemOverlayStyle(
-        t,
-        c.docked && _isMain && !_GalleryRailScope.activeOf(context)
+      value: gallerySystemBars(
+        t.canvas,
+        navigationSurface:
+            c.docked && _isMain && !_GalleryRailScope.activeOf(context)
             ? t.dockedNavigationSurface
             : t.canvas,
       ),
@@ -1104,6 +1144,9 @@ class _GalleryViewState extends State<_GalleryView>
                 : t.canvas,
             resizeToAvoidBottomInset: true,
             body: SafeArea(
+              top: !_edgeHeader,
+              left: !_isMain,
+              right: !_isMain,
               bottom: false,
               child: LayoutBuilder(
                 builder: (context, constraints) {
@@ -1132,42 +1175,46 @@ class _GalleryViewState extends State<_GalleryView>
                         if (_entry.overlay != null)
                           ..._overlay()
                         else ...[
-                          GalleryReadingSurface(
-                            child: PageStorage(
-                              bucket: _bucket,
-                              child: _isMain
-                                  ? Column(
-                                      children: [
-                                        ConstrainedBox(
-                                          constraints: BoxConstraints(
-                                            maxHeight: math.max(
-                                              0.0,
-                                              _bodySize.height -
-                                                  _navLayout.occupiedHeight -
-                                                  72,
+                          SafeArea(
+                            top: false,
+                            bottom: false,
+                            child: GalleryReadingSurface(
+                              child: PageStorage(
+                                bucket: _bucket,
+                                child: _isMain
+                                    ? Column(
+                                        children: [
+                                          ConstrainedBox(
+                                            constraints: BoxConstraints(
+                                              maxHeight: math.max(
+                                                0.0,
+                                                _bodySize.height -
+                                                    _navLayout.occupiedHeight -
+                                                    72,
+                                              ),
+                                            ),
+                                            child: SingleChildScrollView(
+                                              key: const PageStorageKey(
+                                                'gallery-main-header-scroll',
+                                              ),
+                                              primary: false,
+                                              child: _mainHeader(),
                                             ),
                                           ),
-                                          child: SingleChildScrollView(
-                                            key: const PageStorageKey(
-                                              'gallery-main-header-scroll',
+                                          Expanded(
+                                            child: _GalleryMainTransition(
+                                              page: _viewPage,
+                                              reduceMotion: _reduceMotion,
+                                              builder: _mainPage,
                                             ),
-                                            primary: false,
-                                            child: _mainHeader(),
                                           ),
-                                        ),
-                                        Expanded(
-                                          child: _GalleryMainTransition(
-                                            page: _viewPage,
-                                            reduceMotion: _reduceMotion,
-                                            builder: _mainPage,
-                                          ),
-                                        ),
-                                      ],
-                                    )
-                                  : KeyedSubtree(
-                                      key: ValueKey(_viewPage),
-                                      child: _page(_viewPage),
-                                    ),
+                                        ],
+                                      )
+                                    : KeyedSubtree(
+                                        key: ValueKey(_viewPage),
+                                        child: _page(_viewPage),
+                                      ),
+                              ),
                             ),
                           ),
                           if (c.live case final _GalleryLiveRead live
@@ -1247,7 +1294,7 @@ class _GalleryViewState extends State<_GalleryView>
       GalleryPage.qr => _qr(),
       GalleryPage.feedback => _feedback(),
       GalleryPage.acknowledgements => _acknowledgements(),
-      GalleryPage.licenses => _licensePage(),
+      GalleryPage.licenses => _protectStatusBar(_licensePage()),
       GalleryPage.annual ||
       GalleryPage.annualRanks ||
       GalleryPage.annualList => _annualPage(),
@@ -1265,7 +1312,7 @@ class _GalleryViewState extends State<_GalleryView>
     );
     final padding = EdgeInsets.fromLTRB(
       16,
-      6,
+      _listTop,
       16,
       _isMain
           ? _navLayout.listBottom
@@ -1281,7 +1328,8 @@ class _GalleryViewState extends State<_GalleryView>
         children: children,
       );
     }
-    return ListView(key: key, padding: padding, children: children);
+    final list = ListView(key: key, padding: padding, children: children);
+    return _edgeHeader ? _protectStatusBar(list) : list;
   }
 
   void _toast(

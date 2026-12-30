@@ -34,6 +34,13 @@ internal class WindowInsetsHandler(
             val mandatory = insets.getInsets(WindowInsets.Type.mandatorySystemGestures()).bottom
             return max(navigation, mandatory)
         }
-        return insets.systemWindowInsetBottom
+        // Before R, systemWindowInsetBottom can include the entire IME. Only
+        // report stable bar geometry; Flutter accounts for the keyboard itself.
+        val navigation = insets.stableInsetBottom
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            max(navigation, insets.mandatorySystemGestureInsets.bottom)
+        } else {
+            navigation
+        }
     }
 }

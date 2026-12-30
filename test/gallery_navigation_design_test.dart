@@ -686,8 +686,11 @@ void main() {
           tester.view.padding = FakeViewPadding(bottom: bottom, right: right);
           c.update(() => c.docked = docked);
           await tester.pumpAndSettle();
-          final navigation = tester.rectByValueKey('gallery-navigation');
+          final navigation = tester.rectByValueKey('nav-bar');
           final home = tester.rectByValueKey('nav-home');
+          if (docked) {
+            expect(tester.rectByValueKey('gallery-docked-bar').right, 892);
+          }
           expect(navigation.right, lessThanOrEqualTo(892 - right));
           expect(home.bottom, lessThanOrEqualTo(412 - bottom));
           expect(tester.takeException(), isNull);

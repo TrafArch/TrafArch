@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import 'gallery_motion.dart';
+import 'gallery_system_gesture.dart';
 
 /// Adds downward touch dismissal to a centered or near-full popup panel.
 ///
@@ -100,15 +101,7 @@ class _GalleryPopupDragState extends State<GalleryPopupDrag>
         event.buttons != kPrimaryButton) {
       return false;
     }
-    final media = MediaQuery.maybeOf(context);
-    final insets = media?.systemGestureInsets ?? EdgeInsets.zero;
-    final size = media?.size;
-    final point = event.position;
-    return size == null ||
-        (point.dx >= insets.left &&
-            point.dx < size.width - insets.right &&
-            point.dy >= insets.top &&
-            point.dy < size.height - insets.bottom);
+    return galleryAllowsDrag(context, event);
   }
 
   void _onPointerDown(PointerDownEvent event) {

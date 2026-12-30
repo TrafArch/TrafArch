@@ -817,8 +817,8 @@ class _GalleryPopupRoute extends PopupRoute<void>
   @override
   Widget buildModalBarrier() => AnimatedBuilder(
     animation: Listenable.merge([animation!, _dragVisibility]),
-    builder: (context, _) => ModalBarrier(
-      color: Color.lerp(
+    builder: (context, _) {
+      final scrim = Color.lerp(
         Colors.transparent,
         _resolvedBarrierColor(context),
         _dragVisibility.value *
@@ -827,18 +827,27 @@ class _GalleryPopupRoute extends PopupRoute<void>
                 : _popup
                 ? galleryPopupScrimProgress(animation!, this)
                 : motionProgress(animation!)),
-      ),
-      dismissible: barrierDismissible,
-      onDismiss: () {
-        if (_faceCropping) {
-          configuration.controller.exitFaceCrop();
-        } else {
-          navigator?.maybePop();
-        }
-      },
-      semanticsLabel: barrierLabel,
-      barrierSemanticsDismissible: true,
-    ),
+      )!;
+      final barrier = ModalBarrier(
+        color: scrim,
+        dismissible: barrierDismissible,
+        onDismiss: () {
+          if (_faceCropping) {
+            configuration.controller.exitFaceCrop();
+          } else {
+            navigator?.maybePop();
+          }
+        },
+        semanticsLabel: barrierLabel,
+        barrierSemanticsDismissible: true,
+      );
+      if (scrim.a == 0) return barrier;
+      final tokens = Theme.of(context).extension<GalleryTokens>()!;
+      return AnnotatedRegion<SystemUiOverlayStyle>(
+        value: gallerySystemBars(Color.alphaBlend(scrim, tokens.canvas)),
+        child: barrier,
+      );
+    },
   );
   @override
   Duration get transitionDuration => configuration.reduceMotion

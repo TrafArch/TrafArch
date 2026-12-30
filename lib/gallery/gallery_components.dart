@@ -1044,14 +1044,18 @@ extension _GalleryComponents on _GalleryViewState {
         color: t.dockedNavigationSurface,
         child: Padding(
           padding: EdgeInsets.only(bottom: layout.bottomSpace),
-          child: GalleryReadingSurface(child: bar),
+          child: SafeArea(
+            top: false,
+            bottom: false,
+            child: GalleryReadingSurface(child: bar),
+          ),
         ),
       );
     }
     return Padding(
       padding: EdgeInsets.only(
-        left: side,
-        right: side,
+        left: side + MediaQuery.paddingOf(context).left,
+        right: side + MediaQuery.paddingOf(context).right,
         bottom: layout.bottomSpace,
       ),
       child: ConstrainedBox(

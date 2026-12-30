@@ -306,10 +306,8 @@ extension _GalleryFaceCropper on _GalleryViewState {
     final cropping = !unavailable && (session?.editing ?? false);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final available = math.max(
-          0.0,
-          constraints.maxHeight - MediaQuery.paddingOf(context).bottom,
-        );
+        final bottom = MediaQuery.paddingOf(context).bottom;
+        final available = math.max(0.0, constraints.maxHeight - bottom);
         final gap = available < 240 ? 0.0 : (cropping ? 8.0 : 16.0);
         final route = ModalRoute.of(context);
         Widget faceBody() => Column(
@@ -349,7 +347,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
         );
 
         Widget sheetBody() => SingleChildScrollView(
-          padding: const EdgeInsets.all(22),
+          padding: EdgeInsets.fromLTRB(22, 22, 22, 22 + bottom),
           child: faceBody(),
         );
 
@@ -383,7 +381,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
           child: SafeArea(
             top: true,
             // 半模态表面直达屏幕物理底部，系统导航栏区域由表面自身填充；
-            // 手势区由 Material 内层的 SafeArea 让给内容，同通用弹层路径。
+            // 列表末尾与裁切器固定操作行分别避让手势区。
             bottom: false,
             child: Padding(
               padding: EdgeInsets.fromLTRB(0, gap, 0, 0),
@@ -393,7 +391,6 @@ extension _GalleryFaceCropper on _GalleryViewState {
                   maxHeight: math.max(
                     0.0,
                     cropping
-                        // The inner SafeArea already reserves the bottom inset.
                         ? constraints.maxHeight - gap
                         : math.min(available * .9, available - gap),
                   ),
@@ -422,19 +419,14 @@ extension _GalleryFaceCropper on _GalleryViewState {
                             ),
                           ),
                           clipBehavior: Clip.antiAlias,
-                          child: SafeArea(
-                            top: false,
-                            left: false,
-                            right: false,
-                            child: _reduceMotion
-                                ? content
-                                : AnimatedSize(
-                                    duration: _GalleryMotion.sheet,
-                                    curve: _GalleryMotion.curve,
-                                    alignment: Alignment.topCenter,
-                                    child: content,
-                                  ),
-                          ),
+                          child: _reduceMotion
+                              ? content
+                              : AnimatedSize(
+                                  duration: _GalleryMotion.sheet,
+                                  curve: _GalleryMotion.curve,
+                                  alignment: Alignment.topCenter,
+                                  child: content,
+                                ),
                         ),
                       ),
                     ),
@@ -546,7 +538,12 @@ extension _GalleryFaceCropper on _GalleryViewState {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            10,
+            16,
+            12 + MediaQuery.paddingOf(context).bottom,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
