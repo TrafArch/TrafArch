@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
@@ -149,12 +150,41 @@ void main() {
     expect(find.text('昵称（选填）'), findsOneWidget);
 
     final save = find.byValueKey('annual-letter-save');
+    final share = find.byValueKey('annual-letter-share');
+    expect(find.text('一键分享'), findsOneWidget);
+    expect(tester.getRect(share).right + 12, tester.getRect(save).left);
+    expect(tester.getSize(share), tester.getSize(save));
     await tester.waitUntil(
       () => tester.widget<FilledButton>(save).onPressed != null,
       '昼间插画和应用图标加载完成后应可制卡',
     );
     await tester.tapAndSettle(find.text('夜间'));
     expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+
+    const channel = MethodChannel('transit_card_analyzer/archive_documents');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'sharePng') {
+        throw PlatformException(code: 'IMAGE_SHARE_FAILED');
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.tapAndPump(share);
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    expect(tester.widget<FilledButton>(share).onPressed, isNull);
+    await tester.waitUntil(() => calls.isNotEmpty, '应直接分享 PNG');
+    await tester.pumpAndSettle();
+    expect(calls.single.method, 'sharePng');
+    expect(calls.single.arguments['fileName'], 'TrafArch-2026-Night.png');
+    expect(find.text('无法打开分享，请稍后重试'), findsOneWidget);
+    await tester.tapAndPump(save);
+    await tester.waitUntil(() => calls.length == 2, '分享失败后仍可保存');
+    expect(calls.last.method, 'savePng');
+    expect(calls.last.arguments['bytes'], calls.first.arguments['bytes']);
+    await tester.pumpAndSettle();
 
     await tester.tapAndSettle(find.byTooltip('返回来信'));
     expect(find.text('亲爱的朋友：'), findsOneWidget);
