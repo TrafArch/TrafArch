@@ -3650,6 +3650,10 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   return <String, dynamic>{
     'kind': kind,
     'facility': ?facility,
+    if (completed && citySystem == 'cu')
+      'directionEvidence': ?_tripInfoField(info, '进出站依据'),
+    if (!completed && citySystem == 'cu')
+      'locationEvidence': ?_tripInfoField(info, '线路站点识别'),
     'date': clock.date,
     'isoDate': ?clock.isoDate,
     if (startDay != null && endDay != null && startDay != endDay)

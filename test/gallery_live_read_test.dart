@@ -79,6 +79,8 @@ import 'support/gallery_capture.dart';
 import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
 import 'support/hex_fixture.dart';
+import 'support/online_reference_fixture.dart';
+import 'support/reference_storage.dart' show useTemporarySupport;
 import 'support/rail_visual_fixture.dart';
 import 'support/test_database.dart';
 import 'support/jt_t1179_sample.dart';
@@ -4500,6 +4502,89 @@ void main() {
     await _navigate(tester, 'cards');
     await tester.tapKeyAndLoad(ValueKey('wallet-card-${card.id}'));
     checkRows(controller.ledger(controller.selectedCard));
+    controller.showOverlay(
+      GalleryOverlay.trip,
+      trip: controller.ledger(controller.selectedCard).first,
+    );
+    await tester.pumpAndSettle();
+    _expectIn(
+      find.byKey(const ValueKey('trip-detail-field-线路站点识别')),
+      find.textContaining('未加载'),
+    );
+    await _unmount(tester);
+  });
+
+  testWidgets('重庆老版跨日轨道配对和公交线号在实时、卡包与详情一致', (tester) async {
+    useTemporarySupport('ta-cq-gallery-');
+    final bundle = await tester.runAsync(
+      () async => StationFixtureBundle(
+        cu: cuFixture(
+          addRows: (db) {
+            db.execute("INSERT INTO region_codes VALUES ('4000','示例城市')");
+            for (final (terminal, kind, line, station) in [
+              ('4000771100AD', 'metro', '测试甲线', '东站'),
+              ('4000772200BE', 'metro', '测试乙线', '西站'),
+              ('400066004411', 'bus', '708', '北街'),
+            ]) {
+              db.execute(
+                '''INSERT INTO station_lookup (region_code,match_key,match_mode,
+            required_transaction_type,priority,station_id,transport_type,line_name,station_name,
+            system_name,source_field,source_key,source_region_code,raw_value_json)
+            VALUES ('4000',?,'exact',-1,1,10,?,?,?,'示例','fixture',?,'4000','[]')''',
+                [terminal, kind, line, station, terminal],
+              );
+            }
+          },
+        ),
+      ),
+    );
+    final fixture = await _showGallery(
+      tester,
+      kind: _CardKind.cu,
+      referenceBundle: bundle,
+    );
+    expect(fixture.app.knowledgeBase?.loadIssues, isEmpty);
+    fixture.native
+      ..cuPublic = fromHex(
+        '000040000126000000014000012345678901234520200229203512310000',
+      )
+      ..transactions = [
+        fromHex('0021000000000001000640006700234420241230070001'),
+        fromHex('002000000000000113094000772200BE20241230001501'),
+        fromHex('001F00000000000000094000771100AD20241229235001'),
+        fromHex('001E000000000000960640006600441120241229200001'),
+      ];
+    await _read(tester, '开始读取', saveNew: true);
+    final card = (await tester.savedCards(fixture.repository))!.single;
+    await _navigate(tester, 'trips');
+    final controller = tester.gallery;
+    for (final archived in [false, true]) {
+      if (archived) {
+        await _navigate(tester, 'cards');
+        await tester.tapKeyAndLoad(ValueKey('wallet-card-${card.id}'));
+      }
+      final rows = archived
+          ? controller.ledger(controller.selectedCard)
+          : controller.trips;
+      expect(rows.map((r) => r['kind']), ['bus', 'rail', 'bus']);
+      expect(rows.first['locationEvidence'], contains('未匹配'));
+      expect(rows.last['title'], '公交 708路');
+      final rail = rows[1];
+      expect(rail['entryStation'], '东站');
+      expect(rail['exitStation'], '西站');
+      expect(rail['entryLine'], '测试甲线');
+      expect(rail['exitLine'], '测试乙线');
+      expect(rail['dateRange'], isNotNull);
+      expect((rail['amount'] as String).replaceAll(' ', ''), '-¥2.75');
+      controller.showOverlay(GalleryOverlay.trip, trip: rail);
+      await tester.pumpAndSettle();
+      _expectIn(
+        find.byKey(const ValueKey('trip-detail-field-进出站依据')),
+        find.textContaining('推断'),
+      );
+      controller.back();
+      await tester.pumpAndSettle();
+    }
     await _unmount(tester);
   });
 
@@ -11414,6 +11499,7 @@ Future<_Fixture> _recoverOverExisting(WidgetTester tester) async {
 
 Future<_Fixture> _showGallery(
   WidgetTester tester, {
+  AssetBundle? referenceBundle,
   _CardKind kind = _CardKind.tu,
   DateTime Function() now = DateTime.now,
   _Reader? reader,
@@ -11431,6 +11517,7 @@ Future<_Fixture> _showGallery(
   _size(tester);
   final fixture = _Fixture(
     kind: kind,
+    referenceBundle: referenceBundle,
     memoryPlatform: memoryPlatform,
     reader: reader,
     shenzhen: shenzhen,
@@ -11519,6 +11606,7 @@ const _idm = '0102030405060708';
 
 class _Fixture {
   _Fixture({
+    AssetBundle? referenceBundle,
     _CardKind kind = _CardKind.tu,
     _Reader? reader,
     bool shenzhen = false,
@@ -11535,7 +11623,7 @@ class _Fixture {
     app = AppDependencies(
       database: database ?? testDatabase(),
       memoryPlatform: memoryPlatform,
-      bundle: MissingTestAssets(),
+      bundle: referenceBundle ?? MissingTestAssets(),
       channel: native,
       nfcAdapterStates: nfcAdapterStates,
       felicaReaderSupport: felicaReaderSupport,

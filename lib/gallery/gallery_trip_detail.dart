@@ -71,6 +71,10 @@ extension _GalleryTripDetail on _GalleryViewState {
                   _ => '其他',
                 },
           ),
+        if (trip['directionEvidence'] case final String evidence)
+          ('进出站依据', evidence),
+        if (trip['locationEvidence'] case final String reason)
+          ('线路站点识别', reason),
         if (kind == 'recharge' || kind == 'other')
           ('交易时间', _recordedTripValue(trip['time'])),
         (
