@@ -820,6 +820,8 @@ class _AnnualLetterSheet extends StatefulWidget {
   State<_AnnualLetterSheet> createState() => _AnnualLetterSheetState();
 }
 
+enum _CardExport { share, save }
+
 class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     with SingleTickerProviderStateMixin {
   late final AnimationController _train;
@@ -830,8 +832,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
   AnnualLetterArt? _art;
   Object? _artError;
   bool _artLoading = false;
-  bool _saving = false;
-  int _saveSerial = 0;
+  _CardExport? _exporting;
   String? _nicknameError;
 
   GalleryController get _c =>
@@ -871,7 +872,6 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
 
   @override
   void dispose() {
-    _saveSerial++;
     _train.dispose();
     _letterScroll.dispose();
     _cardScroll.dispose();
@@ -912,17 +912,17 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     return Theme.of(context).brightness == Brightness.dark;
   }
 
-  Future<void> _save() async {
+  Future<void> _exportCard(_CardExport action) async {
     final error = annualLetterNicknameError(_nickname.text);
     if (error != null) {
       setState(() => _nicknameError = error);
       return;
     }
-    if (_art == null || _saving) return;
-    final serial = ++_saveSerial;
+    if (_art == null || _exporting != null) return;
     final nickname = normalizeAnnualLetterNickname(_nickname.text);
     final night = _night;
-    setState(() => _saving = true);
+    setState(() => _exporting = action);
+    var failure = '图片生成失败，请重试';
     try {
       final bytes = await encodeAnnualLetterPng(
         snapshot: widget.snapshot,
@@ -930,35 +930,74 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
         night: night,
         art: _art!,
       );
-      if (!mounted || serial != _saveSerial) return;
+      if (!mounted || !_c.annualLetterCardMode) return;
       final store =
           _GalleryLiveScope.of(context)?.app.images ??
           const MethodChannelImageDocumentStore();
-      final saved = await store.savePng(
-        annualLetterFileName(widget.snapshot.year, night: night),
-        bytes,
-      );
-      if (!mounted || serial != _saveSerial) return;
+      final name = annualLetterFileName(widget.snapshot.year, night: night);
+      if (action == _CardExport.share) {
+        failure = '无法打开分享，请稍后重试';
+        await store.sharePng(name, bytes);
+        return;
+      }
+      failure = '保存失败，请重新选择位置';
+      final saved = await store.savePng(name, bytes);
+      if (!mounted) return;
       if (saved != null) {
         context.findAncestorStateOfType<_GalleryViewState>()!._toast(
           '年度总结卡片已保存',
         );
       }
-    } on PlatformException {
-      if (!mounted || serial != _saveSerial) return;
-      context.findAncestorStateOfType<_GalleryViewState>()!._toast(
-        '保存失败，请重新选择位置',
-        type: GalleryFeedbackType.error,
-      );
     } catch (_) {
-      if (!mounted || serial != _saveSerial) return;
+      if (!mounted) return;
       context.findAncestorStateOfType<_GalleryViewState>()!._toast(
-        '图片生成失败，请重试',
+        failure,
         type: GalleryFeedbackType.error,
       );
     } finally {
-      if (mounted && serial == _saveSerial) setState(() => _saving = false);
+      if (mounted) setState(() => _exporting = null);
     }
+  }
+
+  Widget _exportActions(BuildContext context, BoxConstraints constraints) {
+    final enabled =
+        _exporting == null && _art != null && _nicknameError == null;
+    final font = Theme.of(context).textTheme.labelLarge?.fontSize ?? 14;
+    final scaled = MediaQuery.textScalerOf(context).scale(font);
+    final stack = constraints.maxWidth < 2 * (52 + 5 * scaled) + 12;
+    final style = FilledButton.styleFrom(
+      minimumSize: const Size(0, 48),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      iconSize: 20,
+    );
+    final share = FilledButton.tonalIcon(
+      key: const ValueKey('annual-letter-share'),
+      style: style,
+      onPressed: enabled ? () => _exportCard(_CardExport.share) : null,
+      icon: const Icon(Icons.share_outlined),
+      label: Text(_exporting == _CardExport.share ? '正在生成…' : '一键分享'),
+    );
+    final save = FilledButton.icon(
+      key: const ValueKey('annual-letter-save'),
+      style: style,
+      onPressed: enabled ? () => _exportCard(_CardExport.save) : null,
+      icon: const Icon(Icons.save_alt_rounded),
+      label: Text(_exporting == _CardExport.save ? '正在生成…' : '保存图片'),
+    );
+    if (stack) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [share, const SizedBox(height: 12), save],
+      );
+    }
+    return Row(
+      children: [
+        Expanded(child: share),
+        const SizedBox(width: 12),
+        Expanded(child: save),
+      ],
+    );
   }
 
   @override
@@ -1227,7 +1266,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
                           child: _AnnualLetterModeButton(
                             label: nightChoice ? '夜间' : '昼间',
                             selected: night == nightChoice,
-                            enabled: !_saving,
+                            enabled: _exporting == null,
                             tokens: widget.tokens,
                             onTap: () {
                               _c.update(
@@ -1295,7 +1334,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
                 key: const ValueKey('annual-letter-nickname'),
                 controller: _nickname,
                 focusNode: _nicknameFocus,
-                enabled: !_saving,
+                enabled: _exporting == null,
                 decoration: InputDecoration(
                   labelText: '昵称（选填）',
                   hintText: '输入昵称，预览会同步更新',
@@ -1333,17 +1372,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-            child: SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: FilledButton(
-                key: const ValueKey('annual-letter-save'),
-                onPressed: _saving || _art == null || _nicknameError != null
-                    ? null
-                    : _save,
-                child: Text(_saving ? '正在生成…' : '保存图片'),
-              ),
-            ),
+            child: LayoutBuilder(builder: _exportActions),
           ),
         ),
       ],

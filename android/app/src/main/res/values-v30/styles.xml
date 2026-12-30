@@ -1,11 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The launch window must also allow cutouts before Flutter draws insets. -->
-    <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
-        <item name="android:windowBackground">@drawable/launch_background</item>
-        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
-    </style>
-    <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
+    <!-- LaunchTheme inherits this cutout policy in both light and dark mode. -->
+    <style name="NormalTheme" parent="@style/EdgeWindow">
         <item name="android:windowBackground">?android:colorBackground</item>
         <item name="android:windowLayoutInDisplayCutoutMode">always</item>
     </style>

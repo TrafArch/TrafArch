@@ -298,23 +298,29 @@ void _paintFooter(
   canvas.restore();
 
   final textLeft = annualLetterCardInset + iconSize + 28;
-  _paintText(
-    canvas,
-    'TrafArch 途光',
-    TextStyle(
-      color: colors.text,
-      fontSize: 42,
-      height: 1.3,
-      fontWeight: FontWeight.w600,
-    ),
-    Offset(textLeft, iconTop + 8),
-    520,
+  const brand = 'TrafArch 途光';
+  const caption = '年度乘车足迹';
+  const gap = 6.0;
+  final brandStyle = TextStyle(
+    color: colors.text,
+    fontSize: 42,
+    height: 1.3,
+    fontWeight: FontWeight.w600,
   );
+  final captionStyle = TextStyle(
+    color: colors.muted,
+    fontSize: 28,
+    height: 1.3,
+  );
+  final brandHeight = _measureText(brand, brandStyle, 520);
+  final captionHeight = _measureText(caption, captionStyle, 520);
+  final y = iconRect.center.dy - (brandHeight + gap + captionHeight) / 2;
+  _paintText(canvas, brand, brandStyle, Offset(textLeft, y), 520);
   _paintText(
     canvas,
-    '年度乘车足迹',
-    TextStyle(color: colors.muted, fontSize: 28, height: 1.3),
-    Offset(textLeft, iconTop + 52),
+    caption,
+    captionStyle,
+    Offset(textLeft, y + brandHeight + gap),
     520,
   );
   _paintText(

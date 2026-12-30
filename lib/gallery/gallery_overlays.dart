@@ -22,10 +22,8 @@ extension _GalleryOverlays on _GalleryViewState {
     return [
       LayoutBuilder(
         builder: (context, constraints) {
-          final available = math.max(
-            0.0,
-            constraints.maxHeight - MediaQuery.paddingOf(context).bottom,
-          );
+          final bottom = MediaQuery.paddingOf(context).bottom;
+          final available = math.max(0.0, constraints.maxHeight - bottom);
           final gap = available < 240 ? 0.0 : 16.0;
           return Align(
             alignment: sheet ? Alignment.bottomCenter : Alignment.center,
@@ -78,46 +76,43 @@ extension _GalleryOverlays on _GalleryViewState {
                                 ),
                               ),
                               clipBehavior: Clip.antiAlias,
-                              child: SafeArea(
-                                top: false,
-                                left: false,
-                                right: false,
-                                child: SingleChildScrollView(
-                                  padding: EdgeInsets.all(nameForm ? 18 : 22),
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: _text(
-                                              _overlayTitle(type),
-                                              role: GalleryTypography.section,
-                                              weight: FontWeight.w600,
-                                            ),
+                              child: SingleChildScrollView(
+                                padding:
+                                    EdgeInsets.all(nameForm ? 18 : 22) +
+                                    EdgeInsets.only(bottom: sheet ? bottom : 0),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: _text(
+                                            _overlayTitle(type),
+                                            role: GalleryTypography.section,
+                                            weight: FontWeight.w600,
                                           ),
-                                          IconButton(
-                                            autofocus:
-                                                type != GalleryOverlay.save &&
-                                                type != GalleryOverlay.rename,
-                                            tooltip: '关闭',
-                                            onPressed: c.back,
-                                            icon: const Icon(
-                                              Icons.close_rounded,
-                                              size: 21,
-                                            ),
+                                        ),
+                                        IconButton(
+                                          autofocus:
+                                              type != GalleryOverlay.save &&
+                                              type != GalleryOverlay.rename,
+                                          tooltip: '关闭',
+                                          onPressed: c.back,
+                                          icon: const Icon(
+                                            Icons.close_rounded,
+                                            size: 21,
                                           ),
-                                        ],
-                                      ),
-                                      if (type == GalleryOverlay.delete)
-                                        Divider(height: 17, color: t.line)
-                                      else
-                                        _gap(nameForm ? 8 : 12),
-                                      _overlayBody(type),
-                                    ],
-                                  ),
+                                        ),
+                                      ],
+                                    ),
+                                    if (type == GalleryOverlay.delete)
+                                      Divider(height: 17, color: t.line)
+                                    else
+                                      _gap(nameForm ? 8 : 12),
+                                    _overlayBody(type),
+                                  ],
                                 ),
                               ),
                             ),
@@ -216,18 +211,18 @@ extension _GalleryOverlays on _GalleryViewState {
     GalleryOverlay.mode ||
     GalleryOverlay.annualYear => Column(children: _dropdownItems(type)),
     GalleryOverlay.face => _faceSheet(),
-    GalleryOverlay.trip => SafeArea(
-      top: false,
-      left: false,
-      right: false,
-      child: SingleChildScrollView(
-        // The phone sheet and drawer use different scroll controllers. Keep
-        // the reading position in this trip's route when the shell changes.
-        key: const PageStorageKey('trip-detail-scroll'),
-        controller: scrollController,
-        padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
-        child: _adaptiveTripDetail(),
+    GalleryOverlay.trip => SingleChildScrollView(
+      // The phone sheet and drawer use different scroll controllers. Keep
+      // the reading position in this trip's route when the shell changes.
+      key: const PageStorageKey('trip-detail-scroll'),
+      controller: scrollController,
+      padding: EdgeInsets.fromLTRB(
+        18,
+        12,
+        18,
+        20 + MediaQuery.paddingOf(context).bottom,
       ),
+      child: _adaptiveTripDetail(),
     ),
     GalleryOverlay.export => _stretchColumn([
       _caption('内容预览 · 尚未保存文件', color: t.warn),

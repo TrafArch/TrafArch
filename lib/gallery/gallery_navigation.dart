@@ -175,7 +175,6 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
   final _navigator = GlobalKey<NavigatorState>();
   final _innerBackStack = _GalleryBackStack();
   final _cardFlightEntries = <String, _WalletOrigin>{};
-  final _annualFlightEntries = <String, _AnnualOrigin>{};
   late final _innerObservers = <NavigatorObserver>[_innerBackStack];
   final _anchors = _GalleryAnchorRegistry();
   final Map<String, ModalRoute<void>> _routes = {};
@@ -205,38 +204,6 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
         bounds,
         source,
         card,
-        preview,
-      );
-    }
-  }
-
-  void _openAnnual(BuildContext source, Widget preview) {
-    _openAnnualFrom(
-      source,
-      'annual-entry',
-      preview,
-      () => widget.controller.navigate(GalleryPage.annual),
-      GalleryPage.annual,
-    );
-  }
-
-  void _openAnnualFrom(
-    BuildContext source,
-    String originId,
-    Widget preview,
-    VoidCallback navigate,
-    GalleryPage destination,
-  ) {
-    final controller = widget.controller;
-    final bounds = !_reduceMotion ? _AnnualOrigin.measure(source) : null;
-    final before = controller.navigationStack.last.id;
-    navigate();
-    final entry = controller.navigationStack.last;
-    if (bounds != null && entry.page == destination && entry.id != before) {
-      _annualFlightEntries[entry.id] = _AnnualOrigin(
-        originId,
-        bounds,
-        source,
         preview,
       );
     }
@@ -457,7 +424,6 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     _gesture = null;
     _anchors.dispose();
     _cardFlightEntries.clear();
-    _annualFlightEntries.clear();
     super.dispose();
   }
 
@@ -503,13 +469,11 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
                   entry: entry,
                   controller: widget.controller,
                   cardOrigin: _cardFlightEntries[entry.id],
-                  annualOrigin: _annualFlightEntries[entry.id],
                   reduceMotion: _reduceMotion,
                   onCreated: (route) => _routes[entry.id] = route,
                   onDisposed: () {
                     _routes.remove(entry.id);
                     _cardFlightEntries.remove(entry.id);
-                    _annualFlightEntries.remove(entry.id);
                   },
                   child: AnimatedBuilder(
                     animation: Listenable.merge([
@@ -551,7 +515,6 @@ class _GalleryRoutePage extends Page<void> {
     required this.onCreated,
     required this.onDisposed,
     this.cardOrigin,
-    this.annualOrigin,
   }) : super(
          key: ValueKey(entry.id),
          name: entry.overlay?.name ?? entry.page.name,
@@ -562,7 +525,6 @@ class _GalleryRoutePage extends Page<void> {
   final Widget child;
   final bool reduceMotion;
   final _WalletOrigin? cardOrigin;
-  final _AnnualOrigin? annualOrigin;
   final ValueChanged<ModalRoute<void>> onCreated;
   final VoidCallback onDisposed;
 
@@ -693,8 +655,7 @@ class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
   void didChangeNext(Route<dynamic>? nextRoute) {
     _coveredByFlight =
         nextRoute is _GalleryPageRoute &&
-        (nextRoute.configuration.cardOrigin != null ||
-            nextRoute.configuration.annualOrigin != null);
+        nextRoute.configuration.cardOrigin != null;
     super.didChangeNext(nextRoute);
   }
 
@@ -736,15 +697,6 @@ class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
         returning:
             animation.status == AnimationStatus.reverse || popGestureInProgress,
         cardId: configuration.entry.cardId,
-        child: interactive(child),
-      );
-    }
-    if (configuration.annualOrigin case final origin?) {
-      return _AnnualPageExpansion(
-        origin: origin,
-        progress: primary,
-        returning:
-            animation.status == AnimationStatus.reverse || popGestureInProgress,
         child: interactive(child),
       );
     }
@@ -817,8 +769,8 @@ class _GalleryPopupRoute extends PopupRoute<void>
   @override
   Widget buildModalBarrier() => AnimatedBuilder(
     animation: Listenable.merge([animation!, _dragVisibility]),
-    builder: (context, _) => ModalBarrier(
-      color: Color.lerp(
+    builder: (context, _) {
+      final scrim = Color.lerp(
         Colors.transparent,
         _resolvedBarrierColor(context),
         _dragVisibility.value *
@@ -827,18 +779,27 @@ class _GalleryPopupRoute extends PopupRoute<void>
                 : _popup
                 ? galleryPopupScrimProgress(animation!, this)
                 : motionProgress(animation!)),
-      ),
-      dismissible: barrierDismissible,
-      onDismiss: () {
-        if (_faceCropping) {
-          configuration.controller.exitFaceCrop();
-        } else {
-          navigator?.maybePop();
-        }
-      },
-      semanticsLabel: barrierLabel,
-      barrierSemanticsDismissible: true,
-    ),
+      )!;
+      final barrier = ModalBarrier(
+        color: scrim,
+        dismissible: barrierDismissible,
+        onDismiss: () {
+          if (_faceCropping) {
+            configuration.controller.exitFaceCrop();
+          } else {
+            navigator?.maybePop();
+          }
+        },
+        semanticsLabel: barrierLabel,
+        barrierSemanticsDismissible: true,
+      );
+      if (scrim.a == 0) return barrier;
+      final tokens = Theme.of(context).extension<GalleryTokens>()!;
+      return AnnotatedRegion<SystemUiOverlayStyle>(
+        value: gallerySystemBars(Color.alphaBlend(scrim, tokens.canvas)),
+        child: barrier,
+      );
+    },
   );
   @override
   Duration get transitionDuration => configuration.reduceMotion

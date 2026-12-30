@@ -144,6 +144,18 @@ void main() {
     );
   });
 
+  testWidgets('悬浮底栏在系统边缘不切页，内侧起滑仍可切页', (tester) async {
+    tester.view.systemGestureInsets = const FakeViewPadding(left: 64);
+    await pumpGallery(tester, docked: false);
+    final home = destination(GalleryPage.home);
+    final start = tester.getCenter(home);
+    await tester.dragFrom(Offset(56, start.dy), const Offset(160, 0));
+    await tester.pumpAndSettle();
+    expect(controller.mainPage, GalleryPage.home);
+    await tester.dragAndSettle(home, const Offset(160, 0));
+    expect(controller.mainPage, isNot(GalleryPage.home));
+  });
+
   for (final reduced in [false, true]) {
     testWidgets('悬浮底栏跟手预览，松手仅提交一次 reduced=$reduced', (tester) async {
       tester.platformDispatcher.accessibilityFeaturesTestValue =

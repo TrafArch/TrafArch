@@ -6,7 +6,7 @@
         <item name="android:windowSplashScreenBackground">@color/launch_canvas</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_icon</item>
     </style>
-    <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
+    <style name="NormalTheme" parent="@style/EdgeWindow">
         <item name="android:windowBackground">@color/launch_canvas</item>
         <item name="android:windowLayoutInDisplayCutoutMode">always</item>
     </style>

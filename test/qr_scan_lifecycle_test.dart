@@ -170,6 +170,27 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pump();
   });
+  testWidgets('扫码画面延伸至左右与底边，仅取景提示避让安全区', (tester) async {
+    _installCamera();
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 412);
+    const inset = FakeViewPadding(left: 40, right: 48, bottom: 24);
+    tester.view.viewPadding = inset;
+    tester.view.padding = inset;
+    await tester.mountAndSettle(const MaterialApp(home: QrScanPage()));
+    final preview = tester.getRect(find.byType(MobileScanner));
+    expect(preview.left, 0);
+    expect(preview.right, 800);
+    expect(preview.bottom, 412);
+    final hint = tester.getRect(find.text('将乘车码二维码对准取景框'));
+    expect(hint.left, greaterThanOrEqualTo(inset.left));
+    expect(hint.right, lessThanOrEqualTo(800 - inset.right));
+    expect(hint.bottom, 412 - inset.bottom - 48);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
   testWidgets('浅色主题进入黑色扫码页后导航图标变白，返回后恢复', (tester) async {
     _installCamera();
     final style = interceptSystemStyle(tester);
@@ -201,6 +222,8 @@ void main() {
     await tester.tapAndSettle(find.text('扫码'));
     expect(style()['systemNavigationBarIconBrightness'], 'Brightness.light');
     expect(style()['statusBarIconBrightness'], 'Brightness.light');
+    expect(style()['systemNavigationBarColor'], Colors.transparent.toARGB32());
+    expect(style()['systemNavigationBarContrastEnforced'], isFalse);
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(style()['systemNavigationBarIconBrightness'], 'Brightness.dark');

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'gallery_design.dart';
 import 'gallery_layout.dart';
 import 'gallery_motion.dart';
+import 'gallery_system_gesture.dart';
 import 'gallery_theme.dart';
 
 enum GalleryFeedbackType { success, updateSuccess, error, info, warning }
@@ -487,8 +488,8 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
-    final navigation = GalleryNavigationLayout(
-      media,
+    final navigation = GalleryNavigationLayout.of(
+      context,
       docked: widget.docked,
       sideRail: GalleryNavigationLayout.showsRail(media),
     );
@@ -539,7 +540,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
                       opacity: _swipe == 0
                           ? 1
                           : (1 - (_swipe / 280).clamp(0, .55)).toDouble(),
-                      child: GestureDetector(
+                      child: GalleryHorizontalDrag(
                         // Replacing a banner must cancel outstanding button
                         // presses as well as the drag recognizer it owns.
                         key: ValueKey(message),

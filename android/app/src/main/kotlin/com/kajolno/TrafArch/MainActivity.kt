@@ -1,6 +1,10 @@
 package com.kajolno.TrafArch
 
 import android.content.Intent
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import androidx.core.view.WindowCompat
 import com.kajolno.TrafArch.analytics.AnalyticsHandler
 import com.kajolno.TrafArch.attestation.AndroidKeyAttestationHandler
 import com.kajolno.TrafArch.browser.CustomTabsHandler
@@ -25,6 +29,22 @@ class MainActivity : FlutterActivity() {
     private var updates: UpdateChannelHandler? = null
     private var windowInsets: WindowInsetsHandler? = null
     private var foreground = false
+
+    @Suppress("DEPRECATION")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // FlutterActivity sets a translucent status bar before the first Dart frame.
+        if (Build.VERSION.SDK_INT < 35) window.statusBarColor = Color.TRANSPARENT
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        // Flutter ignores edgeToEdge before API 29 and restores its default layout
+        // flags on every resume. Keep the icon appearance set by PlatformPlugin.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)

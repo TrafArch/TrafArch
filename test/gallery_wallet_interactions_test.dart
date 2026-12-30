@@ -132,6 +132,19 @@ void main() {
     expect(find.byValueKey('wallet-delete-$id').hitTestable(), findsOneWidget);
   }
 
+  testWidgets('卡包只响应从系统手势区内侧开始的左滑', (tester) async {
+    tester.view.systemGestureInsets = const FakeViewPadding(right: 64);
+    await mount(tester);
+    final row = tester.rectByValueKey('wallet-card-shenzhen');
+    await tester.dragFrom(
+      row.centerRight - const Offset(10, 0),
+      const Offset(-220, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byValueKey('wallet-delete-shenzhen'), findsNothing);
+    await reveal(tester, 'shenzhen');
+  });
+
   testWidgets('left swipe also reveals 更换卡面 on wallet cards', (tester) async {
     await mount(tester);
     final card = c.savedCards.first;

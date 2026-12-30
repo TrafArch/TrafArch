@@ -7,6 +7,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../domain/qr_barcode_payload.dart';
 import '../../../shared/presentation/adaptive_layout.dart';
+import '../../../shared/presentation/system_bars.dart';
 
 /// 保留二进制载荷，通过 Navigator.pop 返回原始字节而非解码文本。
 class QrScanPage extends StatefulWidget {
@@ -229,12 +230,9 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final bars = gallerySystemBars(Colors.black);
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light.copyWith(
-        statusBarColor: Colors.transparent,
-        systemNavigationBarColor: Colors.transparent,
-        systemNavigationBarContrastEnforced: true,
-      ),
+      value: bars,
       child: PopScope<List<int>>(
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
@@ -244,6 +242,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
           child: Scaffold(
             backgroundColor: Colors.black,
             appBar: AppBar(
+              systemOverlayStyle: bars,
               leading: BackButton(
                 onPressed: _finishing ? null : () => _finish(null),
               ),
@@ -267,21 +266,21 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                 ),
               ],
             ),
-            body: SafeArea(
-              top: false,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  MobileScanner(
-                    key: ObjectKey(_controller),
-                    controller: _controller,
-                    onDetect: _onDetect,
-                    onDetectError: _onDetectError,
-                    errorBuilder: (context, error) => _ScanErrorView(
-                      message: _cameraFailureMessage(error),
-                      onRetry: _retryCamera,
-                    ),
-                    overlayBuilder: (context, constraints) => Stack(
+            body: Stack(
+              fit: StackFit.expand,
+              children: [
+                MobileScanner(
+                  key: ObjectKey(_controller),
+                  controller: _controller,
+                  onDetect: _onDetect,
+                  onDetectError: _onDetectError,
+                  errorBuilder: (context, error) => _ScanErrorView(
+                    message: _cameraFailureMessage(error),
+                    onRetry: _retryCamera,
+                  ),
+                  overlayBuilder: (context, constraints) => SafeArea(
+                    top: false,
+                    child: Stack(
                       fit: StackFit.expand,
                       children: [
                         const _ScanOverlay(),
@@ -308,25 +307,49 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
-                  if (_cameraError case final error?)
-                    ColoredBox(
-                      color: Colors.black,
-                      child: _ScanErrorView(
-                        message: error,
-                        onRetry: _handled
-                            ? () => _finish(_pendingPayload)
-                            : _retryCamera,
-                      ),
+                ),
+                const _CameraBarProtection(),
+                if (_cameraError case final error?)
+                  ColoredBox(
+                    color: Colors.black,
+                    child: _ScanErrorView(
+                      message: error,
+                      onRetry: _handled
+                          ? () => _finish(_pendingPayload)
+                          : _retryCamera,
                     ),
-                  if (_finishing)
-                    const Center(
-                      child: CircularProgressIndicator(
-                        semanticsLabel: '正在关闭相机',
-                      ),
-                    ),
-                ],
-              ),
+                  ),
+                if (_finishing)
+                  const Center(
+                    child: CircularProgressIndicator(semanticsLabel: '正在关闭相机'),
+                  ),
+              ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Preserve light navigation icons over a bright preview, including when the
+/// three-button bar is on a landscape edge. Never intercept camera gestures.
+class _CameraBarProtection extends StatelessWidget {
+  const _CameraBarProtection();
+
+  @override
+  Widget build(BuildContext context) {
+    final inset = MediaQuery.paddingOf(context);
+    BorderSide edge(double width) => width == 0
+        ? BorderSide.none
+        : BorderSide(color: Colors.black54, width: width);
+    return IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            left: edge(inset.left),
+            right: edge(inset.right),
+            bottom: edge(inset.bottom),
           ),
         ),
       ),
@@ -378,32 +401,35 @@ class _ScanErrorView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(
-                Icons.no_photography_outlined,
-                color: Colors.white70,
-                size: 48,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                message,
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white70, fontSize: 12),
-              ),
-              const SizedBox(height: 8),
-              TextButton(onPressed: onRetry, child: const Text('重试相机')),
-              const Text(
-                '也可返回扫码页，点击「从相册导入」选择二维码图片。',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white54, fontSize: 12),
-              ),
-            ],
+    return SafeArea(
+      top: false,
+      child: Center(
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(
+                  Icons.no_photography_outlined,
+                  color: Colors.white70,
+                  size: 48,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                TextButton(onPressed: onRetry, child: const Text('重试相机')),
+                const Text(
+                  '也可返回扫码页，点击「从相册导入」选择二维码图片。',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white54, fontSize: 12),
+                ),
+              ],
+            ),
           ),
         ),
       ),

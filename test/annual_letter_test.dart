@@ -239,6 +239,23 @@ void main() {
       final iconTop = image.height - 181;
       expect(sample(125, iconTop + 15), iconPixel(256, 85));
       expect(sample(125, iconTop + 26), iconPixel(256, 147));
+
+      // Check the rendered PNG, not just the layout constants. Both lines
+      // should be visible with a clear strip of background between them.
+      final inkRows = <int>[
+        for (var y = iconTop - 12; y < iconTop + 104; y++)
+          if (Iterable.generate(
+            120,
+            (i) => sample(210 + i, y),
+          ).any((pixel) => pixel != footerColor))
+            y,
+      ];
+      final gaps = [
+        for (var i = 1; i < inkRows.length; i++)
+          if (inkRows[i] - inkRows[i - 1] > 6) inkRows[i] - inkRows[i - 1] - 1,
+      ];
+      expect(gaps, hasLength(1));
+      expect((inkRows.first + inkRows.last) / 2, closeTo(iconTop + 46, 5));
     }
   });
 

@@ -108,41 +108,65 @@ class _GalleryAdaptiveNavigationState
             child: SafeArea(
               right: false,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
-                child: Column(
-                  children: [
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: IconButton(
-                        key: const ValueKey('gallery-rail-toggle'),
-                        tooltip: _expanded ? '收起侧栏' : '展开侧栏',
-                        icon: Icon(
-                          _expanded
-                              ? Icons.menu_open_rounded
-                              : Icons.menu_rounded,
+                // The rail is outside the page Scaffold. SafeArea already
+                // accounts for the part of the navigation bar above the IME.
+                padding: EdgeInsets.fromLTRB(
+                  8,
+                  8,
+                  8,
+                  8 + MediaQuery.viewInsetsOf(context).bottom,
+                ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    // Keep destinations pinned while a full glance control fits.
+                    const rowHeight = 48.0;
+                    final scrollRail =
+                        constraints.maxHeight <
+                        (destination.length + 2) * rowHeight + 16;
+                    final glance = _GallerySidebarGlance(
+                      controller: controller,
+                      preferences: widget.preferences,
+                      progress: progress,
+                      onExpand: () => setState(() => _expanded = true),
+                      enabled: enabled,
+                    );
+                    final column = Column(
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: IconButton(
+                            key: const ValueKey('gallery-rail-toggle'),
+                            tooltip: _expanded ? '收起侧栏' : '展开侧栏',
+                            icon: Icon(
+                              _expanded
+                                  ? Icons.menu_open_rounded
+                                  : Icons.menu_rounded,
+                            ),
+                            onPressed: () =>
+                                setState(() => _expanded = !_expanded),
+                          ),
                         ),
-                        onPressed: () => setState(() => _expanded = !_expanded),
+                        const SizedBox(height: 8),
+                        for (final (index, page) in destination.indexed)
+                          _destination(
+                            page,
+                            index,
+                            progress,
+                            selected: controller.mainPage == page,
+                          ),
+                        const SizedBox(height: 8),
+                        if (scrollRail) glance else Expanded(child: glance),
+                      ],
+                    );
+                    if (!scrollRail) return column;
+                    return SingleChildScrollView(
+                      primary: false,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: column,
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    for (final (index, page) in destination.indexed)
-                      _destination(
-                        page,
-                        index,
-                        progress,
-                        selected: controller.mainPage == page,
-                      ),
-                    const SizedBox(height: 8),
-                    Expanded(
-                      child: _GallerySidebarGlance(
-                        controller: controller,
-                        preferences: widget.preferences,
-                        progress: progress,
-                        onExpand: () => setState(() => _expanded = true),
-                        enabled: enabled,
-                      ),
-                    ),
-                  ],
+                    );
+                  },
                 ),
               ),
             ),
