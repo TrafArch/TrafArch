@@ -12,6 +12,12 @@ branch:
         event: web_trigger_apk
         env:
           APK_MODE: universal
+  - reg: '^(main|dev/harumakigohan)$'
+    buttons:
+      - name: 预热 Android 公开依赖
+        description: 仅生成工具链和依赖镜像，不签名、不分配版本码、不发布
+        groupName: Android 安装包
+        event: web_trigger_android_cache
   - reg: '^main$'
     buttons:
       - name: 更新 transit 知识库

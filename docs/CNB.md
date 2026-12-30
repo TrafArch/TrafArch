@@ -57,9 +57,11 @@ Android 正式入口默认读取此清单。客户端只在 CNB 专用下载器�
 
 | 触发条件 | 流水线结果 |
 | --- | --- |
-| GitHub 的 [Sync to CNB](../.github/workflows/sync-to-cnb.yml) 将新的 `main` 提交推到 CNB | CNB 的 `main.push` 启动「发布 Android 通用及分架构安装包」与「更新 transit 知识库」两条独立流水线。 |
+| GitHub 的 [Sync to CNB](../.github/workflows/sync-to-cnb.yml) 将新的 `main` 提交推到 CNB | CNB 的 `main.push` 启动 Android 发布、企微通知和知识库更新，各自独立运行。 |
 | 在 CNB 直接推送 `main` | 同样属于 `main.push`。镜像和人工推送都会生效，请限制主分支写入权限。 |
 | 只更新其他分支、推送标签或创建 PR | 不触发自动签名发布。发布创建的标签不会循环触发构建。 |
+| 推送 `dev/harumakigohan` 且命中 `ifModify` 的构建或依赖文件 | 预热公开镜像并等待推送完成。涉及依赖升级时，合并前确认「预热 Android 公开依赖和插件」成功。 |
+| 在 `dev/harumakigohan` 或 `main` 点击「预热 Android 公开依赖」 | `web_trigger_android_cache` 复用相同镜像与缓存键。只有公开依赖任务，不导入签名材料、不使用发布缓存卷、不分配版本码、不生成或上传应用附件。 |
 | 在任意分支点「构建分架构 APK」或「构建 Universal APK」 | 两个按钮共用 `web_trigger_apk`，分别生成三个分架构包或一个通用包。产物上传到对应提交的附件，不会更改 Release 或 Latest。每次执行到版本码分配都会占用一个云端版本码。 |
 | 在 CNB 的 `main` 分支详情页点「更新 transit 知识库」 | `web_trigger_update_transit` 复用自动更新的项目文档校验、索引范围与排队锁。仅更新知识库，不占用 Android 版本码，不构建 APK 或发布 Release。 |
 
@@ -111,19 +113,29 @@ Android 构建无需 TU、CU、视觉和 TU 公交资料或发布清单。应用
 | 日志 | 读法 |
 | --- | --- |
 | `populated`、`Gradle wrapper`、`Maven cache`、`Pub cache`、`Pub offline hit`、`Pub elapsed` | 区分节点已有目录、镜像依赖、离线成功和联网回退。目录有内容不代表 Gradle 命中任务缓存。 |
+| `node`、`previous`、`changed` | 随机标识对应当前节点的缓存卷，清理后会变化。对比该卷上次成功运行时的工具配置、依赖和 Android 源码摘要，辅助判断输入变化。它们不参与缓存键计算。 |
+| `Gradle seed`、`Plugin` | 前者表示从镜像补入的脚本和任务条目数，后者给出本轮插件编译、注解提取和 Lint 的实际命中数。阶段标题中的「插件缓存」取首轮数据，应用模块的 Kotlin 和 Java 单独统计。 |
 | `Gradle classpath indexes` | 记录从公开依赖镜像还原的内容摘要索引数，正常为 2。索引缺失时 Gradle 自行重算。 |
 | `Gradle phases`、`initToGraph`、`Gradle tasks`、`JVM GC` | 初始化分为加载、项目配置、任务图生成。对照并行配置、任务缓存恢复数和垃圾回收耗时。[Gradle 初始化脚本](../.cnb/gradle-build.init.gradle) 列出耗时最长的 15 项，起点相对首个任务。 |
 | `:app:compileReleaseKotlin`、`:app:compileReleaseJavaWithJavac` | 相同原生输入在新工作区恢复时应看到 `cached`。代码、依赖、变体或编译器配置变化后，正常重编显示 `executed`。 |
 | `:app:compileFlutterBuildRelease`、`:app:minifyReleaseWithR8`、`:app:packageRelease` | 这三项和上面两个编译任务只要进入任务图就单独记录一次。用起始偏移加上耗时得到结束位置，检查 Flutter、R8 与签名打包的间隔。 |
 | `reasons` | 把 Gradle 提供的重跑原因归类为缺少历史、输入或输出变化、强制执行等。新工作区常见 `no-history`，仅凭这一项无法确定任务缓存键为何变化。日志不输出原始原因、属性值和输入路径。 |
 | `Flutter target`、`Flutter build including Gradle`、`Verified and staged` | 分别记录 Flutter 目标耗时、整个构建命令耗时和核验整理耗时。并行任务可能重叠，Flutter 目标也包含在构建命令中，避免相加。 |
-| `Release upload`、`Release verified` | 依次记录各附件耗时和尝试次数，以及五附件上传验收总耗时和实际补足的等待时间。总耗时已包含等待。日志不记录上传地址、令牌或服务器响应正文。 |
+| `Release upload`、`Release verified` | 依次记录各附件耗时和尝试次数，以及六个附件上传验收总耗时和实际补足的等待时间。总耗时已包含等待。日志不记录上传地址、令牌或服务器响应正文。 |
 
-[CNB 镜像缓存](https://docs.cnb.cool/zh/build/internal-steps/docker/cache.html) 分为两层。基础镜像包含 JDK、Flutter 工具、引擎和 Android SDK。[BuildKit](https://docs.docker.com/build/buildkit/) 可并行下载解压 Flutter 和安装 Android 工具。上层[依赖镜像](../.cnb/dependencies.Dockerfile)以基础镜像、锁文件、Wrapper、Gradle 构建文件和预热脚本为依据。只改版本码时两层都能复用，更新锁文件时仅刷新上层。首次建立基础镜像会等待推送完成。
+### 依赖变更与镜像预热
 
-[预热脚本](../.cnb/prewarm_android.sh)在独立构建阶段校验 Gradle 发行包并解析 Release 公开依赖。最终镜像只从该阶段取回 Pub、Wrapper、Maven 及两份公开依赖的摘要索引。准备阶段直接读取匹配的 Pub 依赖，离线未命中时切换到可写节点目录。Gradle 使用只读镜像依赖和节点补充缓存，正常构建仍检查完整依赖图。
+手动构建和自动发布使用同一套 [CNB 镜像缓存](https://docs.cnb.cool/zh/build/internal-steps/docker/cache.html)。协调容器使用固定摘要的 Python 3.12 Slim。解析上次 Latest 的历史、查重标签及确认远端分支时，复用已加载且包含 Git 和 CA 证书的 Android 镜像。
 
-Gradle 9.7.1 的 Kotlin DSL 编译与资源快照索引按内容摘要查找，可减少新容器重复分析插件 JAR 的工作。每次只将 `kotlinDslCompileAvoidanceClasspathHashCache.bin` 和 `resourceHashesCache.bin` 复制到临时目录。普通文件记录 `fileHashes.bin`、锁和执行历史不进入镜像。升级 Wrapper 时同时更新脚本中的发行包版本、官方 SHA256，复核索引格式与路径。
+1. [SDK 镜像](../.cnb/android.Dockerfile)包含 JDK、Flutter 工具、引擎和 Android SDK。[前置检查](../.cnb/check_android_inputs.py)读取镜像内 `flutter_test` 对 `test_api` 的固定版本，锁文件不符时在构建后续镜像前停止。
+2. [Gradle 工具镜像](../.cnb/gradle.Dockerfile)在空应用目录校验 Wrapper，解析 AGP、Kotlin 和构建插件。它的缓存键不含 Pub 锁文件和应用模块脚本。
+3. [依赖镜像](../.cnb/dependencies.Dockerfile)由工具镜像派生。[预热脚本](../.cnb/prewarm_android.sh)按锁文件解析 Pub，补充 Maven 文件及索引，编译五个公开 Android 插件并运行插件注解提取和 Lint 分析。预热默认使用 32 个 Worker，可在 `PREWARM_WORKERS` 中对比 16、32、48。修改该参数会刷新依赖镜像。正式构建的 64 个 Worker 不受影响。
+
+只修改版本码可以复用三层镜像。锁文件单独变化只刷新第三层。工具链升级会刷新相应层和它的子层。开发分支预热将这段工作移到合并前，直接推送 `main` 或预热未完成时，发布流水线仍按相同输入自行检查和补建。新节点首次运行可能还需拉取镜像。
+
+更新依赖请使用 [SDK 镜像](../.cnb/android.Dockerfile)指定的 Flutter 3.47.6，在仓库根目录运行 `flutter pub get`，再用 `flutter pub get --enforce-lockfile --dry-run` 核对。不要用其他 SDK 重新锁定后跳过检查。正式准备阶段优先离线读取匹配的依赖，未命中时切换到可写目录联网重试，始终要求 `--enforce-lockfile`。
+
+[缓存筛选脚本](../.cnb/gradle_seed.py)只从无应用源码和私有配置的镜像构建阶段选取公开任务结果。它按 Gradle 的写入记录核对任务和键，选取完整的 Kotlin DSL、Groovy DSL 编译目录，并保留两份公开类路径摘要索引。节点只补入缺少的条目，实际是否复用仍由 Gradle 判定。执行历史、普通文件记录、锁、Gradle 详细日志和完整用户目录不进入镜像。升级 Gradle 9.7.1 时须同时复核发行包校验值、缓存目录格式、写入记录和插件任务名称。
 
 准备和打包命令使用 `--no-version-check` 和 `FLUTTER_SUPPRESS_ANALYTICS=true`，跳过 Flutter 工具的新版本查询和用量上报。应用自身的版本码、Firebase 配置与用户隐私开关保持原样。
 
@@ -157,8 +169,8 @@ Flutter 3.47.6 可以并行调度 `build_hooks` 和 `kernel_snapshot_program`。
 
 分配版本码后，[构建脚本](../.cnb/build_apk.py)先在本次工作区把 AppInfo 的版本名和构建号同步为已分配的值。为取得 Flutter CLI 实际传入的参数，脚本在临时工作区用[启动脚本](../.cnb/gradle_release.sh)转发 Gradle 调用，退出时恢复原始 Wrapper。预热只接受与当前模式匹配的编译参数。
 
-1. 预热轮次调用原始 Wrapper 执行 `:trafArchWarmRelease`。[Gradle 初始化脚本](../.cnb/gradle-kernel.init.gradle)启动 Flutter 的 Kernel、Hooks 和三种架构的 AOT 编译，同时让 Gradle 处理 Android 资源、原生编译和 R8。这个轮次单独排除两个 Flutter 任务，避免重复编译，只生成中间文件。
-2. 等待两边退出后，原始 Wrapper 按 Flutter 的完整参数执行 `assembleRelease`。正式任务保留 Flutter 编译和资产复制的依赖关系。Gradle 和 Flutter 重新判断每项输入是否变化，必要时重编。只有正式轮次负责打包和签名，无论生成几个 APK，构建号都只递增一次。各模式逐包验收通过后才上传，手动任务不创建标签或 Release，也不修改 Latest。
+1. 预热轮次调用原始 Wrapper 执行 `:trafArchWarmRelease`。[Gradle 初始化脚本](../.cnb/gradle-kernel.init.gradle)启动 Flutter 的 Kernel、Hooks 和三种架构的 AOT 编译，同时处理 Android 资源、原生编译、R8 及公开插件的注解提取和 Lint 分析。这个轮次单独排除两个 Flutter 任务，只生成中间文件。将 `TRAFARCH_EARLY_LINT` 改为 `"0"` 可以单独停止这轮插件检查。
+2. 等待两边退出后，原始 Wrapper 按 Flutter 的完整参数执行 `assembleRelease`。正式任务保留 Flutter 编译、资产复制、应用 Lint 分析、报告及错误检查。Gradle 和 Flutter 重新判断每项输入是否变化，必要时重编。只有正式轮次负责打包和签名，无论生成几个 APK，构建号都只递增一次。各模式逐包验收通过后才上传，手动任务不创建标签或 Release，也不修改 Latest。
 
 提前启动的 Flutter 子进程只继承工具链所需的环境变量。子进程报错时由正式 Flutter 任务重新判断是否需要编译。进入等待阶段超过 90 秒会终止子进程，无法确认退出或 Gradle 预热失败时停止构建。签名材料、Flutter 的编译目录和本次计时文件都不进节点持久卷。
 
