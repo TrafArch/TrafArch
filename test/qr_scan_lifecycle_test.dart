@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -8,12 +9,14 @@ import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/qr_acquire.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/qr_scan_page.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/qr/jt_t1179_qr_parser.dart';
 
 import 'support/gallery_actions.dart';
+import 'support/gallery_view.dart';
 import 'support/jt_t1179_sample.dart';
 import 'support/platform_channels.dart';
 import 'support/test_database.dart';
@@ -187,6 +190,68 @@ void main() {
     expect(hint.left, greaterThanOrEqualTo(inset.left));
     expect(hint.right, lessThanOrEqualTo(800 - inset.right));
     expect(hint.bottom, 412 - inset.bottom - 48);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('亮色扫码预览在手势条和横屏导航键下平滑变暗，旋转后不留底边', (tester) async {
+    _installCamera();
+    tester.useGallerySize(const Size(360, 784));
+    tester.view.viewPadding = const FakeViewPadding(top: 40, bottom: 16);
+    tester.view.systemGestureInsets = const FakeViewPadding(bottom: 32);
+    final frame = GlobalKey();
+    await tester.mountAndSettle(
+      MaterialApp(
+        builder: (_, child) => GalleryWindow(child: child!),
+        home: RepaintBoundary(key: frame, child: const QrScanPage()),
+      ),
+    );
+
+    Future<int Function(int, int)> capture() async {
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(frame),
+      );
+      return (await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        try {
+          final width = image.width;
+          final rgba = (await image.toByteData())!;
+          return (int x, int y) => rgba.getUint8((y * width + x) * 4);
+        } finally {
+          image.dispose();
+        }
+      }))!;
+    }
+
+    // A white camera frame exposes both a missing scrim and a hard black band.
+    void checkEdge(int Function(int) brightness, int inset) {
+      expect(brightness(inset ~/ 2), inInclusiveRange(90, 150));
+      final clear = inset + 32;
+      expect(brightness(clear), 255);
+      for (var i = 1; i <= clear; i++) {
+        expect(
+          (brightness(i) - brightness(i - 1)).abs(),
+          lessThan(12),
+          reason: '距屏幕边缘 ${i}dp 处不应有突变',
+        );
+      }
+    }
+
+    final portrait = await capture();
+    final hint = tester.getRect(find.text('将乘车码二维码对准取景框'));
+    expect(hint.bottom, 784 - 32 - 48);
+    checkEdge((d) => portrait(180, 783 - d), 32);
+
+    tester.view.physicalSize = const Size(800, 412);
+    tester.view.systemGestureInsets = FakeViewPadding.zero;
+    const sides = FakeViewPadding(left: 40, right: 48);
+    tester.view.viewPadding = sides;
+    tester.view.padding = sides;
+    await tester.pumpAndSettle();
+    final landscape = await capture();
+    expect(landscape(400, 411), 255);
+    checkEdge((d) => landscape(d, 206), 40);
+    checkEdge((d) => landscape(799 - d, 206), 48);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
@@ -576,7 +641,7 @@ class _Camera extends MobileScannerPlatform {
   @override
   Stream<double> get zoomScaleStateStream => const Stream.empty();
   @override
-  Widget buildCameraView() => const ColoredBox(color: Colors.black);
+  Widget buildCameraView() => const ColoredBox(color: Colors.white);
   @override
   Future<MobileScannerViewAttributes> start(StartOptions options) async {
     starts++;

@@ -332,26 +332,40 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   }
 }
 
-/// Preserve light navigation icons over a bright preview, including when the
-/// three-button bar is on a landscape edge. Never intercept camera gestures.
+/// Fade into the preview instead of drawing a hard line at the safe inset.
+/// The extra 24dp fits inside the hint's margins, including in landscape.
 class _CameraBarProtection extends StatelessWidget {
   const _CameraBarProtection();
 
   @override
   Widget build(BuildContext context) {
     final inset = MediaQuery.paddingOf(context);
-    BorderSide edge(double width) => width == 0
-        ? BorderSide.none
-        : BorderSide(color: Colors.black54, width: width);
-    return IgnorePointer(
-      child: DecoratedBox(
+    Widget fade(Alignment edge, double size) => Align(
+      alignment: edge,
+      child: Container(
+        width: edge.x == 0 ? double.infinity : size + 24,
+        height: edge.y == 0 ? double.infinity : size + 24,
         decoration: BoxDecoration(
-          border: Border(
-            left: edge(inset.left),
-            right: edge(inset.right),
-            bottom: edge(inset.bottom),
+          gradient: LinearGradient(
+            begin: edge,
+            end: -edge,
+            colors: const [
+              Colors.black54,
+              Colors.black45,
+              Colors.black12,
+              Colors.transparent,
+            ],
           ),
         ),
+      ),
+    );
+    return IgnorePointer(
+      child: Stack(
+        children: [
+          if (inset.left > 0) fade(Alignment.centerLeft, inset.left),
+          if (inset.right > 0) fade(Alignment.centerRight, inset.right),
+          if (inset.bottom > 0) fade(Alignment.bottomCenter, inset.bottom),
+        ],
       ),
     );
   }
