@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+
+import '../shared/presentation/system_bars.dart';
 
 /// A post-frame callback alone can run while the splash is still covering
 /// the app. Wait for submission without requesting extra frames while blocked.
@@ -55,7 +58,12 @@ class _StartupPlaceholderState extends State<StartupPlaceholder> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.background == null
-      ? const SizedBox.shrink()
-      : ColoredBox(color: widget.background!, child: const SizedBox.expand());
+  Widget build(BuildContext context) {
+    final background = widget.background;
+    if (background == null) return const SizedBox.shrink();
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: gallerySystemBars(background),
+      child: ColoredBox(color: background, child: const SizedBox.expand()),
+    );
+  }
 }

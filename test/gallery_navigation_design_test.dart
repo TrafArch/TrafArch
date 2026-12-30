@@ -622,6 +622,31 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('扩大的手势区先占用底栏间距，正文同步避让', (tester) async {
+    await mount(tester);
+    tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+    tester.view.padding = const FakeViewPadding(bottom: 24);
+    for (final docked in [false, true]) {
+      c.update(() => c.docked = docked);
+      tester.view.systemGestureInsets = const FakeViewPadding(bottom: 24);
+      await tester.pumpAndSettle();
+      final nav = find.byValueKey('nav-home');
+      final before = tester.getBottomLeft(nav).dy;
+      tester.view.systemGestureInsets = const FakeViewPadding(bottom: 40);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getBottomLeft(nav).dy,
+        closeTo(before - (docked ? 8 : 0), .1),
+      );
+      final list = tester.widget<ListView>(
+        find.byStorageKey('gallery-${c.generation}-home-inspect'),
+      );
+      expect(
+        (list.padding! as EdgeInsets).bottom,
+        docked ? 65 + 40 + 16 : 62 + 42 + 16,
+      );
+    }
+  });
   testWidgets('wallet aligns currency groups with a tight leading number gap', (
     tester,
   ) async {
@@ -686,8 +711,11 @@ void main() {
           tester.view.padding = FakeViewPadding(bottom: bottom, right: right);
           c.update(() => c.docked = docked);
           await tester.pumpAndSettle();
-          final navigation = tester.rectByValueKey('gallery-navigation');
+          final navigation = tester.rectByValueKey('nav-bar');
           final home = tester.rectByValueKey('nav-home');
+          if (docked) {
+            expect(tester.rectByValueKey('gallery-docked-bar').right, 892);
+          }
           expect(navigation.right, lessThanOrEqualTo(892 - right));
           expect(home.bottom, lessThanOrEqualTo(412 - bottom));
           expect(tester.takeException(), isNull);

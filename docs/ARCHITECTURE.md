@@ -73,6 +73,8 @@ Gallery 运行时样式由 GalleryPalette／GalleryTokens、GalleryTypography �
 
 按下卡片或年度入口时可启动本次读取。确认点按后才进入相应页面，取消、滚动或离开时丢弃未接管的请求。辅助功能和直接导航可以独立发起读取。年度页随报告栈订阅，`watchReportInputs` 在同一份 SQLite 快照内取各卡的年度摘要、行程、票据和未索引卡的原文。待核对的导入和缺失、标脏文档回到完整事务。
 
+年度卡片的 `sharePng` 与 `savePng` 共用 PNG 编码和文档通道校验。分享只经独立的 `ImageShareProvider` 授予临时只读权限，目录限于 `cache/shared-images/`，每次创建通道和分享时清理超过一天的临时图片。系统选择器打开不代表已发送。
+
 每张独立卡按年保存月份计数、日期集合、地点排名、成员位置和最早记录的精度。跨卡报告按需合并，按同一民用日期去重，点开月份或排名时按时间和行程标识归并。未保存现场不参与，整份跨卡报告不落盘。2026 年来信和年度总结卡片只读取打开时冻结的年度摘要。图片保存经 `AppDependencies` 注入的 PNG 文档通道，不改档案导入导出契约。 [年度足迹规范](design/adaptive/12-annual-footprints.md)
 
 `assets/gallery/fixtures.json` 保存内部样例场景、合成卡片、二维码和固定演示时钟。`dev/gallery/extract_demo.cjs` 提取时会丢弃设计稿中的交通知识库快照。样例不含地区、线路或站点目录。正式界面使用本机已启用的资料，界面回归测试用临时生成的示例数据。

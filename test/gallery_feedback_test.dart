@@ -570,6 +570,18 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('顶部提示不接管系统边缘返回，内部仍可右滑关闭', (tester) async {
+    tester.view.systemGestureInsets = const FakeViewPadding(left: 36);
+    await mount(tester, reduced: true);
+    await show(tester, '已保存到卡包');
+    final start = tester.getCenter(surface);
+    await tester.dragFrom(Offset(24, start.dy), const Offset(160, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(surface), start);
+    await tester.dragAndSettle(surface, const Offset(160, 0));
+    expect(surface, findsNothing);
+  });
+
   for (final gesture in ['按住撤回', '按住关闭', '同帧关闭', '右滑']) {
     testWidgets('读卡确认接管横幅时，之前的「$gesture」不会更新或跳过新卡', (tester) async {
       await mount(tester, reduced: true);

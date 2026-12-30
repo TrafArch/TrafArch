@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
+import '../shared/presentation/system_bars.dart';
 import 'gallery_motion.dart';
 import 'gallery_popup_drag.dart';
 
@@ -56,7 +58,8 @@ class GalleryDialogRoute<T> extends DialogRoute<T>
   bool _predictiveBack = false;
 
   @override
-  bool get popGestureInProgress => _predictiveBack || super.popGestureInProgress;
+  bool get popGestureInProgress =>
+      _predictiveBack || super.popGestureInProgress;
 
   @override
   Duration get transitionDuration =>
@@ -164,16 +167,26 @@ class GalleryDialogRoute<T> extends DialogRoute<T>
   @override
   Widget buildModalBarrier() => AnimatedBuilder(
     animation: Listenable.merge([animation!, _dragProgress]),
-    builder: (context, _) => ModalBarrier(
-      color: Color.lerp(
+    builder: (context, _) {
+      final scrim = Color.lerp(
         Colors.transparent,
         barrierColor,
         (1 - _dragProgress.value) * galleryPopupScrimProgress(animation!, this),
-      ),
-      dismissible: barrierDismissible,
-      semanticsLabel: barrierLabel,
-      barrierSemanticsDismissible: semanticsDismissible,
-    ),
+      );
+      final barrier = ModalBarrier(
+        color: scrim,
+        dismissible: barrierDismissible,
+        semanticsLabel: barrierLabel,
+        barrierSemanticsDismissible: semanticsDismissible,
+      );
+      if (scrim == null || scrim.a == 0) return barrier;
+      return AnnotatedRegion<SystemUiOverlayStyle>(
+        value: gallerySystemBars(
+          Color.alphaBlend(scrim, Theme.of(context).scaffoldBackgroundColor),
+        ),
+        child: barrier,
+      );
+    },
   );
 
   @override

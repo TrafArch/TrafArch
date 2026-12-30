@@ -25,6 +25,24 @@ void main() {
     expect(received?.arguments['bytes'], bytes);
   });
 
+  test('分享只传递文件名和原始 PNG，拒绝无效输入', () async {
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return null;
+    });
+    const name = 'TrafArch-2026-Day.png';
+    final bytes = Uint8List.fromList([137, 80, 78, 71]);
+    await store.sharePng(name, bytes);
+    await expectLater(store.sharePng('x.json', bytes), throwsArgumentError);
+    await expectLater(
+      store.sharePng(name, Uint8List(0)),
+      throwsA(isA<PlatformException>()),
+    );
+    expect(calls.single.method, 'sharePng');
+    expect(calls.single.arguments, {'fileName': name, 'bytes': bytes});
+  });
+
   test('用户取消保存返回 null', () async {
     messenger.setMockMethodCallHandler(channel, (_) async => null);
     expect(

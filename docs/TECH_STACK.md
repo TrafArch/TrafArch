@@ -21,11 +21,11 @@ TrafArch 是 Android 上的只读交通卡工具。Flutter 负责交互，Dart �
 | 范围 | 版本与约束 | 依据 |
 | --- | --- | --- |
 | CNB 构建环境 | Flutter 3.47.6、Dart 3.13.5、JDK 17 | [Android 构建镜像](../.cnb/android.Dockerfile) · [开发说明](../README.md#开发与贡献) |
-| SDK 兼容范围 | Flutter ≥ 3.44.0，Dart ≥ 3.13.5 且低于 4.0.0 | [依赖声明](../pubspec.yaml) · [依赖锁文件](../pubspec.lock) |
+| SDK 兼容范围 | Flutter ≥ 3.47.0，Dart ≥ 3.13.5 且低于 4.0.0 | [依赖声明](../pubspec.yaml) · [依赖锁文件](../pubspec.lock) |
 | Android | 最低 API 26，编译及目标 API 37，JVM 目标 17 | [应用构建配置](../android/app/build.gradle.kts) |
-| 构建插件 | Android Gradle Plugin 9.4.0、Kotlin 2.4.20、Gradle 9.7.1 | [插件配置](../android/settings.gradle.kts) · [Gradle Wrapper](../android/gradle/wrapper/gradle-wrapper.properties) |
-| 界面与扫码 | dynamic_color 1.9.0、flutter_svg 2.5.1、mobile_scanner 7.5.0、zxing2 0.2.4 | [依赖锁文件](../pubspec.lock) |
-| 本机存储 | drift 2.35.4、drift_flutter 0.3.1、sqlite3 3.9.4（SQLite 3.55.0） | [依赖锁文件](../pubspec.lock) |
+| 构建插件 | Android Gradle Plugin 9.4.1、Kotlin 2.4.21、Gradle 9.7.1 | [插件配置](../android/settings.gradle.kts) · [Gradle Wrapper](../android/gradle/wrapper/gradle-wrapper.properties) |
+| 界面与扫码 | dynamic_color 1.9.0、flutter_svg 2.6.0、mobile_scanner 7.5.1、zxing2 0.2.4 | [依赖锁文件](../pubspec.lock) |
+| 本机存储 | drift 2.36.0、drift_flutter 0.3.1、sqlite3 3.9.4（SQLite 3.55.0） | [依赖锁文件](../pubspec.lock) |
 
 ## 交通资料与读取结果
 

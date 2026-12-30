@@ -28,9 +28,10 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
     private var disposed = false
 
     init {
+        io.execute { ImageShareProvider.prune(activity) }
         channel.setMethodCallHandler { call, rawResult ->
             val result = OnceResult(rawResult)
-            if (call.method !in setOf("openImport", "openJson", "saveJson", "savePng")) {
+            if (call.method !in setOf("openImport", "openJson", "saveJson", "savePng", "sharePng")) {
                 result.notImplemented()
             } else if (disposed) {
                 result.success(null)
@@ -48,7 +49,7 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
                             ArchiveDocumentIo.validateFileName(name)
                             launch(Request(result, ArchiveDocumentIo.encodeUtf8(content)), name)
                         }
-                        "savePng" -> {
+                        "savePng", "sharePng" -> {
                             val arguments = call.arguments as? Map<*, *>
                             val name = arguments?.get("fileName") as? String
                                 ?: throw IllegalArgumentException("缺少文件名")
@@ -58,11 +59,9 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
                                 throw ArchiveDocumentTooLarge()
                             }
                             ArchiveDocumentIo.validatePngFileName(name)
-                            launch(
-                                Request(result, bytes),
-                                name,
-                                mime = "image/png",
-                            )
+                            val request = Request(result, bytes)
+                            if (call.method == "sharePng") share(request, name, bytes)
+                            else launch(request, name, mime = "image/png")
                         }
                         else -> launch(Request(result, binary = call.method == "openImport"), null)
                     }
@@ -73,6 +72,23 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
                         error,
                         writing = call.method == "saveJson" || call.method == "savePng",
                     )
+                }
+            }
+        }
+    }
+
+    private fun share(request: Request, name: String, bytes: ByteArray) {
+        pending = request
+        io.execute {
+            val chooser = runCatching { ImageShareProvider.chooser(activity, name, bytes) }
+            activity.runOnUiThread {
+                if (request.cancelled) return@runOnUiThread
+                finish(request)
+                try {
+                    activity.startActivity(chooser.getOrThrow())
+                    request.result.success(null)
+                } catch (_: Exception) {
+                    request.result.error("IMAGE_SHARE_FAILED", "无法打开分享，请稍后重试", null)
                 }
             }
         }

@@ -106,7 +106,8 @@ extension _GalleryDetail on _GalleryViewState {
           54.0,
           MediaQuery.textScalerOf(context).scale(18) + 26,
         );
-        final baseHeaderHeight = navHeight + tabsHeight + 24;
+        final top = MediaQuery.paddingOf(context).top;
+        final baseHeaderHeight = top + navHeight + tabsHeight + 24;
         const periodHeaderHeight = _spendingPeriodHeight + 4;
         final pinPeriods =
             periods != null &&
@@ -157,7 +158,7 @@ extension _GalleryDetail on _GalleryViewState {
                   key: const ValueKey('detail-pinned-header'),
                   color: t.bg,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    padding: EdgeInsets.fromLTRB(16, top, 16, 0),
                     child: Column(
                       children: [
                         _detailNav(progress, card, navHeight, loading: loading),

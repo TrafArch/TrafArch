@@ -36,6 +36,15 @@
         android:enableOnBackInvokedCallback="true">
         <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
         <provider
+            android:name=".storage.ImageShareProvider"
+            android:authorities="${applicationId}.images"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/image_share_paths" />
+        </provider>
+        <provider
             android:name=".updates.UpdateFileProvider"
             android:authorities="${applicationId}.updates"
             android:exported="false"

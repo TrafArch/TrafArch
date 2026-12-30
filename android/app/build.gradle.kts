@@ -230,7 +230,7 @@ dependencies {
     // Import the Firebase BoM for production and gallery builds. The gallery
     // preview can opt out with -PgalleryAnalytics=false.
     if (!galleryBuild || galleryAnalyticsEnabled) {
-        implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+        implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
 
         // TODO: Add the dependencies for Firebase products you want to use
         // When using the BoM, don't specify versions in Firebase dependencies

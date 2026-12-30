@@ -202,6 +202,39 @@ void main() {
     },
   );
 
+  testWidgets('侧栏只避让一次键盘，极短窗口可滚动到速览和自定义按钮', (tester) async {
+    const size = Size(1200, 900);
+    tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+    tester.view.padding = const FakeViewPadding(bottom: 24);
+    await start(tester, MemorySettingsStore(), size);
+    final initial = tester.getRect(customize);
+    expect(initial.bottom, size.height - 24 - 8);
+    tester.view.padding = FakeViewPadding.zero;
+    tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(customize).bottom, size.height - 200 - 8);
+    expect(customize.hitTestable(), findsOneWidget);
+
+    tester.view.physicalSize = const Size(1200, 560);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 360);
+    await tester.pumpAndSettle();
+    expect(toggle.hitTestable(), findsOneWidget);
+    expect(customize.hitTestable(), findsNothing);
+    final viewport = rail.descendant(find.byType(Scrollable)).first;
+    await tester.dragAndSettle(viewport, const Offset(0, -600));
+    expect(customize.hitTestable(), findsOneWidget);
+    expect(tester.getRect(customize).bottom, 200 - 8);
+    expect(recent.hitTestable(), findsOneWidget);
+    await tester.dragAndSettle(viewport, const Offset(0, 600));
+    expect(toggle.hitTestable(), findsOneWidget);
+    tester.view.physicalSize = size;
+    tester.view.viewInsets = FakeViewPadding.zero;
+    tester.view.padding = const FakeViewPadding(bottom: 24);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(customize), initial);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('glance scrolls at 480dp without moving rail destinations', (
     tester,
   ) async {

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import '../app/app_info.dart';
 import '../app/legal_consent_gate.dart';
+import '../shared/presentation/system_bars.dart';
 import 'gallery_color_engine.dart';
 import 'gallery_design.dart';
 import 'gallery_feedback.dart';
@@ -125,9 +127,23 @@ class _ConsentDialogState extends State<_ConsentDialog>
     controller: _scrollController,
     child: FocusScope(
       autofocus: true,
-      child: Scaffold(body: _buildDialog(context)),
+      child: AnimatedBuilder(
+        animation: _progress,
+        child: Scaffold(body: _buildDialog(context)),
+        builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+          value: gallerySystemBars(
+            Color.alphaBlend(
+              _scrim.withValues(alpha: _scrim.a * _progress.value),
+              Theme.of(context).scaffoldBackgroundColor,
+            ),
+          ),
+          child: child!,
+        ),
+      ),
     ),
   );
+
+  static const _scrim = Color(0x99000000);
 
   Widget _buildDialog(BuildContext context) {
     final tokens = Theme.of(context).extension<GalleryTokens>()!;
@@ -137,7 +153,7 @@ class _ConsentDialogState extends State<_ConsentDialog>
       child: Stack(
         fit: StackFit.expand,
         children: [
-          const ModalBarrier(dismissible: false, color: Color(0x99000000)),
+          const ModalBarrier(dismissible: false, color: _scrim),
           SafeArea(
             minimum: const EdgeInsets.all(16),
             child: Center(

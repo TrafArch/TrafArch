@@ -90,9 +90,8 @@ class _GallerySwipeRevealState extends State<_GallerySwipeReveal>
         final totalWidth = actionWidth * count;
         return AnimatedBuilder(
           animation: _reveal,
-          builder: (context, _) => GestureDetector(
+          builder: (context, _) => GalleryHorizontalDrag(
             behavior: HitTestBehavior.opaque,
-            onTap: _reveal.value > 0 ? () => _settle(false) : null,
             onHorizontalDragUpdate: (details) {
               _reveal.value = (_reveal.value - details.delta.dx / totalWidth)
                   .clamp(0.0, 1.0);
@@ -104,39 +103,42 @@ class _GallerySwipeRevealState extends State<_GallerySwipeReveal>
               );
             },
             onHorizontalDragCancel: () => _settle(_reveal.value >= .35),
-            child: ClipRect(
-              clipBehavior: _reveal.value == 0 ? Clip.none : Clip.hardEdge,
-              child: Stack(
-                children: [
-                  if (_reveal.value > 0)
-                    Positioned.fill(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (final (index, action)
-                              in widget.actions.indexed) ...[
-                            if (index > 0) const SizedBox(width: 4),
-                            SizedBox(
-                              width: actionWidth,
-                              child: _GallerySwipeButton(
-                                action: action,
-                                trailing: index == count - 1,
-                                onPressed: () => _act(action),
+            child: GestureDetector(
+              onTap: _reveal.value > 0 ? () => _settle(false) : null,
+              child: ClipRect(
+                clipBehavior: _reveal.value == 0 ? Clip.none : Clip.hardEdge,
+                child: Stack(
+                  children: [
+                    if (_reveal.value > 0)
+                      Positioned.fill(
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final (index, action)
+                                in widget.actions.indexed) ...[
+                              if (index > 0) const SizedBox(width: 4),
+                              SizedBox(
+                                width: actionWidth,
+                                child: _GallerySwipeButton(
+                                  action: action,
+                                  trailing: index == count - 1,
+                                  onPressed: () => _act(action),
+                                ),
                               ),
-                            ),
+                            ],
                           ],
-                        ],
+                        ),
+                      ),
+                    Transform.translate(
+                      offset: Offset(-totalWidth * _reveal.value, 0),
+                      child: AbsorbPointer(
+                        absorbing: _reveal.value > 0,
+                        child: widget.child,
                       ),
                     ),
-                  Transform.translate(
-                    offset: Offset(-totalWidth * _reveal.value, 0),
-                    child: AbsorbPointer(
-                      absorbing: _reveal.value > 0,
-                      child: widget.child,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

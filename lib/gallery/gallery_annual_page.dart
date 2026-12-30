@@ -115,7 +115,7 @@ extension _GalleryAnnualPage on _GalleryViewState {
               _annualSection(
                 '每月乘车',
                 action: '全部行程',
-                flightId: 'annual-all-trips',
+                actionKey: const ValueKey('annual-all-trips'),
                 onTap: () =>
                     _annualOpenList(AnnualTripFilterKind.all, '全部行程', year),
               ),
@@ -512,7 +512,7 @@ extension _GalleryAnnualPage on _GalleryViewState {
     String title, {
     String? action,
     VoidCallback? onTap,
-    String? flightId,
+    Key? actionKey,
   }) => Padding(
     padding: const EdgeInsets.only(top: 14, bottom: 8),
     child: Row(
@@ -524,20 +524,10 @@ extension _GalleryAnnualPage on _GalleryViewState {
           ),
         ),
         if (action != null)
-          _annualFlightSource(
-            id: flightId ?? 'annual-section-$title',
-            preview: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-              child: _annualSectionAction(action),
-            ),
-            destination: flightId == 'annual-ranks'
-                ? GalleryPage.annualRanks
-                : GalleryPage.annualList,
-            onOpen: onTap ?? () {},
-            child: TextButton(
-              onPressed: () {},
-              child: _annualSectionAction(action),
-            ),
+          TextButton(
+            key: actionKey,
+            onPressed: onTap,
+            child: _annualSectionAction(action),
           ),
       ],
     ),
@@ -622,19 +612,11 @@ extension _GalleryAnnualPage on _GalleryViewState {
                   children: [
                     for (final (index, count) in counts.indexed)
                       Expanded(
-                        child: _annualFlightSource(
-                          id: 'annual-flight-month-${index + 1}',
-                          preview: _annualMonthBar(index + 1, count, peak),
-                          destination: GalleryPage.annualList,
-                          onOpen: () {
-                            _annualOpenList(
-                              AnnualTripFilterKind.month,
-                              '${index + 1} 月行程',
-                              year.year,
-                              '${index + 1}',
-                            );
-                          },
-                          child: _annualMonthBar(index + 1, count, peak),
+                        child: _annualMonthBar(
+                          year.year,
+                          index + 1,
+                          count,
+                          peak,
                         ),
                       ),
                   ],
@@ -654,9 +636,13 @@ extension _GalleryAnnualPage on _GalleryViewState {
     );
   }
 
-  Widget _annualMonthBar(int month, int count, int peak) {
-    // The flight source owns navigation. Keep the bar enabled in the preview.
-    void onTap() {}
+  Widget _annualMonthBar(int year, int month, int count, int peak) {
+    void onTap() => _annualOpenList(
+      AnnualTripFilterKind.month,
+      '$month 月行程',
+      year,
+      '$month',
+    );
 
     final label = '$month 月，$count 趟';
     final selected = count > 0 && count == peak;
@@ -718,7 +704,7 @@ extension _GalleryAnnualPage on _GalleryViewState {
             : items.length > limit
             ? '全部线路'
             : null,
-        flightId: 'annual-ranks',
+        actionKey: const ValueKey('annual-ranks'),
         onTap: c.openAnnualRanks,
       ),
       _panelRows([
@@ -743,24 +729,20 @@ extension _GalleryAnnualPage on _GalleryViewState {
     String? subtitle,
     bool panel = false,
   }) {
-    Widget row() {
-      final child = _annualRankRow(
-        index: index,
-        label: item.place.label,
-        subtitle: subtitle ?? item.place.subtitle ?? '',
-        count: item.count,
-      );
-      return panel ? _panel(child, padding: EdgeInsets.zero) : child;
-    }
-
-    return _annualFlightSource(
-      id: _annualRankFlightId(kind, item.place.id),
-      preview: row(),
-      destination: GalleryPage.annualList,
-      onOpen: () =>
-          _annualOpenList(kind, item.place.label, year, item.place.id),
-      child: row(),
+    final row = Semantics(
+      button: true,
+      child: InkWell(
+        onTap: () =>
+            _annualOpenList(kind, item.place.label, year, item.place.id),
+        child: _annualRankRow(
+          index: index,
+          label: item.place.label,
+          subtitle: subtitle ?? item.place.subtitle ?? '',
+          count: item.count,
+        ),
+      ),
     );
+    return panel ? _panel(row, padding: EdgeInsets.zero) : row;
   }
 
   Widget _annualRankRow({
@@ -835,24 +817,21 @@ extension _GalleryAnnualPage on _GalleryViewState {
       ),
     );
     if (trip == null) {
-      return _annualFlightSource(
-        id: 'annual-milestone-day',
-        preview: _panel(content, padding: EdgeInsets.zero),
-        destination: GalleryPage.annualList,
-        onOpen: () => _annualOpenList(
-          AnnualTripFilterKind.earliestDay,
-          _annualShortDate(date),
-          year.year,
-          _annualDateKey(date),
-        ),
-        child: _panel(
-          InkWell(
+      return _panel(
+        Semantics(
+          button: true,
+          child: InkWell(
             key: const ValueKey('annual-milestone'),
-            onTap: () {},
+            onTap: () => _annualOpenList(
+              AnnualTripFilterKind.earliestDay,
+              _annualShortDate(date),
+              year.year,
+              _annualDateKey(date),
+            ),
             child: content,
           ),
-          padding: EdgeInsets.zero,
         ),
+        padding: EdgeInsets.zero,
       );
     }
     final anchorId = 'trip-${_entry.id}-annual-earliest-${id ?? trip.hashCode}';
@@ -966,42 +945,6 @@ extension _GalleryAnnualPage on _GalleryViewState {
     int year, [
     String? key,
   ]) => c.openAnnualList((kind: kind, title: title, year: year, key: key));
-
-  String _annualRankFlightId(AnnualTripFilterKind kind, String placeId) =>
-      'annual-rank-${_entry.id}-${kind.name}-$placeId';
-
-  Widget _annualFlightSource({
-    required String id,
-    required Widget preview,
-    required GalleryPage destination,
-    required VoidCallback onOpen,
-    required Widget child,
-  }) => Builder(
-    builder: (source) {
-      final host = context.findAncestorStateOfType<_GalleryNavigatorState>();
-      if (host != null) {
-        for (final origin in host._annualFlightEntries.values) {
-          if (origin.id == id) origin.attach(source);
-        }
-      }
-      return KeyedSubtree(
-        key: ValueKey(id),
-        child: Semantics(
-          button: true,
-          child: InkWell(
-            onTap: () {
-              if (host == null) {
-                onOpen();
-                return;
-              }
-              host._openAnnualFrom(source, id, preview, onOpen, destination);
-            },
-            child: IgnorePointer(child: child),
-          ),
-        ),
-      );
-    },
-  );
 }
 
 String _annualShortDate(DateTime value) => '${value.month} 月 ${value.day} 日';

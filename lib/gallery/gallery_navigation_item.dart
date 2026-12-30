@@ -229,7 +229,7 @@ class _GalleryFloatingTrackState extends State<_GalleryFloatingTrack>
   @override
   Widget build(BuildContext context) => Listener(
     onPointerCancel: (_) => _cancel(),
-    child: GestureDetector(
+    child: GalleryHorizontalDrag(
       behavior: HitTestBehavior.opaque,
       excludeFromSemantics: true,
       dragStartBehavior: DragStartBehavior.down,
