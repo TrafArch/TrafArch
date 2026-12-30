@@ -102,6 +102,16 @@ class GalleryWindow extends StatelessWidget {
   );
 }
 
+// Keep the visual bar separate from the larger protected gesture region.
+class _NavigationInset extends InheritedWidget {
+  const _NavigationInset(this.bottom, {required super.child});
+  final double bottom;
+
+  @override
+  bool updateShouldNotify(_NavigationInset oldWidget) =>
+      bottom != oldWidget.bottom;
+}
+
 class _GalleryBottomInsetScope extends StatefulWidget {
   const _GalleryBottomInsetScope({required this.child});
   final Widget child;
@@ -145,12 +155,15 @@ class _GalleryBottomInsetScopeState extends State<_GalleryBottomInsetScope>
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
-    return MediaQuery(
-      data: applyGalleryBottomSafeInset(
-        media,
-        reportedBottom: _reportedBottom,
+    return _NavigationInset(
+      media.viewPadding.bottom,
+      child: MediaQuery(
+        data: applyGalleryBottomSafeInset(
+          media,
+          reportedBottom: _reportedBottom,
+        ),
+        child: widget.child,
       ),
-      child: widget.child,
     );
   }
 }
@@ -175,17 +188,41 @@ class GalleryReadingSurface extends StatelessWidget {
 /// Root coordinate space: Scaffold handles IME; only remaining safe area is added.
 @immutable
 class GalleryNavigationLayout {
+  factory GalleryNavigationLayout.of(
+    BuildContext context, {
+    required bool docked,
+    required bool sideRail,
+  }) => GalleryNavigationLayout(
+    MediaQuery.of(context),
+    docked: docked,
+    sideRail: sideRail,
+    visualBottom: context
+        .dependOnInheritedWidgetOfExactType<_NavigationInset>()
+        ?.bottom,
+  );
+
   GalleryNavigationLayout(
     MediaQueryData media, {
     required this.docked,
     this.sideRail = false,
+    double? visualBottom,
   }) : safeBottom = galleryBottomSafeInset(media),
+       _visualBottom = math.max(
+         0,
+         (visualBottom ?? media.viewPadding.bottom) - media.viewInsets.bottom,
+       ),
        extraHeight = math.max(0, media.textScaler.scale(14) / 14 - 1) * 20;
   final bool docked, sideRail;
+  final double _visualBottom;
   final double safeBottom, extraHeight;
   double get contentHeight => (docked ? 65 : 62) + extraHeight;
-  double get gap => docked ? (safeBottom > 0 ? 8 : 0) : 18;
-  double get bottomSpace => safeBottom + gap;
+  // A wider gesture area consumes the decorative gap before lifting the bar.
+  double get bottomSpace {
+    final visual = math.min(_visualBottom, safeBottom);
+    final gap = docked ? (visual > 0 ? 8 : 0) : 18;
+    return math.max(safeBottom, visual + gap);
+  }
+
   double get occupiedHeight =>
       sideRail ? safeBottom : contentHeight + bottomSpace;
   double get listBottom => occupiedHeight + 16;

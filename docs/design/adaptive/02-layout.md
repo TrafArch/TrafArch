@@ -6,7 +6,7 @@
 
 - 以 Flutter 当前窗口的逻辑尺寸和局部 `Constraints` 为基准。普通折痕采用整窗。实体铰链等遮挡切分窗口，选面积最大的可用子屏，同面积优先靠左、再靠上。路由、遮罩以及菜单锚点共用子屏坐标。 [GalleryWindow](../../../lib/gallery/gallery_layout.dart) · [折叠屏范围](../../../lib/shared/presentation/adaptive_layout.dart)
 - 默认单列阅读面居中，标题与正文阅读宽度上限为 720dp。标题行至少 44dp 并响应字号，窄窗允许标题区换行，极矮窗给正文至少保留 72dp。常见页面边距 16dp、区块间距 20dp、卡片间距 12dp。 [2.x 设计规范](../../../design.md)
-- `viewPadding` 表示稳定系统安全区，`viewInsets` 处理键盘等遮挡。底部剩余安全区取 `viewPadding`、`padding`、系统手势区和原生回报的导航／强制手势高度中的较大值，再减去键盘高度。`GalleryWindow` 把该值写回窗口 `MediaQuery`，半模态、列表和底栏共用。键盘重排由 `Scaffold` 处理。遮罩和背景可延伸到系统区，内容、触点和焦点留在可操作区域。 [GalleryNavigationLayout](../../../lib/gallery/gallery_layout.dart)
+- `viewPadding` 表示稳定系统安全区，`viewInsets` 处理键盘等遮挡。底部剩余安全区取 `viewPadding`、`padding`、系统手势区和原生回报的导航／强制手势高度中的较大值，再减去键盘高度。`GalleryWindow` 把该值写回窗口 `MediaQuery`，半模态和子页完整避让。主底栏按原始导航区加间距定位，以当前子屏的完整安全区为下限；正文和提示跟随实际占位。键盘重排由 `Scaffold` 处理。遮罩和背景可延伸到系统区，内容、触点和焦点留在可操作区域。 [GalleryNavigationLayout](../../../lib/gallery/gallery_layout.dart)
 
 - 设置、反馈、致谢、许可及乘车码等滚动标题页把顶部安全区放进列表首部，状态栏背后可滚过正文，用画布色渐变保护图标。固定标题保持避让，卡片详情由吸顶标题内部承担顶部安全区。横屏停靠导航仅按钮行避让左右，底色铺满。独立侧栏自行避让键盘，高度不足时整栏滚动。
 

@@ -649,8 +649,8 @@ class _GalleryViewState extends State<_GalleryView>
       _buildingMainPage ??
       (_entry.kind == GalleryRouteKind.main ? c.mainPage : _entry.page);
   GalleryPage? _buildingMainPage;
-  GalleryNavigationLayout get _navLayout => GalleryNavigationLayout(
-    MediaQuery.of(context),
+  GalleryNavigationLayout get _navLayout => GalleryNavigationLayout.of(
+    context,
     docked: c.docked,
     sideRail: _GalleryRailScope.activeOf(context),
   );
