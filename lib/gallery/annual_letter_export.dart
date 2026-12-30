@@ -79,7 +79,7 @@ void paintAnnualLetterCard({
   );
 
   _paintContent(canvas, layout, snapshot, colors);
-  _paintFooter(canvas, layout, snapshot, colors, icon);
+  _paintFooter(canvas, layout, colors, icon);
   canvas.restore();
 
   canvas.drawRRect(
@@ -266,7 +266,6 @@ void _paintStat(
 void _paintFooter(
   Canvas canvas,
   AnnualLetterCardLayout layout,
-  AnnualLetterSnapshot snapshot,
   AnnualLetterCardColors colors,
   ui.Image icon,
 ) {
@@ -323,17 +322,34 @@ void _paintFooter(
     Offset(textLeft, y + brandHeight + gap),
     520,
   );
+
+  const first = '归途有数';
+  const second = '余程微光';
+  final mottoStyle = captionStyle.copyWith(fontSize: 30);
+  final firstHeight = _measureText(
+    first,
+    mottoStyle,
+    annualLetterCardContentWidth,
+  );
+  final secondHeight = _measureText(
+    second,
+    mottoStyle,
+    annualLetterCardContentWidth,
+  );
+  final mottoTop = iconRect.center.dy - (firstHeight + gap + secondHeight) / 2;
   _paintText(
     canvas,
-    '${snapshot.year}',
-    TextStyle(
-      color: colors.muted,
-      fontSize: 30,
-      height: 1.2,
-      letterSpacing: 2.4,
-      fontFeatures: const [FontFeature.tabularFigures()],
-    ),
-    Offset(annualLetterCardInset, top + 108),
+    first,
+    mottoStyle,
+    Offset(annualLetterCardInset, mottoTop),
+    annualLetterCardContentWidth,
+    align: TextAlign.right,
+  );
+  _paintText(
+    canvas,
+    second,
+    mottoStyle,
+    Offset(annualLetterCardInset, mottoTop + firstHeight + gap),
     annualLetterCardContentWidth,
     align: TextAlign.right,
   );

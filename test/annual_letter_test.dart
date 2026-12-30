@@ -242,20 +242,40 @@ void main() {
 
       // Check the rendered PNG, not just the layout constants. Both lines
       // should be visible with a clear strip of background between them.
-      final inkRows = <int>[
-        for (var y = iconTop - 12; y < iconTop + 104; y++)
-          if (Iterable.generate(
-            120,
-            (i) => sample(210 + i, y),
-          ).any((pixel) => pixel != footerColor))
-            y,
-      ];
-      final gaps = [
-        for (var i = 1; i < inkRows.length; i++)
-          if (inkRows[i] - inkRows[i - 1] > 6) inkRows[i] - inkRows[i - 1] - 1,
-      ];
-      expect(gaps, hasLength(1));
-      expect((inkRows.first + inkRows.last) / 2, closeTo(iconTop + 46, 5));
+      void expectTwoCenteredLines(int left) {
+        final inkRows = <int>[
+          for (var y = iconTop - 12; y < iconTop + 104; y++)
+            if (Iterable.generate(
+              120,
+              (i) => sample(left + i, y),
+            ).any((pixel) => pixel != footerColor))
+              y,
+        ];
+        final gaps = [
+          for (var i = 1; i < inkRows.length; i++)
+            if (inkRows[i] - inkRows[i - 1] > 6)
+              inkRows[i] - inkRows[i - 1] - 1,
+        ];
+        expect(gaps, hasLength(1));
+        expect((inkRows.first + inkRows.last) / 2, closeTo(iconTop + 46, 5));
+      }
+
+      expectTwoCenteredLines(210);
+      final right = image.width - annualLetterCardInset.round();
+      expectTwoCenteredLines(right - 120);
+      // Allow for glyph side bearings instead of assuming a painted edge.
+      for (final center in [iconTop + 24, iconTop + 68]) {
+        final columns = [
+          for (var x = right - 150; x < right + 20; x++)
+            if (Iterable.generate(
+              36,
+              (i) => sample(x, center - 18 + i),
+            ).any((pixel) => pixel != footerColor))
+              x,
+        ];
+        expect(columns.last, inInclusiveRange(right - 8, right - 1));
+        expect(columns.first, inInclusiveRange(right - 120, right - 112));
+      }
     }
   });
 
