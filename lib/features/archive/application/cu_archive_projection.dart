@@ -4,7 +4,6 @@ import '../../../shared/domain/remote_card_use.dart';
 import '../../../protocols/transit/card_parser.dart' show CardParserIds;
 import '../../../protocols/transit/city_union/city_union_file_parser.dart';
 import '../../../protocols/transit/city_union/city_union_models.dart';
-import '../../../protocols/transit/local/local_hex.dart';
 import '../../reference_data/data/city_union_lookup_rules.dart';
 import '../../reference_data/domain/reference_match.dart';
 import '../../reference_data/domain/station_codes.dart';
@@ -24,12 +23,9 @@ Map<String, dynamic> captureCuProjection(
         'sfi': view.record.sfi,
         'timeUtcMillis': view.transactionTime?.millisecondsSinceEpoch,
         'regionCode': view.regionCode,
-        'regionName': ?view.regionName,
         'carrier': view.carrier,
         if (view.qingdaoMetro case final link?)
           'qingdaoMetro': {'id': link.id, 'isEntry': link.isEntry},
-        if (view.inferredMetro case final link?)
-          'inferredMetro': {'id': link.id, 'isEntry': link.isEntry},
         'location': {
           'status': view.location.status.name,
           'issue': view.location.issue,
@@ -178,37 +174,17 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
       final path = 'rawEvidence[$index]';
       restored[path] = (view: credit, original: file);
     }
-    final batchViews = restored.values.map((entry) => entry.view);
-    final completeMetro = completeQingdaoMetroLinks(batchViews);
-    // Only a complete pair recorded in this batch can supply directions.
-    // Revalidate against the frozen observations, never today's reference data.
-    if (batchViews.any((v) => v.inferredMetro != null) &&
-        _hasLegacyWallet(snapshot.rawEvidence)) {
-      final verified = inferCuMetroPairs(
-        newestTransactions(batchViews, (v) => v.transactionTime),
-      );
-      completeMetro.addAll(
-        completeCuMetroLinks(
-          batchViews.where(
-            (v) =>
-                v.inferredMetro != null &&
-                v.inferredMetro == verified[v] &&
-                _matchesCapturedRail(v, snapshot.rawEvidence),
-          ),
-        ),
-      );
-    }
+    final completeMetro = completeQingdaoMetroLinks(
+      restored.values.map((entry) => entry.view),
+    );
     final occurrences = <String, int>{};
     for (final entry in restored.entries) {
       final path = entry.key;
       final candidate = entry.value.view;
-      final view = completeMetro.contains(candidate.metroLink?.id)
+      final view = completeMetro.contains(candidate.qingdaoMetro?.id)
           ? candidate
-          : candidate.withMetro();
-      final fields = _map(entry.value.original)
-        ..remove('qingdaoMetro')
-        ..remove('regionName')
-        ..remove('inferredMetro');
+          : candidate.withQingdaoMetro(null);
+      final fields = _map(entry.value.original)..remove('qingdaoMetro');
       final context = snapshot.context;
       final recharge = view.record is CjT331WalletRecharge;
       final raw = view.record.rawHex.replaceAll(' ', '').toUpperCase();
@@ -246,16 +222,12 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
       final previous = records[key];
       if (previous == null) {
         records[key] = view;
-      } else if (!conflictingMetro.contains(key) && view.metroLink != null) {
-        if (previous.metroLink == null) {
-          records[key] = previous.withMetro(
-            qingdao: view.qingdaoMetro,
-            inferred: view.inferredMetro,
-          );
-        } else if (previous.qingdaoMetro != view.qingdaoMetro ||
-            previous.inferredMetro != view.inferredMetro) {
+      } else if (!conflictingMetro.contains(key) && view.qingdaoMetro != null) {
+        if (previous.qingdaoMetro == null) {
+          records[key] = previous.withQingdaoMetro(view.qingdaoMetro);
+        } else if (previous.qingdaoMetro != view.qingdaoMetro) {
           conflictingMetro.add(key);
-          records[key] = previous.withMetro();
+          records[key] = previous.withQingdaoMetro(null);
         }
       }
       sources
@@ -280,80 +252,6 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
     }),
     issues: List.unmodifiable(issues),
   );
-}
-
-bool _hasLegacyWallet(List<Map<String, dynamic>> evidence) {
-  final headers = <String>{
-    for (final file in evidence)
-      if (file['kind'] == 'cu_file' && file['sfi'] == '0x15')
-        if (file['rawHex'] case final String raw)
-          if (raw.replaceAll(' ', '').length == 60) raw.replaceAll(' ', ''),
-  };
-  final header = headers.singleOrNull;
-  if (header == null || !RegExp(r'^[0-9a-fA-F]{60}$').hasMatch(header)) {
-    return false;
-  }
-  final file = CityUnionFileParser.parse(
-    CityUnionFileIds.publicBasicInfo,
-    LocalHex.hexToBytes(header),
-  );
-  return file is CjT331PublicInfo &&
-      file.walletProfile == CuWalletProfile.chongqingLegacy;
-}
-
-/// The saved direction is a hint. The original CU slot, clock, counter and
-/// amount must still agree before it can remove a separate trip from view.
-bool _matchesCapturedRail(
-  CuTransactionView view,
-  List<Map<String, dynamic>> evidence,
-) {
-  final record = view.record;
-  final slot = record.recordNumber;
-  final locations = view.location.candidates
-      .map((e) => (e.kind, e.lineCode, e.stationCode, e.line, e.station))
-      .toSet();
-  if (slot == null || locations.length != 1) return false;
-  final raw = record.rawHex.replaceAll(' ', '').toUpperCase();
-  final source = evidence
-      .where(
-        (file) =>
-            file['kind'] == 'cu_file' &&
-            file['sfi'] == '0x18' &&
-            file['recordNumber'] == slot,
-      )
-      .singleOrNull;
-  final physical = source?['rawHex'];
-  if (physical is! String ||
-      physical.replaceAll(' ', '').toUpperCase() != raw) {
-    return false;
-  }
-  final bytes = LocalHex.hexToBytes(raw);
-  if (CityUnionFileParser.walletRecordKind(
-        0x18,
-        bytes,
-        profile: CuWalletProfile.chongqingLegacy,
-      ) !=
-      CityUnionTransactionKind.consumption) {
-    return false;
-  }
-  final decoded = CityUnionFileParser.parseWalletRecord(
-    0x18,
-    bytes,
-    kind: CityUnionTransactionKind.consumption,
-    recordNumber: slot,
-    profile: CuWalletProfile.chongqingLegacy,
-  );
-  return decoded.sequence == record.sequence &&
-      decoded.transactionType == record.transactionType &&
-      decoded.amountRaw == record.amountRaw &&
-      decoded.interpretedAmountFen == view.interpretedAmountFen &&
-      decoded.transactionDate == record.transactionDate &&
-      decoded.transactionTime == record.transactionTime &&
-      CityUnionLookupRules.transactionTime(
-            decoded.transactionDate,
-            decoded.transactionTime,
-          ) ==
-          view.transactionTime;
 }
 
 CuTransactionView? _capturedRecharge(int sfi, Object? raw, Object? slot) {
@@ -463,8 +361,8 @@ CuTransactionView _restoreView(Object? value) {
       return credit;
     }
   }
-  final capturedMetro = data['qingdaoMetro'] ?? data['inferredMetro'];
-  CuMetroLink? metro;
+  final capturedMetro = data['qingdaoMetro'];
+  QingdaoMetroLink? metro;
   if (sfi == 0x18 &&
       kind == CityUnionTransactionKind.consumption &&
       capturedMetro is Map) {
@@ -486,10 +384,8 @@ CuTransactionView _restoreView(Object? value) {
         ? DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true)
         : null,
     regionCode: _optionalString(data['regionCode']),
-    regionName: _optionalString(data['regionName']),
     carrier: carrier as int?,
-    qingdaoMetro: data['qingdaoMetro'] != null ? metro : null,
-    inferredMetro: data['qingdaoMetro'] == null ? metro : null,
+    qingdaoMetro: metro,
     location: ReferenceMatch(
       status,
       candidates,

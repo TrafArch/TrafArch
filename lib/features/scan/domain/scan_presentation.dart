@@ -109,10 +109,13 @@ class ScanPresentation {
 
   /// 本次会话逐应用探测证据（一芯多应用卡各应用并列保留）。
   List<ApplicationEvidence> get applications => outcome.applications;
-  CjT331PublicInfo? get cityUnionPublicInfo => parsedCard?.cityUnionPublicInfo;
+  CjT331PublicInfo? get cityUnionPublicInfo =>
+      cityUnionFiles.whereType<CjT331PublicInfo>().firstOrNull;
 
-  CityUnionCardInfo? get cityUnionCard =>
-      knowledge.resolveCityUnionCard(cityUnionPublicInfo);
+  CityUnionCardInfo? get cityUnionCard => knowledge.cityUnionCards.resolveCard(
+    cityCode: cityUnionPublicInfo?.cityCode,
+    rawHex: cityUnionPublicInfo?.rawHex.replaceAll(' ', ''),
+  );
 
   /// Currency of the primary application's raw monetary observations.
   Currency get cardCurrency {

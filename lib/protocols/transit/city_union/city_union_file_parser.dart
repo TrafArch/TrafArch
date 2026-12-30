@@ -16,22 +16,8 @@ class CityUnionFileParser {
 
   /// The same CU file can contain both credits and debits. Determine the
   /// role from the observed 23-byte wallet layout and its transaction type.
-  static CityUnionTransactionKind? walletRecordKind(
-    int sfi,
-    List<int> data, {
-    CuWalletProfile profile = CuWalletProfile.standard,
-  }) {
+  static CityUnionTransactionKind? walletRecordKind(int sfi, List<int> data) {
     if (data.length != CjT331WalletRechargeParser.recordLength) return null;
-    if (profile == CuWalletProfile.chongqingLegacy) {
-      // L0.d.e: 0x10 is the CU foreign log. The transaction type, not
-      // just the file number, determines the direction of the amount.
-      if (!profile.recordFiles.contains(sfi)) return null;
-      if (profile.isCredit(data[9])) return CityUnionTransactionKind.recharge;
-      if (data[9] != 0x06 && data[9] != 0x09) return null;
-      return sfi == 0x10
-          ? CityUnionTransactionKind.foreignConsumption
-          : CityUnionTransactionKind.consumption;
-    }
     return switch ((sfi, data[9])) {
       (0x18 || 0x10 || 0x1A || 0x06, 0x02) => CityUnionTransactionKind.recharge,
       (0x18, 0x06 || 0x09) => CityUnionTransactionKind.consumption,
@@ -41,25 +27,19 @@ class CityUnionFileParser {
     };
   }
 
-  static bool hasVerifiableWalletFields(
-    CityUnionWalletTransaction record, {
-    CuWalletProfile profile = CuWalletProfile.standard,
-  }) {
+  static bool hasVerifiableWalletFields(CityUnionWalletTransaction record) {
     final invalidClock = record.fields.any(
       (field) =>
           field.hasError &&
           (field.key == 'transactionDate' || field.key == 'transactionTime'),
     );
-    final magnitude = profile == CuWalletProfile.chongqingLegacy
-        ? record.amountRaw & 0xFFFFFF
-        : record.amountRaw;
     final empty =
-        magnitude == 0 &&
+        record.amountRaw == 0 &&
         (record.kind == CityUnionTransactionKind.recharge ||
             (record.sequence == 0 && record.terminalNumber == '000000000000'));
     return !invalidClock &&
         !empty &&
-        record.interpretedAmountFen?.abs() == magnitude;
+        record.interpretedAmountFen?.abs() == record.amountRaw;
   }
 
   /// The reader identifies a wallet role from SFI, length and transaction type.
@@ -70,7 +50,6 @@ class CityUnionFileParser {
     List<int> data, {
     required CityUnionTransactionKind kind,
     required int recordNumber,
-    CuWalletProfile profile = CuWalletProfile.standard,
   }) {
     // 异地消费沿用表 7 的字段说明，保留实读 SFI 和独立交易角色。
     return cj.parseWalletRecord(
@@ -80,11 +59,7 @@ class CityUnionFileParser {
           : CityUnionFileIds.walletLocalConsumption,
       sourceSfi: sfi,
       recordNumber: recordNumber,
-      profile: profile,
       create: switch (kind) {
-        CityUnionTransactionKind.recharge
-            when profile == CuWalletProfile.chongqingLegacy =>
-          CjT331WalletRecharge.chongqingLegacy,
         CityUnionTransactionKind.recharge => CjT331WalletRecharge.new,
         CityUnionTransactionKind.consumption =>
           CjT331WalletLocalConsumption.new,

@@ -1,41 +1,5 @@
 import 'city_union_codec.dart';
 
-/// Wallet layouts sharing the CU AID. Select once, then use only the
-/// complete 0x15 file from that selection to determine the layout.
-enum CuWalletProfile {
-  standard(
-    balanceSelectors: [0x02, 0x01],
-    recordFiles: [0x18, 0x10, 0x1A, 0x06],
-    readSupplements: true,
-  ),
-  // Trip Reader 1.7.17-cn, L0.d.g / onTagDiscovered: P2 02 and
-  // READ RECORD selectors C4, 84 and D4, in that order.
-  chongqingLegacy(
-    cardName: '重庆宜居畅通卡（老版）',
-    city: '重庆',
-    balanceSelectors: [0x02],
-    recordFiles: [0x18, 0x10, 0x1A],
-    readSupplements: false,
-  );
-
-  const CuWalletProfile({
-    this.cardName,
-    this.city,
-    required this.balanceSelectors,
-    required this.recordFiles,
-    required this.readSupplements,
-  });
-
-  final String? cardName;
-  final String? city;
-  final List<int> balanceSelectors;
-  final List<int> recordFiles;
-  final bool readSupplements;
-
-  bool isCredit(int type) =>
-      type == 0x02 || (this == chongqingLegacy && type == 0x12);
-}
-
 /// City Union（CJ/T 331-2016）文件 SFI 登记。
 ///
 /// 已接入解析器的文件在此登记；后续实现发行基本信息、城市轨道交通
@@ -282,13 +246,6 @@ class CjT331PublicInfo implements CityUnionFileView {
   /// 严格有效 BCD 城市；标准 cityCode 字段仍保留原始 HEX 语义。
   int? get displayCityCode =>
       RegExp(r'^\d{4}$').hasMatch(cityCode ?? '') ? int.parse(cityCode!) : null;
-
-  /// M0.a.f keys the local product by all four bytes, including the
-  /// leading 0000. Neither a city code alone nor a TU IIN is sufficient.
-  CuWalletProfile get walletProfile => switch ((issuerCode, cityCode)) {
-    ('0000', '4000') => CuWalletProfile.chongqingLegacy,
-    _ => CuWalletProfile.standard,
-  };
 
   /// TripReader 城市规则派生卡号，不改变标准序列号、JSON 或指纹。
   String? get cityCardNumber {
@@ -614,8 +571,6 @@ class CjT331WalletLocalConsumption extends _CjT331WalletRecord {
 /// 字段为 null（日期 / 时间非法保留 BCD 数字串），异常标记在 [fields]
 /// 对应条目上，其他字段照常解析。
 class CjT331WalletRecharge extends _CjT331WalletRecord {
-  final CuWalletProfile _profile;
-
   const CjT331WalletRecharge({
     super.recordNumber,
     super.sourceSfi = CityUnionFileIds.walletRecharge,
@@ -630,25 +585,7 @@ class CjT331WalletRecharge extends _CjT331WalletRecord {
     super.transactionTime,
     required super.fields,
     required super.rawHex,
-  }) : _profile = CuWalletProfile.standard;
-
-  /// Bind the verified layout here so the shared field parser's constructor
-  /// callback and standalone CJ/T 331 table semantics remain unchanged.
-  const CjT331WalletRecharge.chongqingLegacy({
-    super.recordNumber,
-    required super.sourceSfi,
-    required super.sequence,
-    required super.sequenceHex,
-    required super.reservedHex,
-    required super.amountRaw,
-    required super.amountHex,
-    required super.transactionType,
-    super.terminalNumber,
-    super.transactionDate,
-    super.transactionTime,
-    required super.fields,
-    required super.rawHex,
-  }) : _profile = CuWalletProfile.chongqingLegacy;
+  });
 
   @override
   CityUnionTransactionKind get kind => CityUnionTransactionKind.recharge;
@@ -656,18 +593,18 @@ class CjT331WalletRecharge extends _CjT331WalletRecord {
   @override
   String get fileLabel => '电子钱包充值交易明细记录文件';
 
-  /// 表 9 的 0x02，以及已确认的重庆老版钱包使用的 0x12。
-  bool get isRecharge => _profile.isCredit(transactionType);
+  /// 是否为充值交易（表 9 规定 0x02 为充值）。
+  bool get isRecharge => transactionType == 0x02;
 
+  /// 交易类型名称：02 充值 / 其他未知类型（保留原始记录便于排查）。
   @override
-  String get transactionTypeName =>
-      transactionTypeLabel(transactionType, profile: _profile);
+  String get transactionTypeName => transactionTypeLabel(transactionType);
 
   /// 交易类型取值 → 名称映射（解析层字段说明共用，保持单一来源）。
-  static String transactionTypeLabel(
-    int type, {
-    CuWalletProfile profile = CuWalletProfile.standard,
-  }) => profile.isCredit(type) ? '充值' : '未知类型';
+  static String transactionTypeLabel(int type) => switch (type) {
+    0x02 => '充值',
+    _ => '未知类型',
+  };
 }
 
 /// 未接入解析器的 SFI 原始视图：仅保留原始字节与提示，不猜测字段布局。

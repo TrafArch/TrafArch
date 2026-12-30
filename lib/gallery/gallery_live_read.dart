@@ -2190,17 +2190,11 @@ class _LiveCardSummary {
   factory _LiveCardSummary.fromRead(AppDependencies app) {
     final parsed = app.parsedCard;
     final felica = app.felicaResult;
-    // A CU product can be identified even if its unwritten serial prevents
-    // archiving. Never borrow the secondary CU product for a TU summary.
-    final cuProfile = app.cityUnionDetected
-        ? parsed?.cityUnionPublicInfo?.walletProfile
-        : null;
     final name = felica != null && parsed == null
         ? felica.displayName
         : transitDisplayName(
             parserId: parsed?.parserId,
-            identifiedName:
-                app.lastIdentified?.displayName ?? cuProfile?.cardName,
+            identifiedName: app.lastIdentified?.displayName,
             localName: parsed?.localCard?.info.cardKindLabel,
           );
     final String? balance;
@@ -2271,7 +2265,6 @@ class _LiveCardSummary {
     final identified = app.lastIdentified;
     final city =
         identified?.identity.cityName ??
-        cuProfile?.city ??
         (app.cityUnionDetected
             ? app.cuCityNameOf(app.cardCityCode)
             : app.cityNameOf(app.cardCityCode)) ??
@@ -3650,10 +3643,6 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   return <String, dynamic>{
     'kind': kind,
     'facility': ?facility,
-    if (completed && citySystem == 'cu')
-      'directionEvidence': ?_tripInfoField(info, '进出站依据'),
-    if (!completed && citySystem == 'cu')
-      'locationEvidence': ?_tripInfoField(info, '线路站点识别'),
     'date': clock.date,
     'isoDate': ?clock.isoDate,
     if (startDay != null && endDay != null && startDay != endDay)

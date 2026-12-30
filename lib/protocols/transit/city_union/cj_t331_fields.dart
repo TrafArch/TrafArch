@@ -21,7 +21,6 @@ T parseWalletRecord<T extends CityUnionWalletTransaction>(
   required int sfi,
   required int? sourceSfi,
   required int? recordNumber,
-  CuWalletProfile profile = CuWalletProfile.standard,
   required T Function({
     required int sourceSfi,
     required int? recordNumber,
@@ -57,10 +56,7 @@ T parseWalletRecord<T extends CityUnionWalletTransaction>(
   final amountRaw = readBigEndian(data, 5, 4);
   final transactionType = data[9];
   final typeName = recharge
-      ? CjT331WalletRecharge.transactionTypeLabel(
-          transactionType,
-          profile: profile,
-        )
+      ? CjT331WalletRecharge.transactionTypeLabel(transactionType)
       : CjT331WalletLocalConsumption.transactionTypeLabel(transactionType);
   final terminal = bcdField(data, 10, 6, 'terminalNumber', '交易终端编号');
   final date = bcdDateField(data, 16, 'transactionDate', '交易日期');
