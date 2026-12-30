@@ -62,6 +62,16 @@ if (parallel) {
         project.tasks.register('trafArchWarmRelease') { task ->
             if (running != null) {
                 task.dependsOn(':app:minifyReleaseWithR8')
+                // Only these release library tasks have no app/Flutter inputs.
+                // Leave app analysis, reporting and enforcement in the full graph.
+                if (System.getenv('TRAFARCH_EARLY_LINT') == '1') {
+                    def libraries = ['dynamic_color', 'jni', 'jni_flutter', 'mobile_scanner', 'url_launcher_android']
+                    project.subprojects.findAll { it.name in libraries }.each { lib ->
+                        task.dependsOn(lib.tasks.matching {
+                            it.name in ['extractReleaseAnnotations', 'lintVitalAnalyzeRelease']
+                        })
+                    }
+                }
                 task.usesService(running)
                 task.doLast { running.get().awaitFlutter('Flutter') }
             }

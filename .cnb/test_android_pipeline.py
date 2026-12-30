@@ -38,6 +38,7 @@ class AndroidPipelineTest(unittest.TestCase):
         config = yaml.safe_load((ROOT / ".cnb.yml").read_text("utf-8"))
         cls.manual = config["**"]["web_trigger_apk"][0]
         cls.release = config["main"]["push"][0]
+        cls.config = config
         groups = yaml.safe_load((ROOT / ".cnb/web_trigger.yml").read_text("utf-8"))["branch"]
         cls.apk_buttons = [b for group in groups for b in group["buttons"] if b["event"] == "web_trigger_apk"]
         cls.routes = [(cls.manual, b["event"], b["env"]["APK_MODE"]) for b in cls.apk_buttons]
@@ -48,12 +49,15 @@ class AndroidPipelineTest(unittest.TestCase):
         self.assertFalse(any("inputs" in b for b in self.apk_buttons))
         self.assertEqual(self.release["env"]["APK_MODE"], "all")
         self.assertRegex(self.manual["docker"]["image"], r"^python:3\.12-slim-bookworm@sha256:[0-9a-f]{64}$")
-        self.assertRegex(self.release["docker"]["image"], r"^python:3\.12-bookworm@sha256:[0-9a-f]{64}$")
-        self.assertEqual(self.manual["stages"][:5], self.release["stages"][:5])
-        sdk, deps, prepare, reserve, sign = self.manual["stages"][:5]
-        self.assertEqual([s["type"] for s in (sdk, deps)], ["docker:cache"] * 2)
+        self.assertEqual(self.manual["docker"], self.release["docker"])
+        self.assertEqual(self.manual["stages"][:-1], self.release["stages"][:7])
+        sdk, check, tools, deps, prepare, reserve, sign = self.manual["stages"][:-1]
+        self.assertEqual([s["type"] for s in (sdk, tools, deps)], ["docker:cache"] * 3)
         self.assertTrue(sdk["options"]["sync"])
-        self.assertEqual(deps["options"]["buildArgs"]["SDK_IMAGE"], "${" + sdk["exports"]["name"] + "}")
+        self.assertEqual(check["image"], "${" + sdk["exports"]["name"] + "}")
+        self.assertEqual(tools["options"]["buildArgs"]["SDK_IMAGE"], check["image"])
+        self.assertEqual(deps["options"]["buildArgs"]["GRADLE_IMAGE"], "${" + tools["exports"]["name"] + "}")
+        self.assertEqual(deps["options"]["buildArgs"]["PREWARM_WORKERS"], "32")
         for stage in (prepare, sign):
             self.assertEqual(stage["image"], "${" + deps["exports"]["name"] + "}")
         self.assertEqual(reserve["lock"]["key"], "trafarch-android-version-code")
@@ -63,13 +67,70 @@ class AndroidPipelineTest(unittest.TestCase):
         })
         self.assertFalse(any(s.get("type") == "git:release" for s in self.manual["stages"]))
 
+    def test_slim_coordinator_uses_the_existing_git_image_for_all_release_history_access(self):
+        stages = [s for s in self.release["stages"] if any(
+            marker in s.get("script", "") for marker in ("git ls-remote", "prepare_latest.py"))]
+        self.assertEqual(len(stages), 3)
+        for stage in stages:
+            self.assertEqual(stage.get("image"), "${TRAFARCH_ANDROID_IMAGE}")
+
+    def test_trusted_prewarm_matches_the_release_images_and_cannot_reserve_or_publish(self):
+        trusted = self.config.get("dev/harumakigohan", {})
+        self.assertIn("push", trusted)
+        auto = trusted["push"][0]
+        self.assertIn("pubspec.lock", auto["ifModify"])
+        self.assertIn("android/settings.gradle.kts", auto["ifModify"])
+        self.assertNotIn("web_trigger_android_cache", self.config["**"])
+        for branch in ("dev/harumakigohan", "main"):
+            button = self.config[branch]["web_trigger_android_cache"][0]
+            self.assertNotIn("ifModify", button)
+            for pipeline in (auto, button):
+                self.assertNotIn("imports", pipeline)
+                self.assertNotIn("volumes", pipeline["docker"])
+                self.assertEqual(len(pipeline["stages"]), 4)
+                for stage, normal in zip(pipeline["stages"], self.release["stages"][:4], strict=True):
+                    if stage.get("type") == "docker:cache":
+                        self.assertTrue(stage["options"]["sync"])
+                        self.assertEqual(stage, dict(normal, options=dict(normal["options"], sync=True)))
+                    else:
+                        self.assertEqual(stage, normal)
+                        self.assertNotIn("imports", stage)
+                        self.assertNotIn("reserve_version", stage["script"])
+
     def test_both_pipelines_display_only_build_timing_summaries_after_verification(self):
         for pipeline in (self.manual, self.release):
-            sign, downstream = pipeline["stages"][4:6]
+            sign, downstream = pipeline["stages"][6:8]
             exports = sign.get("exports", {})
-            self.assertEqual(set(exports), {"gradle_timing", "flutter_timing"})
-            for key in exports.values():
-                self.assertIn("$" + "{" + key + "}", downstream["name"])
+            self.assertEqual(set(exports), {"gradle_timing", "flutter_timing", "plugin_cache"})
+            for key in ("gradle_timing", "flutter_timing"):
+                self.assertIn("${" + exports[key] + "}", downstream["name"])
+            titles = [stage["name"] for stage in pipeline["stages"][7:]]
+            self.assertEqual(sum("${" + exports["plugin_cache"] + "}" in name for name in titles), 1)
+
+    def test_prewarm_button_never_appears_on_an_unrelated_branch(self):
+        groups = yaml.safe_load((ROOT / ".cnb/web_trigger.yml").read_text("utf8"))["branch"]
+        matches = [group for group in groups for button in group["buttons"]
+                   if button["event"] == "web_trigger_android_cache"]
+        self.assertEqual(len(matches), 1)
+        pattern = re.compile(matches[0]["reg"])
+        for branch in ("main", "dev/harumakigohan"):
+            self.assertIsNotNone(pattern.search(branch))
+        for branch in ("feature/main", "dev/harumakigohan-fork", "dev/demo"):
+            self.assertIsNone(pattern.search(branch))
+
+    def test_prewarm_worker_input_is_validated_before_pub_or_gradle(self):
+        if sys.platform != "linux":
+            self.skipTest("CNB executes Bash on Linux")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".cnb").mkdir()
+            shutil.copyfile(ROOT / ".cnb/prewarm_android.sh", root / ".cnb/prewarm_android.sh")
+            env = dict(os.environ, ANDROID_HOME=tmp, FLUTTER_ROOT=tmp, TRAFARCH_PUB_SEED=tmp,
+                       TRAFARCH_GRADLE_SEED=tmp, PREWARM_WORKERS="32\n--debug")
+            result = subprocess.run(["bash", ".cnb/prewarm_android.sh"], env=env,
+                                    cwd=root, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse((root / ".seed-gradle").exists())
 
     def test_all_apk_paths_use_the_same_fixed_gradle_settings(self):
         for pipeline, event, mode in self.routes:
@@ -115,20 +176,28 @@ class AndroidPipelineTest(unittest.TestCase):
     def test_image_key_and_isolated_non_overlapping_node_caches(self):
         groups = []
         for event, pipeline in [("web_trigger_apk", self.manual), ("push", self.release)]:
-            sdk, deps = (s["options"] for s in pipeline["stages"][:2])
+            sdk, tools, deps = (s["options"] for s in pipeline["stages"] if s.get("type") == "docker:cache")
             self.assertEqual(sdk["dockerfile"], ".cnb/android.Dockerfile")
             self.assertFalse(sdk.get("by"))
             self.assertNotIn("pubspec", (ROOT / sdk["dockerfile"]).read_text("utf-8"))
-            self.assertEqual(set(deps["by"]), {
-                "pubspec.yaml", "pubspec.lock", "android/gradlew", "android/gradle/wrapper/gradle-wrapper.jar",
+            common = {
+                "android/gradlew", "android/gradle/wrapper/gradle-wrapper.jar",
                 "android/gradle/wrapper/gradle-wrapper.properties", "android/gradle.properties",
-                "android/settings.gradle.kts", "android/build.gradle.kts", "android/app/build.gradle.kts",
-                ".cnb/gradle-repositories.init.gradle", ".cnb/gradle-prewarm.init.gradle", ".cnb/prewarm_android.sh",
+                "android/settings.gradle.kts", "android/build.gradle.kts",
+                ".cnb/gradle-repositories.init.gradle", ".cnb/gradle_seed.py",
+            }
+            self.assertEqual(set(tools["by"]), common | {".cnb/prewarm_gradle.sh"})
+            self.assertNotIn("versionBy", tools)
+            self.assertEqual(set(deps["by"]), common | {
+                "pubspec.yaml", "pubspec.lock", "android/app/build.gradle.kts",
+                ".cnb/gradle-prewarm.init.gradle", ".cnb/prewarm_android.sh",
             })
             self.assertEqual(set(deps["versionBy"]), set(deps["by"]) - {"pubspec.yaml"})
             self.assertFalse(deps.get("ignoreBuildArgsInVersion"))
-            for path in [deps["dockerfile"], *deps["by"]]:
-                self.assertTrue((ROOT / path).is_file(), path)
+            for image in (tools, deps):
+                self.assertFalse(image.get("ignoreBuildArgsInVersion"))
+                for path in [image["dockerfile"], *image["by"]]:
+                    self.assertTrue((ROOT / path).is_file(), path)
             self.assertNotIn("imports", pipeline)
             volumes = {}
             for volume in pipeline["docker"]["volumes"]:
@@ -201,7 +270,7 @@ esac
                    TRAFARCH_PUB_SEED=str(root / "seed"), TRAFARCH_GRADLE_SEED=str(root / "seed/gradle"),
                    TRAFARCH_NODE_CACHE=str(root / "node"))
         env.update(overrides)
-        process = subprocess.run(["bash", "-ec", pipeline["stages"][2]["script"]],
+        process = subprocess.run(["bash", "-ec", pipeline["stages"][4]["script"]],
                                  cwd=root, env=env, text=True, capture_output=True)
         calls = (root / "calls").read_text().splitlines() if (root / "calls").exists() else []
         return root, process, calls
@@ -277,7 +346,7 @@ esac
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        for name in self.manual["stages"][1]["options"]["by"]:
+        for name in set(self.manual["stages"][2]["options"]["by"] + self.manual["stages"][3]["options"]["by"]):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, root / name)
         flutter = root / "flutter"
@@ -304,6 +373,13 @@ touch "$GRADLE_USER_HOME"/caches/build-cache-1/private
         env = dict(os.environ, PATH=f"{root}:" + os.environ["PATH"], ANDROID_HOME=str(root / "sdk"),
                    FLUTTER_ROOT=str(root / "flutter-sdk"), TRAFARCH_PUB_SEED=str(root / "seed-pub"),
                    TRAFARCH_GRADLE_SEED=str(root / "seed-gradle"))
+        result = subprocess.run(["bash", ".cnb/prewarm_gradle.sh"], cwd=root, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("help", (root / "commands").read_text().split())
+        self.assertFalse((root / "seed-pub").exists())
+        shutil.rmtree(root / ".seed-gradle", ignore_errors=True)
+        shutil.copyfile(ROOT / "android/gradle/wrapper/gradle-wrapper.properties",
+                        root / "android/gradle/wrapper/gradle-wrapper.properties")
         result = subprocess.run(["bash", ".cnb/prewarm_android.sh"], cwd=root, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((root / "seed-pub/pubspec.lock").read_bytes(), (ROOT / "pubspec.lock").read_bytes())
@@ -316,6 +392,8 @@ touch "$GRADLE_USER_HOME"/caches/build-cache-1/private
                          | {"classpath/9.7.1/" + name for name in CLASSPATH_HASHES})
         command = (root / "commands").read_text().split()
         self.assertIn(":app:trafArchWarmPublicDependencies", command)
+        self.assertIn("--build-cache", command)
+        self.assertIn("--max-workers=32", command)
         self.assertFalse(any(re.search("assemble|package|bundle|signing", arg, re.I) for arg in command))
         self.assertEqual((root / "pubspec.yaml").read_bytes(), (ROOT / "pubspec.yaml").read_bytes())
 

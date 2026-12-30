@@ -51,21 +51,10 @@ for cache in wrapper/dists caches/modules-2 caches/build-cache-1 caches/"$versio
     echo "[cnb-perf] populated=$cache"
   fi
 done
+python3 .cnb/gradle_seed.py restore "$TRAFARCH_GRADLE_SEED" "$GRADLE_USER_HOME"
 if [[ -d "${GRADLE_RO_DEP_CACHE:-}/modules-2" ]]; then
   echo "[cnb-perf] Maven cache=image+node"
 fi
-
-# Seed only the two content-based indexes from the matching public toolchain.
-# Gradle can update or regenerate the copies, which expire with this run.
-indexes=0
-for index in kotlinDslCompileAvoidanceClasspathHashCache.bin resourceHashesCache.bin; do
-  source_index="$TRAFARCH_GRADLE_SEED/classpath/$version/$index"
-  if [[ -s "$source_index" ]]; then
-    install -Dm644 "$source_index" "$GRADLE_USER_HOME/caches/$version/fileHashes/$index"
-    indexes=$((indexes + 1))
-  fi
-done
-echo "[cnb-perf] Gradle classpath indexes=$indexes"
 
 node_pub="$TRAFARCH_NODE_CACHE/pub"
 # The same immutable seed exists at the same path in both Android jobs.

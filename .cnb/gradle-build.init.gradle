@@ -63,10 +63,27 @@ abstract class TrafArchTiming implements BuildService<TrafArchTiming.Parameters>
         def log = Logging.getLogger(TrafArchTiming)
         long first = timings.min { it.start }.start
         log.quiet("[cnb-perf] Gradle tasks ${counts} JVM GC=${gcMillis() - parameters.initialGcMillis.get()}ms")
+        // Count plugins separately from the two application compilers. Do not
+        // add overlapping durations or emit build cache keys and input paths.
+        def groups = [compileReleaseKotlin: 'Kotlin', compileReleaseJavaWithJavac: 'Java',
+                      extractReleaseAnnotations: 'annotations', lintVitalAnalyzeRelease: 'lint']
+        def plugins = timings.findAll { !it.task.startsWith(':app:') && it.outcome != 'skipped' }
+        def pluginHits = [:]
+        groups.each { suffix, label ->
+            def selected = plugins.findAll { it.task.endsWith(':' + suffix) }
+            def hits = selected.count { it.outcome == 'cached' }
+            pluginHits[label] = selected ? "${hits}/${selected.size()}" : 'n/a'
+            if (selected) {
+                def current = selected.count { it.outcome == 'upToDate' }
+                log.quiet("[cnb-perf] Plugin ${label} cached=${hits}/${selected.size()} " +
+                        "upToDate=${current} max=${selected.max { it.ms }.ms}ms")
+            }
+        }
         // Keep the critical steps visible even if cache hits drop them out of
         // the slowest 15. Start offsets allow overlapping work to be identified.
         def tracked = [':app:compileReleaseKotlin', ':app:compileReleaseJavaWithJavac',
-                       ':app:compileFlutterBuildRelease', ':app:minifyReleaseWithR8', ':app:packageRelease']
+                       ':app:compileFlutterBuildRelease', ':app:minifyReleaseWithR8', ':app:packageRelease',
+                       ':app:lintVitalAnalyzeRelease', ':app:lintVitalReportRelease', ':app:lintVitalRelease']
         def ranked = timings.sort { a, b -> b.ms <=> a.ms }
         def reported = ranked.take(15) + ranked.drop(15).findAll { it.task in tracked }
         reported.each { t ->
@@ -83,6 +100,10 @@ abstract class TrafArchTiming implements BuildService<TrafArchTiming.Parameters>
             def r8 = timings.find { it.task == ':app:minifyReleaseWithR8' }
             def elapsed = r8 ? String.format(Locale.ROOT, '%.1fs', r8.ms / 1000.0d) : 'n/a'
             def phase = System.getenv('TRAFARCH_NATIVE_PHASE')
+            if (phase != 'verify') {
+                log.quiet("##[set-output plugin_cache=插件缓存 Kotlin ${pluginHits.Kotlin} / Java ${pluginHits.Java} " +
+                        "/ 注解 ${pluginHits.annotations} / Lint ${pluginHits.lint}]")
+            }
             if (phase in ['warm', 'verify']) {
                 // Only numeric counters cross the two invocations, in the
                 // ephemeral Gradle home. Never present a recompile as reuse.
