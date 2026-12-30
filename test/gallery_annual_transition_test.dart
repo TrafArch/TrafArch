@@ -27,62 +27,61 @@ void main() {
   }
 
   final entry = find.byValueKey('annual-entry');
-  final flight = find.byValueKey('annual-page-flight');
+  Finder report() =>
+      find.byValueKey('route-${controller.navigationStack.last.id}');
 
-  testWidgets(
-    'annual summary flies from the home button and reverses on return',
-    (tester) async {
-      await mount(tester);
-      final before = tester.getRect(entry);
-      await tester.tapAndPump(find.byTooltip('年度总结'));
-      expect(tester.getRect(flight), before);
-      await tester.pump(const Duration(milliseconds: 60));
-      expect(flight, findsOneWidget);
-      final intermediate = tester.getRect(flight);
-      expect(intermediate.width, greaterThan(before.width));
-      expect(intermediate.height, greaterThan(before.height));
-      final source = find.byValueKey('annual-flight-source');
-      final detail = find.byValueKey('annual-flight-detail');
-      expect(tester.widget<Opacity>(source).opacity, inExclusiveRange(0, 1));
-      expect(tester.widget<Opacity>(detail).opacity, inExclusiveRange(0, 1));
-      await tester.pumpAndSettle();
-      expect(controller.page, GalleryPage.annual);
-      expect(tester.getRect(flight), const Rect.fromLTWH(0, 0, 412, 892));
-      expect(source, findsNothing);
-      controller.back();
-      await tester.pumpFromStart(70);
-      expect(flight, findsOneWidget);
-      await tester.pumpAndSettle();
-      expect(controller.page, GalleryPage.home);
-      expect(tester.getRect(entry), before);
-      expect(tester.takeException(), isNull);
-    },
-  );
+  testWidgets('annual summary slides at full size and reverses on return', (
+    tester,
+  ) async {
+    await mount(tester);
+    final before = tester.getRect(entry);
+    await tester.tapAndPump(find.byTooltip('年度总结'));
+    final page = report();
+    await tester.pump(const Duration(milliseconds: 60));
+    final intermediate = tester.getRect(page);
+    expect(intermediate.size, const Size(412, 892));
+    expect(intermediate.top, 0);
+    expect(intermediate.left, inExclusiveRange(0, 412));
+    expect(
+      tester.getRect(entry).left,
+      closeTo(before.left - .06 * (412 - intermediate.left), .01),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.annual);
+    expect(tester.getRect(page), const Rect.fromLTWH(0, 0, 412, 892));
+    controller.back();
+    await tester.pumpFromStart(70);
+    expect(tester.getRect(page).left, inExclusiveRange(0, 412));
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.home);
+    expect(tester.getRect(entry), before);
+    expect(tester.takeException(), isNull);
+  });
 
-  testWidgets('predictive return cancels then commits the annual flight', (
+  testWidgets('predictive return cancels then commits the annual slide', (
     tester,
   ) async {
     await mount(tester);
     await tester.tapAndSettle(find.byTooltip('年度总结'));
+    final page = report();
     await tester.previewBackSwipe(.4);
-    expect(flight, findsOneWidget);
+    expect(tester.getRect(page).left, inExclusiveRange(0, 412));
     await tester.cancelBackSwipeAndSettle();
     expect(controller.page, GalleryPage.annual);
-    expect(tester.getRect(flight), const Rect.fromLTWH(0, 0, 412, 892));
-    expect(find.byValueKey('annual-flight-scrim'), findsNothing);
+    expect(tester.getRect(page), const Rect.fromLTWH(0, 0, 412, 892));
     await tester.previewBackSwipe(.6);
     await tester.commitBackSwipeAndSettle();
     expect(controller.page, GalleryPage.home);
-    expect(flight, findsNothing);
+    expect(page, findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('reduced motion opens annual summary without a geometry flight', (
+  testWidgets('reduced motion opens annual summary without sliding', (
     tester,
   ) async {
     await mount(tester, reduce: true);
     await tester.tapAndPump(find.byTooltip('年度总结'));
-    expect(flight, findsNothing);
+    expect(tester.getRect(report()), const Rect.fromLTWH(0, 0, 412, 892));
     await tester.pumpAndSettle();
     expect(controller.page, GalleryPage.annual);
     expect(find.text('年度足迹'), findsOneWidget);

@@ -226,44 +226,16 @@ extension _GalleryComponents on _GalleryViewState {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (home) ...[
-                Builder(
-                  builder: (source) {
-                    final host = context
-                        .findAncestorStateOfType<_GalleryNavigatorState>();
-                    if (host != null) {
-                      for (final origin in host._annualFlightEntries.values) {
-                        if (origin.id == 'annual-entry') origin.attach(source);
-                      }
-                    }
-                    return _ArchivePressTarget(
-                      key: const ValueKey('annual-entry'),
-                      child: _icon(
-                        Icons.calendar_today_outlined,
-                        '年度总结',
-                        () {
-                          if (host == null) {
-                            c.navigate(GalleryPage.annual);
-                            return;
-                          }
-                          host._openAnnual(
-                            source,
-                            SizedBox(
-                              width: 44,
-                              height: 44,
-                              child: Icon(
-                                Icons.calendar_today_outlined,
-                                size: 21,
-                                color: t.text,
-                              ),
-                            ),
-                          );
-                        },
-                        outlined: false,
-                        grouped: true,
-                        color: t.text,
-                      ),
-                    );
-                  },
+                _ArchivePressTarget(
+                  key: const ValueKey('annual-entry'),
+                  child: _icon(
+                    Icons.calendar_today_outlined,
+                    '年度总结',
+                    () => c.navigate(GalleryPage.annual),
+                    outlined: false,
+                    grouped: true,
+                    color: t.text,
+                  ),
                 ),
                 SizedBox(
                   height: 20,

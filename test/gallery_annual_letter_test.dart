@@ -176,16 +176,24 @@ void main() {
     expect(find.text('打开来信'), findsNothing);
   });
 
-  testWidgets('年度足迹下钻从点中入口一镜到底展开', (tester) async {
+  testWidgets('全部行程横向滑入，行程卡片仍从原位展开', (tester) async {
     final app = await boot(tester);
-    await openTicket(tester, app, id: 'annual-flight-2026');
+    await openTicket(tester, app, id: 'annual-slide-2026');
     await tester.pumpAndSettle();
     final all = find.byValueKey('annual-all-trips');
     await tester.ensureVisibleAndSettle(all);
     await tester.tapAndPump(all);
-    expect(find.byValueKey('annual-page-flight'), findsWidgets);
+    await tester.pump(const Duration(milliseconds: 60));
+    final ticket = find.byValueKey('trip-one-way');
+    final during = tester.getRect(ticket);
     await tester.pumpAndSettle();
-    expect(find.text('全部行程'), findsWidgets);
+    final after = tester.getRect(ticket);
+    expect(during.left, greaterThan(after.left));
+    expect(during.top, after.top);
+    expect(during.size, after.size);
+    await tester.tapAndPump(ticket);
+    expect(find.byValueKey('gallery-trip-transform'), findsOneWidget);
+    await tester.pumpAndSettle();
   });
 
   Future<void> openAnnualLetter(WidgetTester tester, String tripId) async {

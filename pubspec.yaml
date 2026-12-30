@@ -35,7 +35,7 @@ dependencies:
   # 卡片档案 ID 生成
   uuid: ^4.4.0
   # 已下载的线路和城市交通 SVG、应用自带的界面 SVG
-  flutter_svg: 2.5.1
+  flutter_svg: 2.6.0
 
 dev_dependencies:
   flutter_test:
