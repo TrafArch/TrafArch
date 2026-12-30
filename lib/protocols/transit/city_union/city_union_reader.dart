@@ -24,8 +24,9 @@ import '../local/local_hex.dart';
 ///   卡片档案链路消费；
 /// - 同步回填新架构 [CardInfo] 与交易流水（[ApduRecord.type] == 2）。
 ///
-/// 表 7 / 表 9 未定义金额单位。仅在确认具体钱包的分位规则后回填差额。
-/// 先读公共信息及可选余额，再读记录。失败证据与部分数据分别保存。
+/// CU 记录金额的单位标准未定义（表 7 / 表 9），流水仅保留原始字段，
+/// 不折算余额差额（不猜测）。公共信息后优先读取可选余额，再读取记录；
+/// 失败证据与部分数据分别保存。
 class CommonUnitCu {
   CommonUnitCu(this._apdu);
 
@@ -53,11 +54,6 @@ class CommonUnitCu {
   /// 展示 / 日志用的模块名（与原解析器同名，保持日志连续性）。
   static const String moduleName = '城市一卡通（CJ/T 331-2016）';
 
-  /// The legacy Chongqing product shares the CU SELECT and public file.
-  /// Keep a single probe and a single ledger even on multi-application cards.
-  static String get probeName =>
-      '${CuWalletProfile.chongqingLegacy.cardName} / 城市一卡通';
-
   /// 识读成功后的标准文件解析结果（未识读 / 失败时为 null）。
   ParsedCard? parsedCard;
 
@@ -80,7 +76,6 @@ class CommonUnitCu {
     _capturedFiles = null;
     _directoryFci = const [];
     observations.clear();
-    _walletIssues.clear();
     _fciNamesWallet = false;
     balanceResponses.clear();
     stalePublicFile = false;
@@ -92,8 +87,6 @@ class CommonUnitCu {
   /// Each successful response is kept with its purse selector (P2).
   final balanceResponses = <String, String>{};
   final observations = <String, String>{};
-  final _walletIssues = <String>[];
-  List<String> get walletIssues => List.unmodifiable(_walletIssues);
   bool stalePublicFile = false;
 
   /// Read application-relative files first. The optional display-number file
@@ -119,20 +112,13 @@ class CommonUnitCu {
     parsedCard = null;
     stalePublicFile = false;
     balanceResponses.clear();
-    _walletIssues.clear();
     final files = _capturedFiles = <CityUnionFileView>[];
     await _readPublicInfo(files);
     final public = files.whereType<CjT331PublicInfo>().firstOrNull;
-    final profile = public?.walletProfile ?? CuWalletProfile.standard;
-    if (profile == CuWalletProfile.chongqingLegacy &&
-        public?.applicationSerialNumber == null) {
-      _walletIssues.add('CU 0x15 应用序列号未写入');
+    if (readBalance) await _readBalance();
+    for (final sfi in const [0x18, 0x10, 0x1A, 0x06]) {
+      await _readRecords(sfi, files);
     }
-    if (readBalance) await _readBalance(profile.balanceSelectors);
-    for (final sfi in profile.recordFiles) {
-      await _readRecords(sfi, files, profile: profile);
-    }
-    if (!profile.readSupplements) return;
     final debits = files.whereType<CityUnionWalletTransaction>().where(
       (r) => r.sfi == 0x18 && r.kind == CityUnionTransactionKind.consumption,
     );
@@ -196,14 +182,10 @@ class CommonUnitCu {
     // A later selector may have disconnected. Resolve only the observations
     // from this application, retaining unknown for conflicting responses.
     final raw = balanceResponses.values.toSet().singleOrNull;
-    final walletFiles = public?.walletProfile == CuWalletProfile.chongqingLegacy
-        ? _foldLogCopies(files)
-        : files;
     _publish(
       info,
       records,
-      _resolveMirrors(walletFiles, public, tuWallet),
-      public: public,
+      _resolveMirrors(files, public, tuWallet),
       balance: raw == null ? null : decodeWalletBalance(raw),
     );
     return parsedCard;
@@ -224,34 +206,6 @@ class CommonUnitCu {
       public.industryCode != null &&
       public.applicationSerialNumber != null &&
       !public.fields.any((f) => f.key == 'applicationStartDate' && f.hasError);
-
-  /// Trip Reader L0.d.e compares whole records within a file and bytes
-  /// [5, 23) across files. Match each occurrence once per source file.
-  /// All physical slots remain available in the capture, including copies.
-  static List<CityUnionFileView> _foldLogCopies(List<CityUnionFileView> files) {
-    final seen = <(int, String)>{};
-    final occurrences = <(int, String), int>{};
-    final kept = <(String, int)>{};
-    return files.map((file) {
-      if (file is! CityUnionWalletTransaction) return file;
-      final raw = file.rawHex.replaceAll(' ', '');
-      if (seen.add((file.sfi, raw))) {
-        final body = raw.substring(10);
-        final occurrence = occurrences.update(
-          (file.sfi, body),
-          (count) => count + 1,
-          ifAbsent: () => 1,
-        );
-        if (kept.add((body, occurrence))) return file;
-      }
-      return CityUnionRawFileView(
-        sfi: file.sfi,
-        recordNumber: file.recordNumber,
-        raw: LocalHex.hexToBytes(raw),
-        reason: '第 ${file.recordNumber} 槽 · 与同一钱包已读取的交易重复',
-      );
-    }).toList();
-  }
 
   List<CityUnionFileView> _resolveMirrors(
     List<CityUnionFileView> files,
@@ -284,21 +238,19 @@ class CommonUnitCu {
     CardInfo info,
     List<ApduRecord> records,
     List<CityUnionFileView> files, {
-    required CjT331PublicInfo? public,
     required int? balance,
   }) {
-    final expiryDate = _applyToCardInfo(info, public);
-    final profile = public?.walletProfile ?? CuWalletProfile.standard;
+    final expiryDate = _applyToCardInfo(info, files);
     parsedCard = ParsedCard(
       parserId: CardParserIds.cityUnion,
-      parserName: profile.cardName ?? moduleName,
+      parserName: moduleName,
       info: TUnionCardInfo(expireDate: expiryDate, balanceFen: balance),
       transactions: const [],
       cityUnionFiles: List.unmodifiable(files),
       selectedAidHex: CityUnionCodec.hex(walletAid),
     );
     if (balance != null) info.balance = balance;
-    _appendRecords(records, files, profile);
+    _appendRecords(records, files);
   }
 
   // ---- CU 应用与文件读取 ----
@@ -405,31 +357,16 @@ class CommonUnitCu {
     int sfi,
     List<CityUnionFileView> out, {
     Set<int>? pendingClocks,
-    CuWalletProfile profile = CuWalletProfile.standard,
   }) async {
-    final legacy = profile == CuWalletProfile.chongqingLegacy;
     List<int>? firstData;
     for (var slot = 1; slot <= _maxRecordNumber; slot++) {
-      late final label = 'CU ${CityUnionCodec.sfiLabel(sfi)} #$slot';
       final data = await _exchange(
         TUnionApdu.readRecord(sfi, slot, le: sfi == 0x19 ? 0 : 0x17),
       );
-      if (data == null) {
-        final sw = _apdu.lastExchange?.response?.statusWord;
-        if (legacy && sw != null && sw != 0x6A82 && sw != 0x6A83) {
-          _walletIssues.add(
-            '$label · ${sw.toRadixString(16).toUpperCase()} ${ApduSw.describe(sw)}',
-          );
-        }
-        break;
-      }
-      if (data.isEmpty) break;
+      if (data == null || data.isEmpty) break;
       if (isPaddingOnly(data)) continue;
-      // The legacy reader skips a duplicate slot and continues up to 31.
-      if (!legacy) {
-        if (firstData != null && bytesEqual(firstData, data)) break;
-        firstData ??= data;
-      }
+      if (firstData != null && bytesEqual(firstData, data)) break;
+      firstData ??= data;
       // The ordinary read (including a 6C20 retry) can already supply the
       // complete statistics slot. Preserve it even if a later slot fails.
       if (pendingClocks != null && pendingClocks.contains(slot)) {
@@ -440,54 +377,31 @@ class CommonUnitCu {
           continue;
         }
       }
-      final file = _walletRecord(sfi, slot, data, profile);
-      if (legacy && file is CityUnionRawFileView) {
-        final issue = data.length == 23
-            ? '流水字段无法核实'
-            : '长度 ${data.length}，预期 23';
-        _walletIssues.add('$label · $issue');
-      }
-      out.add(file);
+      out.add(_walletRecord(sfi, slot, data));
     }
   }
 
-  static CityUnionFileView _walletRecord(
-    int sfi,
-    int slot,
-    List<int> data,
-    CuWalletProfile profile,
-  ) {
+  static CityUnionFileView _walletRecord(int sfi, int slot, List<int> data) {
     CityUnionFileView raw(String reason) => CityUnionRawFileView(
       sfi: sfi,
       recordNumber: slot,
       raw: data,
       reason: '第 $slot 槽 · $reason',
     );
-    final kind = CityUnionFileParser.walletRecordKind(
-      sfi,
-      data,
-      profile: profile,
-    );
+    final kind = CityUnionFileParser.walletRecordKind(sfi, data);
     if (kind == null) return raw('记录长度或交易类型与钱包布局不符');
     final record = CityUnionFileParser.parseWalletRecord(
       sfi,
       data,
       kind: kind,
       recordNumber: slot,
-      profile: profile,
     );
     final verify =
-        profile == CuWalletProfile.chongqingLegacy ||
         sfi == 0x18 ||
         (sfi == 0x06 && kind == CityUnionTransactionKind.recharge);
-    if (verify &&
-        !CityUnionFileParser.hasVerifiableWalletFields(
-          record,
-          profile: profile,
-        )) {
-      return raw('交易日期、时间或金额无法核实');
-    }
-    return record;
+    return verify && !CityUnionFileParser.hasVerifiableWalletFields(record)
+        ? raw('交易日期、时间或金额无法核实')
+        : record;
   }
 
   /// READ BINARY 读取透明（二进制）文件；全空数据返回 null。
@@ -525,17 +439,12 @@ class CommonUnitCu {
         : null;
   }
 
-  // ---- 卡片汇总与逐应用流水 ----
+  // ---- 新架构回填（保持不变） ----
 
   /// 0x15 公共应用基本信息 → 新架构卡汇总（缺失字段不猜测、不覆盖）。
-  DateTime? _applyToCardInfo(CardInfo info, CjT331PublicInfo? public) {
+  DateTime? _applyToCardInfo(CardInfo info, List<CityUnionFileView> files) {
+    final public = files.whereType<CjT331PublicInfo>().firstOrNull;
     if (public == null) return null;
-    if (public.walletProfile == CuWalletProfile.chongqingLegacy) {
-      info
-        ..issuerCode2 = '${public.issuerCode}${public.cityCode}'
-        ..currencyCode = 'CNY'
-        ..timezoneOffsetMinutes = 8 * 60;
-    }
     if (public.issuerCode != null) info.issuerCode = public.issuerCode!;
     final serial = public.cityCardNumber;
     if (serial != null && serial.isNotEmpty) info.cardNumber = serial;
@@ -555,23 +464,15 @@ class CommonUnitCu {
   }
 
   /// CU 消费、充值、异地通道 → 新架构流水（type == 2）。
-  void _appendRecords(
-    List<ApduRecord> records,
-    List<CityUnionFileView> files,
-    CuWalletProfile profile,
-  ) {
-    final legacy = profile == CuWalletProfile.chongqingLegacy;
+  void _appendRecords(List<ApduRecord> records, List<CityUnionFileView> files) {
     for (final f in files.whereType<CityUnionWalletTransaction>()) {
       final slot = f.recordNumber ?? f.sequence;
-      final time = legacy
-          ? CityUnionCodec.transactionTime(f.transactionDate, f.transactionTime)
-          : f.transactionTime == null
+      final time = f.transactionTime == null
           ? null
           : _dateTimeOf(f.transactionDate, f.transactionTime);
       records.add(
         ApduRecord()
           ..type = 2
-          ..balanceDelta = legacy ? f.interpretedAmountFen! : 0
           ..label = 'CU ${CityUnionCodec.sfiLabel(f.sfi)}#$slot'
           ..timestamp = time ?? DateTime.fromMillisecondsSinceEpoch(0)
           ..response = [...LocalHex.hexToBytes(f.rawHex), 0x90, 0x00]
@@ -601,8 +502,8 @@ class CommonUnitCu {
 
   /// 读取电子钱包余额（GET BALANCE，相对当前选中的住建部 CU 应用）。
   /// 跳过首字节；金额最高字节为 FF 且补码大于 -100000 时认负数。
-  Future<void> _readBalance(List<int> selectors) async {
-    for (final selector in selectors) {
+  Future<void> _readBalance() async {
+    for (final selector in const [0x02, 0x01]) {
       for (final cla in const [0x80, 0x00]) {
         final data = await _exchange([cla, 0x5C, 0x00, selector, 0x04]);
         if (data == null) continue;

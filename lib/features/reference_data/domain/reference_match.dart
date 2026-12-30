@@ -21,18 +21,9 @@ class CuLookupContext {
     this.decodedCarrierType,
     this.transactionTime,
     this.busLookupEnabled = false,
-    this.useLocalWalletRules = false,
   });
   final String regionCode;
   final int? decodedCarrierType;
   final DateTime? transactionTime;
   final bool busLookupEnabled;
-
-  /// Resolve a confirmed local wallet's route keys and bus validity rules
-  /// within the accepting region explicitly covered by the package.
-  final bool useLocalWalletRules;
-
-  /// The four-digit city on its own is not a local terminal prefix.
-  int get minimumTerminalPrefix =>
-      useLocalWalletRules ? regionCode.length + 1 : 4;
 }

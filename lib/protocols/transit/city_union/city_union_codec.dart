@@ -10,31 +10,6 @@ import '../../bytes.dart';
 class CityUnionCodec {
   CityUnionCodec._();
 
-  /// The audited CU dictionaries cover mainland Chinese cities. Their local
-  /// transaction time uses UTC+08, independent of the phone's time zone. Missing
-  /// or malformed components stay unknown instead of becoming midnight/now.
-  static DateTime? transactionTime(String? date, String? time) {
-    if (date == null ||
-        time == null ||
-        !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date) ||
-        !RegExp(r'^\d{2}:\d{2}:\d{2}$').hasMatch(time)) {
-      return null;
-    }
-    final value = DateTime.tryParse('${date}T${time}Z');
-    if (value == null ||
-        '${value.year.toString().padLeft(4, '0')}-'
-                '${value.month.toString().padLeft(2, '0')}-'
-                '${value.day.toString().padLeft(2, '0')}' !=
-            date ||
-        '${value.hour.toString().padLeft(2, '0')}:'
-                '${value.minute.toString().padLeft(2, '0')}:'
-                '${value.second.toString().padLeft(2, '0')}' !=
-            time) {
-      return null;
-    }
-    return value.subtract(const Duration(hours: 8));
-  }
-
   /// BCD 字节数组转数字字符串（保留前导零）；
   /// 含非法半字节（0x0A~0x0F）时无法解码，返回 null。
   static String? bcdString(List<int> bytes) => bcdDigits(bytes);
