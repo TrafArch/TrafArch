@@ -2190,11 +2190,17 @@ class _LiveCardSummary {
   factory _LiveCardSummary.fromRead(AppDependencies app) {
     final parsed = app.parsedCard;
     final felica = app.felicaResult;
+    // A CU product can be identified even if its unwritten serial prevents
+    // archiving. Never borrow the secondary CU product for a TU summary.
+    final cuProfile = app.cityUnionDetected
+        ? parsed?.cityUnionPublicInfo?.walletProfile
+        : null;
     final name = felica != null && parsed == null
         ? felica.displayName
         : transitDisplayName(
             parserId: parsed?.parserId,
-            identifiedName: app.lastIdentified?.displayName,
+            identifiedName:
+                app.lastIdentified?.displayName ?? cuProfile?.cardName,
             localName: parsed?.localCard?.info.cardKindLabel,
           );
     final String? balance;
@@ -2265,6 +2271,7 @@ class _LiveCardSummary {
     final identified = app.lastIdentified;
     final city =
         identified?.identity.cityName ??
+        cuProfile?.city ??
         (app.cityUnionDetected
             ? app.cuCityNameOf(app.cardCityCode)
             : app.cityNameOf(app.cardCityCode)) ??

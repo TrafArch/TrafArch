@@ -1,4 +1,3 @@
-
 /// CU 城市参考或卡片识别结果；lookup 的卡名仅为参考，
 /// resolveCard 的卡名来自发行标识匹配，可信度由 [cardNameStatus] 标注。
 class CityUnionCardInfo {
@@ -20,7 +19,7 @@ class CityUnionCardInfo {
   /// 本地交通卡名称参考（null 表示未找到可靠名称）。
   final String? cardName;
 
-  /// 卡名可信度：source_supported / candidate_name / not_found_or_unverified。
+  /// 卡名来源。parser_supported 表示由已核实的钱包格式提供的名称。
   final String? cardNameStatus;
 
   /// 城市代码来源：wiki_listed_code / postal_prefix_reference_only /
@@ -43,6 +42,9 @@ class CityUnionCardInfo {
 
   /// 卡名是否由公开资料明确支持（最高可信度）。
   bool get isCardNameSupported => cardNameStatus == 'source_supported';
+
+  static const parserSupported = 'parser_supported';
+  bool get hasParserName => cardNameStatus == parserSupported;
 }
 
 /// CU 城市参考目录与公共信息前四字节发行标识名称表。

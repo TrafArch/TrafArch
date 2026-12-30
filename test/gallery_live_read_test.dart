@@ -4469,6 +4469,55 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('重庆老版畅通卡在读卡页和卡包保留卡名、余额与同一份消费和充值', (tester) async {
+    final fixture = await _showGallery(tester, kind: _CardKind.cu);
+    fixture.native
+      ..cuPublic = fromHex(
+        '000040000126000000014000012345678901234520200229203512310000',
+      )
+      ..balanceFen = 1234
+      ..transactions = [
+        fromHex('0020000000000000C80940001234ABCD20241230000501'),
+      ]
+      ..cuRecharge = fromHex('0007000000000003E81240001234567820241228100502');
+    await _read(tester, '开始读取', saveNew: true);
+    final card = (await tester.savedCards(fixture.repository))!.single;
+    expect(card.displayName, '重庆宜居畅通卡（老版）');
+    expect(card.cardNumber, '0123456789012345');
+    expect(card.balanceFen, 1234);
+    expect(find.text(card.displayName), findsWidgets);
+    expect(find.text('12.34'), findsWidgets);
+    await _navigate(tester, 'trips');
+    final controller = tester.gallery;
+    void checkRows(List<GalleryRecord> rows) {
+      expect(rows.map((row) => (row['amount'] as String).replaceAll(' ', '')), [
+        '-¥2.00',
+        '+¥10.00',
+      ]);
+    }
+
+    checkRows(controller.trips);
+    await _navigate(tester, 'cards');
+    await tester.tapKeyAndLoad(ValueKey('wallet-card-${card.id}'));
+    checkRows(controller.ledger(controller.selectedCard));
+    await _unmount(tester);
+  });
+
+  testWidgets('重庆老版畅通卡未写入序列号时仍显示卡名和余额，不建立档案', (tester) async {
+    final fixture = await _showGallery(tester, kind: _CardKind.cu);
+    fixture.native
+      ..cuPublic = fromHex(
+        '000040000126000000014000FFFFFFFFFFFFFFFF20200229203512310000',
+      )
+      ..balanceFen = 321;
+    await _read(tester, '开始读取');
+    expect(find.text('重庆宜居畅通卡（老版）'), findsWidgets);
+    expect(find.text('3.21'), findsWidgets);
+    expect(fixture.app.pendingCardSave, isNull);
+    expect(await tester.savedCards(fixture.repository), isEmpty);
+    await _unmount(tester);
+  });
+
   testWidgets('城市一卡通单笔消费在行程和卡包详情保留受理地区', (tester) async {
     final fixture = await _showGallery(tester, kind: _CardKind.cu);
     fixture.native.transactions = [
