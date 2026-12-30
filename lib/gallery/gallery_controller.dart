@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart'
     show LicenseEntry, LicenseParagraph, Uint8List;
 import 'package:flutter/material.dart';
 
+import '../shared/domain/tft_balance_source.dart';
 import 'annual_letter.dart';
 import 'gallery_data.dart';
 import 'gallery_knowledge_index.dart';
@@ -65,6 +66,8 @@ enum GalleryOverlay {
   source,
   mode,
   annualYear,
+  tftTunionBalance,
+  tftStandaloneBalance,
   export,
   importPreview,
   contributors,
@@ -73,6 +76,20 @@ enum GalleryOverlay {
 }
 
 extension GalleryOverlaySurface on GalleryOverlay {
+  TftCardKind? get tftKind => switch (this) {
+    GalleryOverlay.tftTunionBalance => TftCardKind.tunion,
+    GalleryOverlay.tftStandaloneBalance => TftCardKind.standalone,
+    _ => null,
+  };
+
+  bool get isMenu => switch (this) {
+    GalleryOverlay.cardMenu ||
+    GalleryOverlay.source ||
+    GalleryOverlay.mode ||
+    GalleryOverlay.annualYear => true,
+    _ => tftKind != null,
+  };
+
   bool get isBottomSheet => switch (this) {
     GalleryOverlay.face ||
     GalleryOverlay.trip ||
@@ -215,6 +232,8 @@ class GalleryController extends ChangeNotifier {
   bool autoSaveEnabled = false;
   bool includeOverdraft = false;
   bool includeOctopusOverdraft = false;
+  final tftBalanceSources = <TftCardKind, TftBalanceSource>{};
+  Future<void> Function(TftCardKind, TftBalanceSource)? _saveTftBalanceSource;
   bool monet = true;
   bool logsEnabled = false;
 
@@ -488,6 +507,7 @@ class GalleryController extends ChangeNotifier {
     autoSaveEnabled = false;
     hasRead = includeOverdraft = logsEnabled = docked = false;
     includeOctopusOverdraft = false;
+    tftBalanceSources.clear();
     monet = true;
     hapticEnabled = true;
     themeMode = ThemeMode.system;
@@ -520,9 +540,11 @@ class GalleryController extends ChangeNotifier {
   void attachLive(
     GalleryLiveAdapter value, {
     ValueChanged<List<String>>? saveWalletOrder,
+    Future<void> Function(TftCardKind, TftBalanceSource)? saveTftBalanceSource,
   }) {
     live = value;
     _saveWalletOrder = saveWalletOrder;
+    _saveTftBalanceSource = saveTftBalanceSource;
   }
 
   void record(String action) {
@@ -901,7 +923,39 @@ class GalleryController extends ChangeNotifier {
     '修改八达通透支显示',
   );
 
+  TftBalanceSource tftBalanceSource(TftCardKind kind) =>
+      tftBalanceSources[kind] ?? kind.defaultSource;
+
+  void setTftBalanceSource(TftCardKind kind, TftBalanceSource source) {
+    if (!kind.sources.contains(source) || tftBalanceSource(kind) == source) {
+      return;
+    }
+    _applySetting(
+      _saveTftBalanceSource?.call(kind, source),
+      () => tftBalanceSources[kind] = source,
+      '修改${kind.label}余额显示',
+    );
+  }
+
+  TftBalanceSource? tftSourceFor(GalleryCard card) {
+    final balances = card.tftBalances;
+    return balances == null ? null : tftBalanceSource(balances.kind);
+  }
+
   String balanceFor(GalleryCard card) {
+    if (card.tftBalances case final balances?) {
+      final source = tftBalanceSource(balances.kind);
+      if (source == TftBalanceSource.busPass) {
+        final count = balances.remainingTrips;
+        return count == null ? '当月余次未读取' : '剩余 $count 次';
+      }
+      final fen = source == TftBalanceSource.tu
+          ? balances.tuFen
+          : balances.localFen;
+      return fen == null
+          ? '${source.label}未读取'
+          : GalleryCurrency.cny.format(fen);
+    }
     if (includeOctopusOverdraft &&
         card.currency == GalleryCurrency.hkd &&
         card.applications.contains('octopus')) {

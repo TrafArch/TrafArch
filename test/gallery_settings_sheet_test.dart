@@ -126,6 +126,64 @@ void main() {
     expect(tester.widget<SwitchListTile>(octopus).value, isTrue);
   });
 
+  testWidgets('天府通两种卡各自选择余额，沿用年份菜单的锚点、选中标记与分隔线', (tester) async {
+    await mount(tester);
+    await openSettingsRow(tester, '余额与透支额度');
+    expect(find.text('天府通交通联合卡'), findsOneWidget);
+    expect(find.text('天府通单标卡'), findsOneWidget);
+    final tu = find.byValueKey('tft-tunion-balance-selector');
+    final single = find.byValueKey('tft-standalone-balance-selector');
+    final menu = find.byValueKey('gallery-dropdown');
+    const tuBalance = '交通联合（TU）余额';
+    const local = '地方钱包余额';
+    const trips = '公交次卡余额';
+
+    Future<void> checkMenu(
+      Finder anchor,
+      String current,
+      List<String> options,
+    ) async {
+      expect(anchor.descendant(find.text(current)), findsOneWidget);
+      await tester.tapAndSettle(anchor);
+      final shape =
+          tester.widget<Material>(menu).shape! as RoundedRectangleBorder;
+      expect(shape.side, BorderSide.none);
+      expect(shape.borderRadius, BorderRadius.circular(14));
+      expect(
+        tester.getRect(menu).right,
+        closeTo(tester.getRect(anchor).right, 1),
+      );
+      expect(
+        menu.descendant(find.byType(Divider)),
+        findsNWidgets(options.length - 1),
+      );
+      expect(
+        tester
+            .widgetList<Text>(menu.descendant(find.byType(Text)))
+            .map((w) => w.data),
+        options,
+      );
+      final selected = find.byValueKey('menu-option-$current');
+      expect(
+        selected.descendant(find.byIcon(Icons.check_rounded)),
+        findsOneWidget,
+      );
+    }
+
+    await checkMenu(tu, tuBalance, [tuBalance, local, trips]);
+    await tester.tapAndSettle(find.byValueKey('menu-option-$local'));
+    expect(menu, findsNothing);
+    await checkMenu(single, local, [local, trips]);
+    await tester.tapAndSettle(find.byValueKey('menu-option-$trips'));
+    await tester.popAndSettle();
+    await openSettingsRow(tester, '余额与透支额度');
+    await checkMenu(tu, local, [tuBalance, local, trips]);
+    await tester.popAndSettle();
+    expect(single.descendant(find.text(trips)), findsOneWidget);
+    expect(tu.descendant(find.text(local)), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('data and backup rows export and preview imported files', (
     tester,
   ) async {

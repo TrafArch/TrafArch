@@ -37,6 +37,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_session_snaps
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tft_balances.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/updates/cnb_release.dart';
 import 'package:transit_card_analyzer/features/updates/cnb_transport.dart';
@@ -59,12 +60,14 @@ import 'package:transit_card_analyzer/platform/storage/archive_document_store.da
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
+import 'package:transit_card_analyzer/protocols/transit/local/card_aid.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/services/downloaded_visual_pack.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
+import 'package:transit_card_analyzer/shared/domain/tft_balance_source.dart';
 
 import 'qingdao_cu_wallet_regression_test.dart' show qingdaoMetroReplay;
 import 'shanghai_local_terminal_regression_test.dart'
@@ -2754,6 +2757,43 @@ void main() {
       await _unmount(tester);
     });
   }
+
+  testWidgets('天府通恢复后按原读取月份切换次卡，不借用其他月份或钱包余额', (tester) async {
+    final app = await recoverWallet(tester, _TftReader(withTu: true), '100.00');
+    final capture = app.recoveredCapture!;
+    await app.settings.setTftBalanceSource(
+      TftCardKind.tunion,
+      TftBalanceSource.busPass,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('剩余 7 次'), findsOneWidget);
+    expect(capture.pending?.balanceFen, 10000);
+
+    // A recovery checkpoint can have application evidence but no snapshot yet.
+    final applications = capture.applications(
+      CardSessionSnapshot.decode(capture.snapshotJson!),
+    );
+    app.recoveredCapture = RecoveryCapture(
+      readAt: DateTime.utc(2026, 10, 15),
+      summary: {
+        'applications': [for (final a in applications) a.toJson()],
+        'balanceFen': 10000,
+        'currencyCode': 'CNY',
+      },
+      frames: const [],
+    );
+    await app.setIncludeShanghaiOverdraft(true);
+    await _settleIo(tester);
+    expect(find.text('当月余次未读取'), findsOneWidget);
+    expect(find.text('100.00'), findsNothing);
+    await app.settings.setTftBalanceSource(
+      TftCardKind.tunion,
+      TftBalanceSource.local,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('12.34'), findsOneWidget);
+    await _unmount(tester);
+  });
 
   testWidgets('恢复城市一卡通时保留明确的零余额', (tester) async {
     final app = await recoverWallet(
@@ -9069,6 +9109,98 @@ void main() {
       await _unmount(tester);
     });
 
+    for (final withTu in [true, false]) {
+      testWidgets('天府通${withTu ? '交通联合卡' : '单标卡'}切换余额并在重启后的卡包和详情保留余次', (
+        tester,
+      ) async {
+        final db = testDatabase();
+        final store = MemorySettingsStore();
+        final fixture = await _showGallery(
+          tester,
+          database: db,
+          reader: _TftReader(withTu: withTu),
+          settingsStore: store,
+        );
+        await _read(tester, '开始读取', saveNew: true);
+        final before = (await tester.savedCards(fixture.repository))!.single;
+        final controller = tester.gallery;
+        expect(before.balanceFen, withTu ? 10000 : 1234);
+        expect(find.text(withTu ? '100.00' : '12.34'), findsWidgets);
+        final ledger = controller.trips;
+        final selector = ValueKey(
+          withTu
+              ? 'tft-tunion-balance-selector'
+              : 'tft-standalone-balance-selector',
+        );
+        Future<void> selectBalance(String option) async {
+          final menu = find.text('余额与透支额度');
+          await _openSettingsControl(tester, menu);
+          await tester.tapAndSettle(menu);
+          await tester.tapKeyAndSettle(selector);
+          await tester.tapKeyAndSettle(ValueKey('menu-option-$option'));
+          await tester.popAndSettle();
+          await tester.popAndSettle();
+        }
+
+        if (withTu) {
+          await selectBalance('地方钱包余额');
+          expect(find.text('12.34'), findsWidgets);
+        }
+        await selectBalance('公交次卡余额');
+        expect(find.text('剩余 7 次'), findsWidgets);
+        expect(find.text('CN ¥'), findsNothing);
+        expect(controller.trips, same(ledger));
+        expect(fixture.native.discoveries, 1);
+        await _navigate(tester, 'trips');
+        expect(find.text('剩余 7 次'), findsWidgets);
+        await tester.openTransitData();
+        expect(find.text('剩余次数'), findsOneWidget);
+        expect(find.text('剩余 7 次'), findsWidgets);
+        await _awaitStoredView(tester, db, before.id);
+        final preview = await tester.runAsync(
+          () => fixture.repository.walletPreview(before.id),
+        );
+        final apps = ApplicationEvidence.parseList(
+          preview!.card.sessionSnapshot!.extensions['applicationEvidence'],
+        );
+        final balances = TftBalances.fromApplications(
+          apps,
+          fixture.native.readAt,
+        )!;
+        expect(balances.localFen, 1234);
+        expect(balances.tuFen, withTu ? 10000 : null);
+        expect(balances.remainingTrips, 7);
+        await _unmount(tester);
+
+        final cold = await _showGallery(
+          tester,
+          database: db,
+          settingsStore: store,
+        );
+        await tester.openLoadedWallet();
+        expect(find.text('剩余 7 次'), findsWidgets);
+        await tester.tapKeyAndLoad(ValueKey('wallet-card-${before.id}'));
+        expect(find.text('剩余 7 次'), findsWidgets);
+        await tester.popAndSettle();
+        await selectBalance('地方钱包余额');
+        expect(find.text('12.34'), findsWidgets);
+        if (withTu) {
+          await selectBalance('交通联合（TU）余额');
+          expect(find.text('100.00'), findsWidgets);
+        }
+        expect(cold.native.discoveries, 0);
+        expect((await tester.savedCards(cold.repository))!.single, before);
+        await _unmount(tester);
+        // Old derived headers contain only the primary balance. They must
+        // yield to the preview query even before re-indexing finishes.
+        await tester.runAsync(() async {
+          await db.customStatement('UPDATE archive_display_index SET format=2');
+          expect(await cold.repository.displayIndex.header(before.id), isNull);
+          expect(await cold.repository.displayIndex.read(before.id), isNull);
+        });
+      });
+    }
+
     testWidgets('八达通开关即时切换港币余额，卡包使用同一份已保存的读数', (tester) async {
       final fixture = await _showGallery(tester, kind: _CardKind.octopus);
       await _read(tester, '开始读取', saveNew: true);
@@ -11741,6 +11873,40 @@ class _GatedProgressReader extends _Reader {
       await gate.future;
     }
     return super.transceive(frame);
+  }
+}
+
+class _TftReader extends _Reader {
+  _TftReader({required this.withTu}) : super(_CardKind.tu);
+
+  final bool withTu;
+  String? _directory;
+
+  @override
+  List<int> _apdu(List<int> frame) {
+    if (frame[1] == 0xA4) {
+      if (listEquals(frame, CardAid.tft)) {
+        _directory = 'TFT';
+      } else if (_directory == 'TFT' && listEquals(frame, CardAid.select1002)) {
+        _directory = '1002';
+      } else {
+        _directory = null;
+      }
+      if (_directory != null) return _Reader._ok([]);
+    }
+    if (_directory == null) return withTu ? super._apdu(frame) : [0x6A, 0x82];
+    return switch ((_directory, toHex(frame))) {
+      ('TFT', '00B095001E') => _Reader._ok(
+        fromHex('0123610089ABCDEF00009876543210112233445520200101202911300000'),
+      ),
+      ('TFT', '805C000204') => _Reader._ok([0, 0, 4, 0xD2]),
+      ('1002', '00B09A0030') => _Reader._ok(
+        List.filled(48, 0)
+          ..setRange(40, 44, [0x20, 0x26, 0, 7])
+          ..setRange(44, 48, [0x20, 0x26, 0, 15]),
+      ),
+      _ => [0x6A, 0x83],
+    };
   }
 }
 

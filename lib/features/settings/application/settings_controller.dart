@@ -6,6 +6,7 @@ import '../../../platform/storage/settings_store.dart';
 import '../../../platform/storage/app_logger.dart';
 import '../../../shared/application/owned_notifier.dart';
 import '../../../shared/domain/archive_conflict_policy.dart';
+import '../../../shared/domain/tft_balance_source.dart';
 
 class SettingsController extends OwnedNotifier {
   @Deprecated('随时读取已在正式版移除，仅用于旧安装迁移兼容。')
@@ -87,6 +88,14 @@ class SettingsController extends OwnedNotifier {
       _values[SettingsKeys.includeShanghaiOverdraft] == 'true';
   bool get includeOctopusOverdraft =>
       _values[SettingsKeys.includeOctopusOverdraft] == 'true';
+
+  static String _tftKey(TftCardKind kind) => switch (kind) {
+    TftCardKind.tunion => SettingsKeys.tftTunionBalance,
+    TftCardKind.standalone => SettingsKeys.tftStandaloneBalance,
+  };
+  TftBalanceSource tftBalanceSource(TftCardKind kind) =>
+      kind.restore(_values[_tftKey(kind)]);
+
   bool get monetEnabled =>
       (_values[SettingsKeys.monetEnabled] ?? 'true') == 'true';
   bool get hapticEnabled =>
@@ -170,6 +179,7 @@ class SettingsController extends OwnedNotifier {
         SettingsKeys.autoSaveEnabled,
         SettingsKeys.includeShanghaiOverdraft,
         SettingsKeys.includeOctopusOverdraft,
+        for (final kind in TftCardKind.values) _tftKey(kind),
         SettingsKeys.hapticEnabled,
       ])
         _restore(key),
@@ -216,6 +226,15 @@ class SettingsController extends OwnedNotifier {
       _set(SettingsKeys.includeShanghaiOverdraft, value.toString());
   Future<void> setIncludeOctopusOverdraft(bool value) =>
       _set(SettingsKeys.includeOctopusOverdraft, value.toString());
+
+  Future<void> setTftBalanceSource(TftCardKind kind, TftBalanceSource source) {
+    if (!kind.sources.contains(source) ||
+        (_initialized && tftBalanceSource(kind) == source)) {
+      return Future.value();
+    }
+    return _set(_tftKey(kind), source.name);
+  }
+
   Future<void> setMonetEnabled(bool value) =>
       _set(SettingsKeys.monetEnabled, value.toString());
   Future<void> setHapticEnabled(bool value) =>

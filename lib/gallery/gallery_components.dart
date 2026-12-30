@@ -709,17 +709,61 @@ extension _GalleryComponents on _GalleryViewState {
     );
   }
 
+  Widget _selectorButton(
+    GalleryOverlay overlay, {
+    required String anchor,
+    required String label,
+    required String tooltip,
+  }) => _menuAnchor(
+    anchor,
+    Semantics(
+      button: true,
+      expanded: c.overlay == overlay,
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          key: ValueKey(anchor),
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => _openDropdown(overlay, anchor),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: t.surfaceContainer,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: _text(
+                      label,
+                      role: GalleryTypography.label,
+                      color: t.action,
+                    ),
+                  ),
+                  Icon(Icons.expand_more_rounded, color: t.action, size: 18),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
   Widget _amount(GalleryCard card, {required double size}) => LayoutBuilder(
     builder: (context, constraints) {
       final value = c.balanceFor(card);
       final known = RegExp(r'\d').hasMatch(value);
+      final display = known || card.tftBalances != null ? value : '余额暂不可用';
       return Semantics(
-        label: known ? '余额 $value' : '余额暂不可用',
+        label: known ? '余额 $value' : display,
         child: FittedBox(
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerRight,
           child: _text(
-            known ? value : '余额暂不可用',
+            display,
             size: !known
                 ? math.min(size, 19)
                 : value.length > 11
@@ -755,7 +799,11 @@ extension _GalleryComponents on _GalleryViewState {
   GalleryBalancePresentation _balancePresentation(GalleryCard card) =>
       GalleryBalancePresentation.parse(
         c.balanceFor(card),
-        currencyCode: card.currency?.name.toUpperCase(),
+        currencyCode: switch (c.tftSourceFor(card)) {
+          TftBalanceSource.busPass => null,
+          TftBalanceSource.tu || TftBalanceSource.local => 'CNY',
+          null => card.currency?.name.toUpperCase(),
+        },
       );
 
   Widget _cardBadge(GalleryCard card, _FaceInk? ink, {required String id}) {

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import '../features/transit_analysis/tft_balances.dart';
 import '../protocols/felica/models/jpy_amount_formatter.dart';
 import 'gallery_balance_presentation.dart';
 
@@ -147,6 +148,7 @@ class GalleryCard {
       pan = json['pan'] as String,
       rawBalance = json['balance'] as String,
       octopusInclusiveBalanceMinor = null,
+      tftBalances = null,
       city = json['city'] as String,
       type = json['type'] as String,
       valid = json['valid'] as String,
@@ -182,6 +184,7 @@ class GalleryCard {
     required this.pan,
     required this.rawBalance,
     this.octopusInclusiveBalanceMinor,
+    this.tftBalances,
     required this.city,
     required this.type,
     required this.valid,
@@ -202,6 +205,7 @@ class GalleryCard {
   final String pan;
   String rawBalance;
   final int? octopusInclusiveBalanceMinor;
+  final TftBalances? tftBalances;
   final String city;
   final String type;
   final String valid;
@@ -233,6 +237,7 @@ class GalleryCard {
        pan = other.pan,
        rawBalance = other.rawBalance,
        octopusInclusiveBalanceMinor = other.octopusInclusiveBalanceMinor,
+       tftBalances = other.tftBalances,
        city = other.city,
        type = other.type,
        valid = other.valid,

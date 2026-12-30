@@ -717,12 +717,7 @@ class _GalleryPopupRoute extends PopupRoute<void>
   final _dragVisibility = ValueNotifier(1.0);
   VoidCallback? _releaseTripSource;
   bool _menuEntered = false;
-  bool get _menu => [
-    GalleryOverlay.cardMenu,
-    GalleryOverlay.source,
-    GalleryOverlay.mode,
-    GalleryOverlay.annualYear,
-  ].contains(configuration.entry.overlay);
+  bool get _menu => configuration.entry.overlay?.isMenu ?? false;
   bool get _sheet => configuration.entry.overlay?.isBottomSheet ?? false;
   bool get _popup => !_menu && !_sheet;
   bool get _hasTripFlight =>
