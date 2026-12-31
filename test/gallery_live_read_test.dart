@@ -2300,6 +2300,10 @@ void main() {
       gate.release.complete();
       await save;
     }
+    await Future<void>.delayed(Duration.zero);
+    final after = RecoveryState.decode(memory.checkpoint!).capture!;
+    expect(after.pending!.pendingSaveId, app.pendingCardSave!.pendingSaveId);
+    expect(after.pending!.balanceFen, 8000);
   });
 
   test('上一张卡保存中遇到 KILL 会立即中止下一次 NFC 发现', () async {
@@ -2328,6 +2332,52 @@ void main() {
       await kill;
     }
   });
+
+  for (final recovered in [false, true]) {
+    test('存档回滚后仍可从之前写好的现场重启保存 recovered=$recovered', () async {
+      final gate = _BlockedCardInsert();
+      final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+      addTearDown(db.close);
+      final memory = _RecoveryMemory();
+      Future<AppDependencies> launch() async {
+        final app = _Fixture(database: db, memoryPlatform: memory).app;
+        addTearDown(app.dispose);
+        await app.init();
+        return app;
+      }
+
+      var app = await launch();
+      await app.scanOnceForGallery();
+      final item = app.pendingCardSave!;
+      expect(await app.handleMemoryPressure(true), isTrue);
+      if (recovered) {
+        app = await launch();
+        expect(app.recoveredCapture?.canSave, isTrue);
+        expect(await app.handleMemoryPressure(true), isTrue);
+      }
+      final checkpoint = memory.checkpoint!;
+      gate.armed = true;
+      final save = recovered
+          ? app.saveRecoveredCapture()
+          : app.savePendingCard(item.pendingSaveId);
+      await gate.entered.future;
+      gate.release.completeError(StateError('archive insert failed'));
+      expect(await save, ArchiveSaveResult.failed);
+      expect(await app.cardRepository.getAllCards(), isEmpty);
+      expect(memory.checkpoint == checkpoint, isTrue);
+
+      // No second memory warning is guaranteed before process death.
+      final retry = await launch();
+      expect(retry.recoveredCapture?.pending?.pendingSaveId, item.pendingSaveId);
+      expect(await retry.handleMemoryPressure(true), isTrue);
+      expect(await retry.saveRecoveredCapture(), ArchiveSaveResult.created);
+      await Future<void>.delayed(Duration.zero);
+      expect(memory.checkpoint, isNull);
+      final saved = (await retry.cardRepository.getAllCards()).single;
+      expect(saved.cardFingerprint, item.fingerprint);
+      expect(saved.balanceFen, item.balanceFen);
+    });
+  }
 
   for (final failed in [true, false]) {
     test('普通保存过程中 KILL 保留最终保存状态 failed=$failed', () async {

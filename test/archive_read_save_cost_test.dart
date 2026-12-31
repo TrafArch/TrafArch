@@ -198,17 +198,27 @@ void main() {
   test('a named capture rolls back and can be retried as one write', () async {
     final archive = controller()..pending = _read('named', 100);
     trace.failNextDocumentWrite = true;
-    final first = archive.savePending('named', initialCustomName: '  通勤  ');
+    final events = <String>[];
+    Future<ArchiveSaveResult> save() => archive.savePending(
+      'named',
+      initialCustomName: '  通勤  ',
+      onClaim: () => events.add('claim'),
+      onCommitted: () {
+        events.add('committed');
+        throw StateError('cleanup unavailable');
+      },
+    );
+    final first = save();
     final draining = archive.finishWrites();
     expect(await first, ArchiveSaveResult.failed);
     await draining;
+    expect(events, ['claim']);
     expect(archive.pending?.pendingSaveId, 'named');
     expect(await repository.getAllCards(), isEmpty);
     trace.transactions = trace.documentWrites = 0;
-    expect(
-      await archive.savePending('named', initialCustomName: '  通勤  '),
-      ArchiveSaveResult.created,
-    );
+    expect(await save(), ArchiveSaveResult.created);
+    expect(events, ['claim', 'claim', 'committed']);
+    expect(archive.pending, isNull);
     expect(trace.transactions, 1);
     expect(trace.documentWrites, 1);
     expect((await repository.exportDocuments()).single.card.customName, '通勤');

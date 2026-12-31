@@ -284,7 +284,7 @@ class AppDependencies extends OwnedNotifier {
         conflictPolicy: conflictPolicy ?? settings.archiveConflictPolicy,
         initialCustomName: initialCustomName,
         expectedCardId: expectedCardId,
-        onClaim: _discardRecoveryFile,
+        onCommitted: _discardRecoveryFile,
       );
       if (identical(capture, recoveredCapture)) {
         if (result.succeeded) {
@@ -500,8 +500,8 @@ class AppDependencies extends OwnedNotifier {
     // A choice can already fail while waiting for a save or a QR clear.
     final consentFailures = settings.consentFailureRevision?.call();
     try {
-      // The save may clear the old checkpoint when it claims the pending read.
-      // Only encode the retry flag once the transaction has settled.
+      // Queue a fresh checkpoint after the save's post-commit cleanup. A
+      // rolled-back transaction must leave the previous checkpoint usable.
       if (_recoveredSave case final save?) {
         await save.future.timeout(budget);
       }
@@ -1135,7 +1135,7 @@ class AppDependencies extends OwnedNotifier {
       conflictPolicy: policy,
       initialCustomName: initialCustomName,
       expectedCardId: expectedCardId,
-      onClaim: _discardRecoveryFile,
+      onCommitted: _discardRecoveryFile,
     );
   }
 
