@@ -209,6 +209,59 @@ void main() {
     });
   }
 
+  for (final action in ['返回来信', '关闭']) {
+    testWidgets('正在编辑昵称时点「$action」一次即生效', (tester) async {
+      await openCard(tester, 'letter-action-$action');
+      final field = find.byValueKey('annual-letter-nickname');
+      await tester.ensureVisibleAndSettle(field);
+      await tester.tapAndSettle(field);
+      await tester.enterText(field, '小满');
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+      await tester.tapAndSettle(find.byTooltip(action));
+      expect(
+        find.byValueKey('annual-letter-scroll'),
+        action == '关闭' ? findsNothing : findsOneWidget,
+      );
+      expect(find.text('年度总结卡片'), findsNothing);
+      expect(tester.testTextInput.isVisible, isFalse);
+      if (action == '关闭') {
+        expect(find.byValueKey('annual-letter-sheet'), findsNothing);
+        expect(find.text('再读一次'), findsOneWidget);
+      } else {
+        final make = find.byValueKey('annual-letter-make-card');
+        await tester.scrollGalleryTo(
+          make,
+          300,
+          within: find.byValueKey('annual-letter-scroll'),
+        );
+        await tester.tapAndSettle(make);
+        expect(tester.widget<TextField>(field).controller!.text, '小满');
+        expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('昵称输入时系统返回逐层收起输入框、制卡和来信', (tester) async {
+    await openCard(tester, 'letter-editing-back');
+    final field = find.byValueKey('annual-letter-nickname');
+    await tester.ensureVisibleAndSettle(field);
+    await tester.tapAndSettle(field);
+    await tester.enterText(field, '小满');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    await tester.popAndSettle();
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(tester.widget<TextField>(field).controller!.text, '小满');
+    await tester.popAndSettle();
+    expect(find.byValueKey('annual-letter-scroll'), findsOneWidget);
+    await tester.popAndSettle();
+    expect(find.text('再读一次'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('2026 年度报告可打开来信并进入制卡', (tester) async {
     final app = await boot(tester);
     await openAnnualReport(tester, app, tripId: 'letter-2026');

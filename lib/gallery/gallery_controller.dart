@@ -608,6 +608,12 @@ class GalleryController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void closeAnnualLetter() {
+    if (overlay != GalleryOverlay.annualLetter) return;
+    overlay = null;
+    exitAnnualLetterCard();
+  }
+
   void _clearAnnualLetterSession() {
     annualLetterSnapshot = null;
     annualLetterCardMode = false;

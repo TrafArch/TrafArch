@@ -796,7 +796,7 @@ extension _GalleryAnnualLetter on _GalleryViewState {
       tokens: t,
       reduceMotion: _reduceMotion,
       layout: _GalleryModalLayout.resolve(context, GalleryOverlay.annualLetter),
-      onClose: c.back,
+      onClose: c.closeAnnualLetter,
     );
   }
 }
@@ -847,17 +847,25 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
       value: widget.reduceMotion ? 0.5 : 0,
     );
     if (!widget.reduceMotion) _train.forward();
-    _nickname.text = _c.annualLetterNickname;
+    final controller = _c;
+    _nickname.text = controller.annualLetterNickname;
     _nicknameFocus.addListener(() {
-      if (!_nicknameFocus.hasFocus && _c.annualLetterNicknameEditing) {
-        _c.update(() => _c.annualLetterNicknameEditing = false);
+      final editing = _nicknameFocus.hasFocus;
+      if (controller.overlay != GalleryOverlay.annualLetter ||
+          !controller.annualLetterCardMode ||
+          controller.annualLetterNicknameEditing == editing) {
+        return;
       }
+      controller.update(() => controller.annualLetterNicknameEditing = editing);
     });
   }
 
   @override
   void didUpdateWidget(_AnnualLetterSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_nicknameFocus.hasFocus && !_c.annualLetterNicknameEditing) {
+      _nicknameFocus.unfocus();
+    }
     if (widget.reduceMotion != oldWidget.reduceMotion) {
       _train.stop();
       _train.value = widget.reduceMotion ? 0.5 : 1;
@@ -1042,7 +1050,10 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
                 if (card)
                   IconButton(
                     tooltip: '返回来信',
-                    onPressed: widget.onClose,
+                    onPressed: () {
+                      _nicknameFocus.unfocus();
+                      _c.exitAnnualLetterCard();
+                    },
                     icon: const Icon(Icons.arrow_back_rounded),
                   )
                 else
@@ -1058,12 +1069,8 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
                 IconButton(
                   tooltip: '关闭',
                   onPressed: () {
-                    if (card) {
-                      _c.back();
-                      _c.back();
-                    } else {
-                      widget.onClose();
-                    }
+                    _nicknameFocus.unfocus();
+                    widget.onClose();
                   },
                   icon: Icon(
                     Icons.close_rounded,
@@ -1371,19 +1378,13 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
                           },
                         ),
                 ),
-                onTap: () {
-                  _c.update(() => _c.annualLetterNicknameEditing = true);
-                },
                 onChanged: (value) {
                   _c.annualLetterNickname = value;
                   setState(() {
                     _nicknameError = annualLetterNicknameError(value);
                   });
                 },
-                onSubmitted: (_) {
-                  _nicknameFocus.unfocus();
-                  _c.update(() => _c.annualLetterNicknameEditing = false);
-                },
+                onSubmitted: (_) => _nicknameFocus.unfocus(),
               ),
               if (scrollControls)
                 Padding(
