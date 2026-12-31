@@ -796,14 +796,16 @@ extension _GalleryComponents on _GalleryViewState {
     border: border ? Border.all(color: const Color(0x29ffffff)) : null,
   );
 
+  String? _balanceCurrency(GalleryCard card) => switch (c.tftSourceFor(card)) {
+    TftBalanceSource.busPass => null,
+    TftBalanceSource.tu || TftBalanceSource.local => 'CNY',
+    null => card.currency?.name.toUpperCase(),
+  };
+
   GalleryBalancePresentation _balancePresentation(GalleryCard card) =>
       GalleryBalancePresentation.parse(
         c.balanceFor(card),
-        currencyCode: switch (c.tftSourceFor(card)) {
-          TftBalanceSource.busPass => null,
-          TftBalanceSource.tu || TftBalanceSource.local => 'CNY',
-          null => card.currency?.name.toUpperCase(),
-        },
+        currencyCode: _balanceCurrency(card),
       );
 
   Widget _cardBadge(GalleryCard card, _FaceInk? ink, {required String id}) {

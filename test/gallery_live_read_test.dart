@@ -2880,6 +2880,42 @@ void main() {
     });
   }
 
+  testWidgets('天府通仅有逐应用记录时，恢复现场的专家页与卡面使用相同的余额币种', (tester) async {
+    final app = await recoverWallet(tester, _TftReader(withTu: true), '100.00');
+    final capture = app.recoveredCapture!;
+    final snapshot = CardSessionSnapshot.decode(capture.snapshotJson!)!;
+    app.recoveredCapture = RecoveryCapture(
+      readAt: capture.readAt,
+      summary: {'applications': snapshot.extensions['applicationEvidence']},
+      frames: const [],
+    );
+    await app.settings.setTftBalanceSource(
+      TftCardKind.tunion,
+      TftBalanceSource.local,
+    );
+    await _settleIo(tester);
+    expect(find.text('12.34'), findsOneWidget);
+    expect(find.text('CN ¥'), findsOneWidget);
+    await _navigate(tester, 'expert');
+    expect(find.text('CNY'), findsWidgets);
+    await tester.tapAndSettle(find.text('交通数据解析'));
+    _expectLabels(['地方钱包余额', '¥12.34', 'CNY'], findsWidgets);
+    await app.settings.setTftBalanceSource(
+      TftCardKind.tunion,
+      TftBalanceSource.tu,
+    );
+    await tester.pumpAndSettle();
+    _expectLabels(['交通联合（TU）余额', '¥100.00', 'CNY'], findsWidgets);
+    await app.settings.setTftBalanceSource(
+      TftCardKind.tunion,
+      TftBalanceSource.busPass,
+    );
+    await tester.pumpAndSettle();
+    _expectLabels(['剩余次数', '剩余 7 次'], findsWidgets);
+    expect(find.text('币种'), findsNothing);
+    await _unmount(tester);
+  });
+
   testWidgets('天府通恢复后按原读取月份切换次卡，不借用其他月份或钱包余额', (tester) async {
     final app = await recoverWallet(tester, _TftReader(withTu: true), '100.00');
     final capture = app.recoveredCapture!;

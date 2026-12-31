@@ -4095,6 +4095,7 @@ extension _GalleryLivePages on _GalleryViewState {
   );
 
   String _expertCurrency(AppDependencies app) =>
+      _balanceCurrency(c.current) ??
       c.current.currencyCode ??
       (app.recoveredCapture != null ||
               app.parsedCard?.parserId == CardParserIds.tunionCash
