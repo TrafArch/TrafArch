@@ -115,9 +115,31 @@ void main() {
     expect(vip.height, original.height);
     expect(tester.getTopLeft(mark).dx, lessThan(tester.getTopLeft(mode).dx));
     expect(tester.getCenter(mode).dy, closeTo(tester.getCenter(mark).dy, 1));
+    final seat = find.text('商务座');
+    final foreign = find.text('异地用卡');
+    expect(tester.getCenter(seat).dy, closeTo(tester.getCenter(mode).dy, 1));
+    expect(tester.getCenter(seat).dy, closeTo(tester.getCenter(foreign).dy, 1));
     expect(
-      tester.getTopLeft(find.text('VIP')).dy,
-      greaterThan(tester.getBottomLeft(mode).dy),
+      tester.getTopRight(seat).dx,
+      lessThan(tester.getTopLeft(foreign).dx),
+    );
+    expect(find.textContaining('VIP'), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('VIP')), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('商务座')), findsWidgets);
+    final ticket = find.byKey(const ValueKey('trip-vip-ticket'));
+    final fare = find.descendant(of: ticket, matching: find.text('-¥50.00'));
+    expect(fare, findsOneWidget);
+    expect(
+      find.descendant(of: ticket, matching: find.byType(Divider)),
+      findsNothing,
+    );
+    expect(
+      tester.getTopRight(fare).dx,
+      closeTo(tester.getTopRight(ticket).dx - 15, 1),
+    );
+    expect(
+      tester.getTopRight(fare).dy,
+      greaterThan(tester.getBottomRight(foreign).dy),
     );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

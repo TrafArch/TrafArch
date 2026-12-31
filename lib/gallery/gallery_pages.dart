@@ -950,68 +950,76 @@ extension _GalleryPages on _GalleryViewState {
               : c.current),
     );
 
+    final foreign = trip['foreign'] == true;
+    Widget foreignMark() => _chip('异地用卡', weight: FontWeight.w400);
+    Widget identity() => Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        _tripTransportIcon(trip),
+        _text(
+          facility?.modeLabel ??
+              (trip['mode'] == '快速公交（BRT）'
+                  ? '快速公交（BRT）'
+                  : rail
+                  ? '轨道交通'
+                  : '公交'),
+          role: GalleryJourneyTypography.mode,
+          color: stationInk,
+        ),
+        if (city.isNotEmpty) ...[
+          SizedBox(
+            height: 14,
+            child: VerticalDivider(
+              width: 1,
+              color: business ? _BusinessInk.secondary : t.muted,
+            ),
+          ),
+          _text(
+            city,
+            role: GalleryJourneyTypography.city,
+            color: business ? _BusinessInk.secondary : t.muted,
+          ),
+        ],
+        if (!business && foreign) foreignMark(),
+        if (dateRange != null) _caption('跨日', color: clockInk),
+      ],
+    );
+
+    Widget fare() {
+      if (entryOnly) return _mutedLabel(summary);
+      if (adjustmentAmount != null) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            _text(
+              '出站 $amount',
+              role: GalleryJourneyTypography.amount,
+              color: clockInk,
+            ),
+            business
+                ? _caption(
+                    '补票 $adjustmentAmount',
+                    color: _BusinessInk.secondary,
+                  )
+                : _mutedLabel('补票 $adjustmentAmount'),
+          ],
+        );
+      }
+      return _text(
+        amount,
+        role: GalleryJourneyTypography.amount,
+        color: clockInk,
+      );
+    }
+
     Widget heading() => Wrap(
       alignment: WrapAlignment.spaceBetween,
       spacing: 8,
       runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            _tripTransportIcon(trip),
-            _text(
-              facility?.modeLabel ??
-                  (trip['mode'] == '快速公交（BRT）'
-                      ? '快速公交（BRT）'
-                      : rail
-                      ? '轨道交通'
-                      : '公交'),
-              role: GalleryJourneyTypography.mode,
-              color: stationInk,
-            ),
-            if (city.isNotEmpty) ...[
-              SizedBox(
-                height: 14,
-                child: VerticalDivider(
-                  width: 1,
-                  color: business ? _BusinessInk.secondary : t.muted,
-                ),
-              ),
-              _text(
-                city,
-                role: GalleryJourneyTypography.city,
-                color: business ? _BusinessInk.secondary : t.muted,
-              ),
-            ],
-            if (trip['foreign'] == true) _chip('异地用卡', weight: FontWeight.w400),
-            if (dateRange != null) _caption('跨日', color: clockInk),
-          ],
-        ),
-        if (entryOnly)
-          _mutedLabel(summary)
-        else if (adjustmentAmount != null)
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              _text(
-                '出站 $amount',
-                role: GalleryJourneyTypography.amount,
-                color: clockInk,
-              ),
-              business
-                  ? _caption(
-                      '补票 $adjustmentAmount',
-                      color: _BusinessInk.secondary,
-                    )
-                  : _mutedLabel('补票 $adjustmentAmount'),
-            ],
-          )
-        else
-          _text(amount, role: GalleryJourneyTypography.amount, color: clockInk),
-      ],
+      children: [identity(), fare()],
     );
 
     if (business) {
@@ -1019,7 +1027,9 @@ extension _GalleryPages on _GalleryViewState {
         key: ValueKey(summaryOnly ? 'trip-vip-summary' : 'trip-vip-ticket'),
         highContrast: t.highContrast,
         onTap: summaryOnly ? null : openTrip,
-        heading: heading(),
+        heading: identity(),
+        foreignMark: foreign ? foreignMark() : null,
+        fare: fare(),
         route: journeyPath(),
       );
       if (summaryOnly) return ticket;

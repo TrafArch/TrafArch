@@ -137,6 +137,7 @@ CardArchiveDocument _journeyCard(
   int fareFen = 250,
   String cityCode = '1000',
   String? cityName,
+  String cardCityCode = '1000',
   String from = '火车站',
   String to = '市民中心',
 }) {
@@ -168,7 +169,7 @@ CardArchiveDocument _journeyCard(
       minorUnitDigits: 2,
       observedFields: {'balanceFen': true},
     ),
-    cardCityCode: '1000',
+    cardCityCode: cardCityCode,
     recordProvenance: {
       for (var p = 0; p < count * 2; p++)
         'cycle[$p]': {
@@ -6379,13 +6380,20 @@ void main() {
       find.descendant(of: vip, matching: find.text('商务座')),
       findsOneWidget,
     );
-    expect(
-      find.descendant(of: vip, matching: find.text('VIP')),
-      findsOneWidget,
-    );
+    expect(find.textContaining('VIP'), findsNothing);
     expect(find.text('草桥'), findsOneWidget);
     expect(find.text('大兴机场'), findsOneWidget);
     await tester.ensureVisibleAndSettle(vip);
+    final seat = find.descendant(of: vip, matching: find.text('商务座'));
+    expect(find.text('异地用卡'), findsNothing);
+    expect(
+      tester.getCenter(seat).dy,
+      closeTo(tester.getCenter(find.text('轨道交通')).dy, 1),
+    );
+    expect(
+      tester.getTopRight(vip).dx - tester.getTopRight(seat).dx,
+      lessThan(30),
+    );
     if (boundary != null) {
       await captureGalleryFrame(
         tester,
@@ -6397,6 +6405,7 @@ void main() {
     await tester.tapAndSettle(find.text('草桥'));
     expect(c.overlay, GalleryOverlay.trip);
     expect(find.byKey(const ValueKey('trip-vip-summary')), findsOneWidget);
+    expect(find.textContaining('VIP'), findsNothing);
     expect(find.textContaining('50.00'), findsWidgets);
     if (boundary != null) {
       await captureGalleryFrame(
@@ -6426,7 +6435,8 @@ void main() {
   });
 
   testWidgets('恢复现场只给北京大兴机场线的单笔人民币50元扣款加商务座', (tester) async {
-    final fixture = await _showGallery(tester);
+    final boundary = await prepareCapture(tester);
+    final fixture = await _showGallery(tester, captureBoundary: boundary);
     for (final (line, amount, city, label, expected) in [
       ('大兴机场线', 5000, '1000', '北京', true),
       ('北京地铁大兴机场线', 5000, '1000', '北京市', true),
@@ -6444,8 +6454,9 @@ void main() {
         fareFen: amount,
         cityCode: city,
         cityName: label,
-        from: '出发站',
-        to: '到达站',
+        cardCityCode: '3100',
+        from: '草桥',
+        to: '大兴机场',
       );
       fixture.app.recoveredCapture = RecoveryCapture(
         readAt: DateTime(2026, 11, 2),
@@ -6467,7 +6478,61 @@ void main() {
       );
       if (line == '大兴机场线' && expected) {
         await _navigate(tester, 'trips');
-        expect(find.byKey(const ValueKey('trip-vip-ticket')), findsOneWidget);
+        final ticket = find.byKey(const ValueKey('trip-vip-ticket'));
+        void checkMarks({bool firstRow = true}) {
+          final seat = find.descendant(of: ticket, matching: find.text('商务座'));
+          final foreign = find.descendant(
+            of: ticket,
+            matching: find.text('异地用卡'),
+          );
+          expect(seat, findsOneWidget);
+          expect(foreign, findsOneWidget);
+          if (firstRow) {
+            for (final label in ['轨道交通', '北京']) {
+              final title = find.descendant(
+                of: ticket,
+                matching: find.text(label),
+              );
+              expect(
+                tester.getCenter(seat).dy,
+                closeTo(tester.getCenter(title).dy, 1),
+              );
+            }
+          }
+          expect(
+            tester.getCenter(seat).dy,
+            closeTo(tester.getCenter(foreign).dy, 1),
+          );
+          expect(
+            tester.getTopRight(seat).dx,
+            lessThan(tester.getTopLeft(foreign).dx),
+          );
+          expect(
+            tester.getTopRight(ticket).dx - tester.getTopRight(foreign).dx,
+            lessThan(34),
+          );
+          expect(tester.takeException(), isNull);
+        }
+
+        checkMarks();
+        if (boundary != null) {
+          await captureGalleryFrame(
+            tester,
+            boundary: boundary,
+            name: 'daxing-both',
+            outputDirectory: captureDir,
+          );
+        }
+        tester.view.physicalSize = const Size(360, 820);
+        await tester.pumpAndSettle();
+        checkMarks();
+        tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpAndSettle();
+        checkMarks(firstRow: false);
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+        tester.view.physicalSize = const Size(412, 892);
+        await tester.pumpAndSettle();
         await _navigate(tester, 'home');
       }
     }

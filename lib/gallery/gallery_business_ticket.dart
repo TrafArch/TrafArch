@@ -20,15 +20,45 @@ class _BusinessTicket extends StatelessWidget {
   const _BusinessTicket({
     required super.key,
     required this.heading,
+    required this.foreignMark,
+    required this.fare,
     required this.route,
     required this.highContrast,
     this.onTap,
   });
 
   final Widget heading;
+  final Widget? foreignMark;
+  final Widget fare;
   final Widget route;
   final bool highContrast;
   final VoidCallback? onTap;
+
+  // Keep both badges on the right as a single unit, even when larger type
+  // requires a second row.
+  Widget _heading() => OverflowBar(
+    spacing: 3,
+    overflowSpacing: 6,
+    alignment: MainAxisAlignment.spaceBetween,
+    overflowAlignment: OverflowBarAlignment.end,
+    children: [
+      heading,
+      FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerRight,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const _BusinessSeatMark(),
+            if (foreignMark != null) ...[
+              const SizedBox(width: 6),
+              foreignMark!,
+            ],
+          ],
+        ),
+      ),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -64,23 +94,10 @@ class _BusinessTicket extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    heading,
-                    const SizedBox(height: 5),
-                    const Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Expanded(child: Divider(color: Color(0x708F7A53))),
-                        Flexible(
-                          flex: 5,
-                          child: Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 10),
-                            child: _BusinessSeatMark(),
-                          ),
-                        ),
-                        Expanded(child: Divider(color: Color(0x708F7A53))),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
+                    _heading(),
+                    const SizedBox(height: 4),
+                    Align(alignment: Alignment.centerRight, child: fare),
+                    const SizedBox(height: 8),
                     route,
                   ],
                 ),
@@ -98,7 +115,7 @@ class _BusinessSeatMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Semantics(
-    label: 'VIP 商务座',
+    label: daxingBusinessSeat,
     excludeSemantics: true,
     child: DecoratedBox(
       decoration: BoxDecoration(
@@ -108,23 +125,15 @@ class _BusinessSeatMark extends StatelessWidget {
         borderRadius: BorderRadius.circular(7),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
         child: Wrap(
           crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 6,
+          spacing: 4,
           children: [
             const Icon(
               Icons.flight_takeoff_rounded,
               color: _BusinessInk.black,
-              size: 17,
-            ),
-            Text(
-              'VIP',
-              style: GalleryTypography.label.copyWith(
-                color: _BusinessInk.black,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 1.1,
-              ),
+              size: 15,
             ),
             Text(
               daxingBusinessSeat,
