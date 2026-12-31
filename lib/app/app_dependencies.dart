@@ -348,23 +348,34 @@ class AppDependencies extends OwnedNotifier {
   Future<void> _restoreStartupSession() async {
     final preferences = settings.initialize();
     final restored = _withRecoveryStore(_restoreRecovery);
-    final ready = Future.wait<void>([preferences, restored]).then((_) {
-      if (disposed) return;
-      recoveryReady = true;
-      notifyListeners();
-    });
-    // Reserve cleanup before QR edits or a KILL triggered by the notification.
-    // Keep the file until a new checkpoint can be written, but never make
-    // discovery wait for deletion. An empty store can release the queue now.
-    final cleanup = _withRecoveryStore(() async {
-      if (!await restored) return;
-      await ready;
+    Future<void> consume() async {
       if (disposed) return;
       try {
         await _retryRecoveryIo(_memory.clearRecovery);
       } catch (_) {
         // Cleanup cannot invalidate a successfully restored capture.
       }
+    }
+
+    var deferCleanup = false;
+    final ready = Future.wait<void>([preferences, restored]).then((_) async {
+      if (disposed) return;
+      // Reserve cleanup before a listener can queue a fresh checkpoint.
+      final deferred = deferCleanup ? _withRecoveryStore(consume) : null;
+      recoveryReady = true;
+      notifyListeners();
+      await deferred;
+    });
+    final cleanup = _withRecoveryStore(() async {
+      if (!await restored) return;
+      // Keep the only copy while settings load, but release the queue so
+      // clearing or replacing its QR can persist before a possible restart.
+      if (!settings.initialized) {
+        deferCleanup = true;
+        return;
+      }
+      await ready;
+      await consume();
     });
     await Future.wait([ready, cleanup]);
   }

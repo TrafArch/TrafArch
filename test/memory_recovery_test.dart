@@ -686,6 +686,91 @@ void main() {
     expect(memory.text, isNull);
   });
 
+  for (final clear in [true, false]) {
+    test('冷启动等待设置不阻塞${clear ? '清除' : '更换'}乘车码，退出后保留待保存的卡片', () async {
+      final previous = _state();
+      final original = sampleQr();
+      final next = clear ? null : (sampleQr()..[131] = 0x42);
+      final memory = _Memory()
+        ..text = jsonEncode({
+          ...jsonDecode(previous.encode()) as Map,
+          'qrBytes': original,
+          'qrCapturedAt': DateTime.utc(2026, 11, 4).toIso8601String(),
+          'futureField': 17,
+        });
+      final settings = _DelayedSettings();
+      final first = appFor(memory, settings: settings);
+      final loading = first.init();
+      try {
+        await Future<void>.delayed(Duration.zero);
+        expect(first.recoveryReady, isFalse);
+        expect(first.qrRaw, original);
+        if (next == null) {
+          unawaited(first.clearQr());
+        } else {
+          expect(first.parseQrBytes(next), isTrue);
+        }
+        await Future<void>.delayed(Duration.zero);
+        expect(first.qrRaw, next);
+        expect(first.recoveryReady, isFalse);
+        final checkpoint = RecoveryState.decode(memory.text!);
+        expect(checkpoint.qrBytes, next);
+        expect(checkpoint.qrCapturedAt, first.qr.capturedAt);
+        expect(jsonDecode(memory.text!)['futureField'], 17);
+        expect(await first.qrCheckpointSaved, isTrue);
+        first.dispose();
+        final reopened = appFor(memory, database: first.cardRepository.db);
+        await reopened.init();
+        expect(reopened.qrRaw, next);
+        expect(reopened.recoveredCapture?.toJson(), previous.capture!.toJson());
+      } finally {
+        if (!first.disposed) first.dispose();
+        settings.ready.complete();
+        await loading;
+      }
+    });
+  }
+
+  test('等待设置时清码尚未写完，就绪回调触发的 KILL 最后写入完整现场', () async {
+    final previous = _state();
+    final memory = _Memory()
+      ..text = jsonEncode({
+        ...jsonDecode(previous.encode()) as Map,
+        'qrBytes': sampleQr(),
+      })
+      ..blockWrite = Completer<void>();
+    final settings = _DelayedSettings();
+    final app = appFor(memory, settings: settings, nfc: _ForegroundNfc());
+    Future<bool>? checkpoint;
+    app.addListener(() {
+      if (!app.recoveryReady || checkpoint != null) return;
+      app.recoveryRoute = '/qr';
+      checkpoint = app.handleMemoryPressure(true);
+    });
+    final loading = app.init();
+    try {
+      await Future<void>.delayed(Duration.zero);
+      unawaited(app.clearQr());
+      await Future<void>.delayed(Duration.zero);
+      expect(memory.writes, 1);
+      settings.ready.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(app.recoveryReady, isTrue);
+      expect(checkpoint, isNotNull);
+      expect(memory.writes, 1);
+    } finally {
+      if (!settings.ready.isCompleted) settings.ready.complete();
+      memory.blockWrite!.complete();
+      await loading;
+    }
+    expect(await checkpoint, isTrue);
+    expect(memory.writes, 2);
+    final saved = RecoveryState.decode(memory.text!);
+    expect(saved.route, '/qr');
+    expect(saved.qrBytes, isNull);
+    expect(saved.capture?.toJson(), previous.capture!.toJson());
+  });
+
   test('冷启动清理旧现场不阻塞等卡，就绪时的回收写入不会被清除', () async {
     final previous = _state();
     final memory = _SlowClear()..text = previous.encode();
