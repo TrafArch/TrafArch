@@ -1,0 +1,382 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/app/app_dependencies.dart';
+import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
+import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
+import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
+import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
+import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
+import 'package:transit_card_analyzer/protocols/felica/felica.dart';
+
+import 'support/amusement_ic_samples.dart';
+import 'support/archive_felica_app.dart';
+import 'support/felica_frames.dart';
+import 'support/gallery_actions.dart';
+import 'support/gallery_async.dart';
+import 'support/gallery_capture.dart';
+import 'support/gallery_view.dart';
+import 'support/test_database.dart';
+
+// Replay only synthetic responses through the real scan and per-system reader.
+class _Reader implements NfcChannel, FelicaChannel {
+  _Reader(this.dfc, this.block);
+
+  final int dfc;
+  String? block;
+  final commands = <List<int>>[];
+  String get system => '88B4';
+
+  @override
+  Future<NfcScanResult> scanOnce() async => NfcScanResult(
+    uid: '012E3A4B5C6D7E8F',
+    technologies: const ['NfcF'],
+    isoDepConnected: false,
+    felicaConnected: true,
+    nfcFSystemCode: system,
+    timestamp: DateTime(2026, 12, 31, 12),
+  );
+
+  @override
+  Future<List<int>> transceive(List<int> command) async {
+    commands.add(command);
+    return switch (command) {
+      [6, 0, 0x88, 0xB4, 0, 0] => pollReply(sampleIdm, ic: 0xF1),
+      [16, 6, ..., 1, 0x0B, 0, 1, 0x80, 0x82] => blocksReply(sampleIdm, [
+        [...sampleIdm, dfc >> 8, dfc & 255, ...List.filled(6, 0)],
+      ]),
+      [16, 6, ..., 1, 0x0B, 0, 1, 0x80, 0] =>
+        block == null
+            ? felicaFrame([7, ...sampleIdm, 1, 0xA1])
+            : blocksReply(sampleIdm, [FelicaHex.hexToBytes(block!)]),
+      _ => fail('意外命令 $command'),
+    };
+  }
+
+  @override
+  Future<void> stopScan() async {}
+}
+
+class _SuicaReader extends _Reader {
+  _SuicaReader({required bool withAic})
+    : super(0x78, withAic ? amusementIcSamples.first.encrypted : null);
+
+  @override
+  String get system => '0003';
+
+  @override
+  Future<List<int>> transceive(List<int> command) async {
+    const idm = [1, 2, 3, 4, 5, 6, 7, 8];
+    return switch (command[1]) {
+      0 when command[2] == 0 => pollReply(idm),
+      12 => systemsReply(idm, [3, if (block != null) 0x88B4]),
+      2 => serviceReply(idm),
+      6 when command[11] == 0x0F => blocksReply(idm, [
+        for (var i = 0; i < command[13]; i++)
+          command[15 + 2 * i] == 0
+              ? FelicaHex.hexToBytes('12070000351600000000F40100000100')
+              : List.filled(16, 0),
+      ], count: command[13]),
+      _ => await super.transceive(command),
+    };
+  }
+}
+
+Future<AppDependencies> _launch(
+  WidgetTester tester,
+  AppDatabase db, {
+  _Reader? reader,
+  ArchiveRecovery? memory,
+  GlobalKey? captureBoundary,
+}) async {
+  final app = AppDependencies(
+    database: db,
+    bundle: MissingTestAssets(),
+    channel: reader,
+    felicaChannel: reader,
+    memoryPlatform: memory ?? ArchiveRecovery(),
+    settingsStore: MemorySettingsStore(),
+    logger: AppLogger(store: MemoryLogStore()),
+  );
+  addTearDown(() {
+    if (!app.disposed) app.dispose();
+  });
+  await tester.runAsync(app.init);
+  final gallery = GalleryApp(liveApp: app);
+  await tester.mountAndSettle(
+    captureBoundary == null
+        ? gallery
+        : RepaintBoundary(key: captureBoundary, child: gallery),
+  );
+  return app;
+}
+
+Future<void> _read(WidgetTester tester) async {
+  await tester.tap(find.text('开始读取'));
+  await tester.waitForText('再次读取', '应完成本次读取');
+  await tester.pumpAndSettle();
+}
+
+Future<void> _close(WidgetTester tester, AppDependencies app) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump();
+  app.dispose();
+}
+
+void main() {
+  const grouped = '5000 1234 5678 9012 3400';
+  const copy = '复制 Access Code';
+  for (final sample in amusementIcSamples) {
+    testWidgets('逐系统读取 ${sample.issuer} ${sample.dfc} 后显示分组码，不显示交通余额', (
+      tester,
+    ) async {
+      tester.useGallerySize(const Size(412, 892));
+      final reader = _Reader(sample.dfc, sample.encrypted);
+      final captureDir = Platform.environment['GALLERY_LIVE_READ_CAPTURE_DIR'];
+      final boundary = captureDir != null && sample.issuer == 'Aime'
+          ? GlobalKey()
+          : null;
+      if (boundary != null) {
+        await prepareGalleryCapture(tester, outputDirectory: captureDir);
+      }
+      final app = await _launch(
+        tester,
+        testDatabase(),
+        reader: reader,
+        captureBoundary: boundary,
+      );
+      await _read(tester);
+      final code = RegExp(r'....')
+          .allMatches(sample.code)
+          .map((m) => m[0])
+          .join(' ');
+      expect(reader.commands.map((frame) => frame.last), [0, 0x82, 0]);
+      expect(app.pendingCardSave?.cardNumber, isNull);
+      expect(app.pendingCardSave?.balanceFen, isNull);
+      expect(app.pendingCardSave?.identity.issuerName, sample.issuer);
+      expect(find.textContaining(sample.issuer), findsWidgets);
+      expect(find.text(code), findsOneWidget);
+      expect(find.text('Access Code'), findsOneWidget);
+      expect(find.text(copy), findsOneWidget);
+      expect(find.textContaining('余额'), findsNothing);
+      expect(find.text('暂无行程记录'), findsNothing);
+      if (boundary != null) {
+        await captureGalleryFrame(
+          tester,
+          boundary: boundary,
+          name: 'aic-synthetic',
+          outputDirectory: captureDir,
+        );
+      }
+      await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+      expect(find.text(sample.issuer), findsOneWidget);
+      expect(find.text(code), findsOneWidget);
+      expect(find.text('0x88B4'), findsOneWidget);
+      expect(find.text('交通数据解析'), findsNothing);
+      await _close(tester, app);
+    });
+  }
+
+  testWidgets('AIC 恢复本次读数、专家复制、保存改名和冷启动详情沿用完整冻结身份', (tester) async {
+    tester.useGallerySize(const Size(412, 892));
+    final db = testDatabase();
+    final memory = ArchiveRecovery();
+    final sample = amusementIcSamples.first;
+    final reader = _Reader(sample.dfc, sample.encrypted);
+    final copied = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    final first = await _launch(tester, db, reader: reader, memory: memory);
+    await _read(tester);
+    expect(copied, isEmpty);
+    await tester.tapAndSettle(find.text(copy));
+    expect(copied, [sample.code]);
+    expect(
+      await tester.runAsync(() => first.handleMemoryPressure(true)),
+      isTrue,
+    );
+    await _close(tester, first);
+
+    final restored = await _launch(tester, db, reader: reader, memory: memory);
+    expect(restored.recoveredCapture?.canSave, isTrue);
+    expect(find.text(grouped), findsOneWidget);
+    await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+    expect(find.text('发行品牌'), findsOneWidget);
+    expect(find.text('Aime'), findsOneWidget);
+    expect(find.text(grouped), findsOneWidget);
+    expect(find.text('交通数据解析'), findsNothing);
+    await tester.tapAndSettle(find.text(copy));
+    expect(copied, [sample.code, sample.code]);
+    await tester.tapAndSettle(find.byKey(const ValueKey('nav-home')));
+    await tester.tap(find.text('保存卡片'));
+    await tester.waitForText('确认', '新卡应先确认名称');
+    await tester.pumpAndSettle();
+    expect(find.text('Access Code\n$grouped'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '音游卡');
+    await tester.tap(find.widgetWithText(FilledButton, '确认'));
+    await tester.waitUntil(
+      () => restored.recoveredCapture?.canSave == false,
+      '确认后保存恢复卡',
+    );
+    final saved = (await tester.runAsync(restored.cardRepository.getAllCards))!
+        .single;
+    expect(saved.cardNumber, isNull);
+    expect(saved.balanceFen, isNull);
+    expect(saved.currencyCode, isNull);
+    expect(saved.transactionCount, isNull);
+    expect(saved.customName, '音游卡');
+    await tester.waitForText('已保存', '已保存状态应发布到首页');
+    await tester.pumpAndSettle();
+    expect(find.text(grouped), findsOneWidget);
+    expect(find.textContaining('Aime'), findsWidgets);
+    await _close(tester, restored);
+
+    final reopened = await _launch(tester, db, reader: reader);
+    await tester.tapAndSettle(find.byKey(const ValueKey('nav-cards')));
+    await tester.waitForText('音游卡', '改名应保留');
+    await tester.waitUntil(
+      () => find.textContaining('Aime').evaluate().isNotEmpty,
+      '列表恢复发行品牌',
+    );
+    expect(find.text(grouped), findsNothing);
+    expect(find.textContaining('余额'), findsNothing);
+    await tester.tap(find.byKey(ValueKey('wallet-card-${saved.id}')));
+    await tester.waitForText(copy, '详情应核对冻结身份');
+    await tester.pumpAndSettle();
+    expect(find.text('音游卡'), findsWidgets);
+    expect(find.text('Aime'), findsOneWidget);
+    expect(find.text(grouped), findsOneWidget);
+    expect(find.text('最近交易'), findsNothing);
+    expect(find.text('消费统计'), findsNothing);
+    expect(find.textContaining('余额'), findsNothing);
+    await tester.tapAndSettle(find.text(copy));
+    expect(copied, [sample.code, sample.code, sample.code]);
+    expect(reader.commands, hasLength(3));
+    await _close(tester, reopened);
+  });
+
+  testWidgets('保存后同卡本次未读到代码，不复用之前的代码或覆盖已保存的档案', (tester) async {
+    tester.useGallerySize(const Size(412, 892));
+    final sample = amusementIcSamples.first;
+    final reader = _Reader(sample.dfc, sample.encrypted);
+    final app = await _launch(tester, testDatabase(), reader: reader);
+    await _read(tester);
+    await tester.tap(find.text('保存到卡包'));
+    await tester.waitForText('已保存', '首页保存后应订阅到自己的档案');
+    await tester.pumpAndSettle();
+    expect(find.text(grouped), findsOneWidget);
+    reader.block = null;
+    await tester.tap(find.text('再次读取'));
+    await tester.waitForText('未读取', '读取失败不能沿用已保存的码');
+    await tester.pumpAndSettle();
+    expect(find.text(grouped), findsNothing);
+    expect(find.text(copy), findsNothing);
+    expect(app.pendingCardSave, isNull);
+    final cards = await tester.runAsync(app.cardRepository.getAllCards);
+    expect(cards!.single.sessionDataJson, contains(sample.code));
+    await _close(tester, app);
+  });
+
+  testWidgets('恢复快照的代码与卡片指纹冲突时不借用完整摘要，不开放复制或保存', (tester) async {
+    tester.useGallerySize(const Size(412, 892));
+    final db = testDatabase();
+    final memory = ArchiveRecovery();
+    final sample = amusementIcSamples.first;
+    final reader = _Reader(sample.dfc, sample.encrypted);
+    final first = await _launch(tester, db, reader: reader, memory: memory);
+    await _read(tester);
+    expect(
+      await tester.runAsync(() => first.handleMemoryPressure(true)),
+      isTrue,
+    );
+    await _close(tester, first);
+    final stored = jsonDecode((await memory.readRecovery())!) as Map;
+    final capture = stored['capture'] as Map;
+    final snapshot = jsonDecode(capture['snapshotJson'] as String) as Map;
+    snapshot['amusementIc']['data']['accessCode'] = '50001234567890123401';
+    capture['snapshotJson'] = jsonEncode(snapshot);
+    await memory.writeRecovery(jsonEncode(stored));
+    final restored = await _launch(tester, db, reader: reader, memory: memory);
+    expect(find.text('未读取'), findsOneWidget);
+    expect(find.textContaining('Aime'), findsNothing);
+    expect(find.text(grouped), findsNothing);
+    expect(find.text(copy), findsNothing);
+    expect(find.text('保存卡片'), findsNothing);
+    expect(reader.commands, hasLength(3));
+    await _close(tester, restored);
+  });
+
+  for (final withAic in [false, true]) {
+    testWidgets('Suica 主系统保留钱包，仅在 88B4 专家分组展示附属码，含 AIC=$withAic', (
+      tester,
+    ) async {
+      tester.useGallerySize(const Size(412, 892));
+      final reader = _SuicaReader(withAic: withAic);
+      final app = await _launch(tester, testDatabase(), reader: reader);
+      await _read(tester);
+      expect(app.felicaResult?.cardProductType, FelicaCardType.suica);
+      expect(app.pendingCardSave?.balanceFen, 500);
+      expect(find.text(grouped), findsNothing);
+      expect(find.text(copy), findsNothing);
+      expect(reader.commands, hasLength(withAic ? 3 : 0));
+      await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+      expect(find.text('交通数据解析'), findsOneWidget);
+      final header = find.textContaining('FeliCa 88B4');
+      if (withAic) {
+        await tester.ensureVisibleAndSettle(header);
+        await tester.tapAndSettle(header);
+        expect(find.text('Aime'), findsOneWidget);
+        expect(find.text(grouped), findsOneWidget);
+        expect(find.text(copy), findsOneWidget);
+      } else {
+        expect(header, findsNothing);
+        expect(find.text(copy), findsNothing);
+      }
+      await _close(tester, app);
+    });
+  }
+
+  for (final (dfc, block) in [
+    (0x78, null),
+    (0x79, amusementIcSamples.first.encrypted),
+    (0xFFFF, null),
+  ]) {
+    testWidgets('未知或读不完整的 88B4 不显示或复制未经确认的号码 $dfc', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final reader = _Reader(dfc, block);
+      final app = await _launch(tester, testDatabase(), reader: reader);
+      await _read(tester);
+      expect(app.pendingCardSave, isNull);
+      expect(find.text(copy), findsNothing);
+      expect(find.text(grouped), findsNothing);
+      expect(find.text('012E3A4B5C6D7E8F'), findsNothing);
+      expect(find.text('保存到卡包'), findsNothing);
+      if (dfc == 0xFFFF) {
+        expect(reader.commands, hasLength(2));
+        expect(find.textContaining('Amusement IC'), findsNothing);
+        expect(find.textContaining('Aime'), findsNothing);
+      } else {
+        expect(
+          find.textContaining(dfc == 0x78 ? 'Aime' : 'NESiCA'),
+          findsWidgets,
+        );
+        expect(find.text('未读取'), findsOneWidget);
+        expect(find.textContaining('部分读取'), findsOneWidget);
+      }
+      await _close(tester, app);
+    });
+  }
+}

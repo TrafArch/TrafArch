@@ -617,6 +617,13 @@ extension _GalleryFaceCropper on _GalleryViewState {
   }
 
   Widget _walletAmount(GalleryCard card, _FaceInk? ink) {
+    if (card.amusementIc case final identity?) {
+      return _text(
+        '发行品牌 · ${identity.issuer ?? '未知'}',
+        role: GalleryTypography.label,
+        color: ink?.secondary ?? t.cardTextSecondary,
+      );
+    }
     final value = _balancePresentation(card);
     final numberStyle = GalleryTypography.lead.copyWith(
       inherit: false,

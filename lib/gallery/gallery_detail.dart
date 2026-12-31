@@ -38,6 +38,7 @@ extension _GalleryDetail on _GalleryViewState {
     final loading = preview != null;
     final canChooseTab = loading && live?._detailInputReady == true;
     final card = preview ?? target ?? _selectedCard;
+    final tab = card.amusementIc == null ? c.detailTab : 2;
     if (!loading && card.id == _entry.cardId) {
       final route = ModalRoute.settingsOf(context);
       if (route is _GalleryRoutePage) route.cardOrigin?.confirm(card);
@@ -45,7 +46,7 @@ extension _GalleryDetail on _GalleryViewState {
     final ledger = loading ? const <GalleryRecord>[] : c.ledger(card);
     final tuReaderArchiveId = live?.tuReaderArchiveIdFor(card.id);
     final List<_GroupedTripRow> tripRows;
-    if (c.detailTab != 0) {
+    if (tab != 0) {
       tripRows = const [];
     } else if (ledger is _IndexedLedger && ledger.dayStarts != null) {
       tripRows = _IndexedTripRows(
@@ -56,10 +57,10 @@ extension _GalleryDetail on _GalleryViewState {
     } else {
       tripRows = _tripGroupRows(ledger);
     }
-    final periods = !loading && c.detailTab == 1
+    final periods = !loading && tab == 1
         ? _spendingPeriods(live?._today ?? GalleryController.clock)
         : null;
-    final body = switch (c.detailTab) {
+    final body = switch (tab) {
       _ when canChooseTab => <Widget>[
         _ArchiveLoadFeedback(
           key: const ValueKey('pending-wallet-verification'),
@@ -134,6 +135,11 @@ extension _GalleryDetail on _GalleryViewState {
               ? _ArchiveLoadFeedback(
                   key: const ValueKey('pending-wallet-detail'),
                   child: _detailLoadingStatus(),
+                )
+              : card.amusementIc != null
+              ? Align(
+                  alignment: Alignment.centerLeft,
+                  child: _text('卡片信息', role: GalleryTypography.section),
                 )
               : _tabs(
                   ['最近交易', '消费统计', '卡片信息'],
@@ -348,6 +354,20 @@ extension _GalleryDetail on _GalleryViewState {
   }
 
   Widget _cardInformation(GalleryCard card) {
+    if (card.amusementIc case final identity?) {
+      return _panel(
+        _stretchColumn([
+          _kv('发行品牌', identity.issuer),
+          _kv('协议', 'FeliCa'),
+          _kv('读取时间', card.when),
+          _gap(12),
+          if (identity.accessCode case final code?)
+            _copyAccessCode(code)
+          else
+            _caption('档案中未能确认完整的 Access Code。'),
+        ]),
+      );
+    }
     final live = _GalleryLiveScope.of(context);
     final archive = card.saved ? live?.suicaArchiveFor(card.id) : null;
     final number = archive?.suicaManualNumber;
@@ -1160,7 +1180,11 @@ class _DetailCardLayout {
     lowerRightInset = 20 + (brands.isEmpty ? 0 : brandWidth + 10);
     final amountHeight = _measureDetailText(
       context,
-      balance.known ? balance.number : balance.displayText,
+      card.amusementIc != null
+          ? _accessCodeLabel(card)
+          : balance.known
+          ? balance.number
+          : balance.displayText,
       amountStyle,
       lowerWidth,
     ).height;

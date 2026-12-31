@@ -17,9 +17,13 @@ extension _GalleryPages on _GalleryViewState {
     late final disposition = recovery != null
         ? recovery.saveDisposition
         : live?.app.archive.saveDisposition;
+    late final incompleteAic =
+        card.amusementIc != null &&
+        card.amusementIc!.formattedAccessCode == null;
     late final canSave =
-        live == null ||
-        (recovery?.canSave ?? (live.app.pendingCardSave != null));
+        !incompleteAic &&
+        (live == null ||
+            (recovery?.canSave ?? (live.app.pendingCardSave != null)));
     // A failed wait can leave the previous completed capture intact. A
     // summary retained after a new tag was acquired has no such save action.
     late final canSavePrevious =
@@ -58,6 +62,7 @@ extension _GalleryPages on _GalleryViewState {
         applications.any((app) => app.listedWalletRejected) &&
         applications.any((app) => app.appId == 'tuCash' && app.confirmed);
     final partial =
+        (showResult && incompleteAic) ||
         missingWallet ||
         applications.any(
           (app) => app.confirmed && app.state == ApplicationProbeState.partial,
@@ -215,7 +220,13 @@ extension _GalleryPages on _GalleryViewState {
         _gap(12),
         _face(card),
       ],
-      if (showResult) ...[
+      if (showResult && card.amusementIc != null) ...[
+        _gap(12),
+        if (card.amusementIc!.accessCode case final code?)
+          _copyAccessCode(code)
+        else
+          _caption('未读到 Access Code，请保持贴卡后再次读取。', color: t.warn),
+      ] else if (showResult) ...[
         _gap(16),
         if (recent != null)
           _panel(
@@ -336,6 +347,16 @@ extension _GalleryPages on _GalleryViewState {
   Widget _trips() {
     final live = _GalleryLiveScope.of(context);
     final hasResult = live?.hasTripResult ?? c.hasRead;
+    if (hasResult && c.current.amusementIc != null) {
+      return _list([
+        _empty(
+          c.current.name,
+          'Amusement IC 不提供交通行程',
+          icon: Icons.sports_esports_outlined,
+          action: _goHomeButton(),
+        ),
+      ]);
+    }
     final trips = c.filteredTrips;
     final rows = _tripGroupRows(trips);
     final empty = c.tripPageRecords.isEmpty;

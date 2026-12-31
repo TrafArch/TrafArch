@@ -531,6 +531,12 @@ extension _GalleryComponents on _GalleryViewState {
     ),
   );
 
+  Widget _copyAccessCode(String code) => _button(
+    '复制 Access Code',
+    () => _copyText(code, 'Access Code'),
+    icon: Icons.copy_outlined,
+  );
+
   Widget _sectionTitle(String title, {String? trailing}) => Padding(
     padding: const EdgeInsets.fromLTRB(2, 20, 2, 10),
     child: Wrap(
@@ -865,7 +871,9 @@ extension _GalleryComponents on _GalleryViewState {
                   ink,
                   _FaceField.number,
                   _text(
-                    '${card.city} · ${card.type}',
+                    card.amusementIc == null
+                        ? '${card.city} · ${card.type}'
+                        : 'FeliCa · Amusement IC',
                     role: caption,
                     size: 13,
                     height: 18 / 13,
@@ -1390,6 +1398,7 @@ List<Widget> _faceBalanceAndNumber(
   required TextStyle unitStyle,
 }) {
   final cardNumber = _faceCardNumberText(card);
+  final aic = card.amusementIc;
   final currencyLabel = _faceCurrencyLabel(balance.currencyLabel);
   final amount = Semantics(
     label: '余额，${balance.displayText}',
@@ -1426,7 +1435,17 @@ List<Widget> _faceBalanceAndNumber(
     ),
   );
   return [
-    _faceRegion(ink, _FaceField.amount, amount),
+    _faceRegion(
+      ink,
+      _FaceField.amount,
+      aic == null
+          ? amount
+          : FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(_accessCodeLabel(card), style: numberStyle),
+            ),
+    ),
     const SizedBox(height: 4),
     _faceRegion(
       ink,
@@ -1435,7 +1454,7 @@ List<Widget> _faceBalanceAndNumber(
         key: ValueKey('face-card-number-${card.id}'),
         child: Text(
           cardNumber,
-          semanticsLabel: '卡号，$cardNumber',
+          semanticsLabel: aic == null ? '卡号，$cardNumber' : cardNumber,
           textAlign: TextAlign.left,
           style: GalleryTypography.field.copyWith(
             fontFamily: 'monospace',
@@ -1451,7 +1470,17 @@ List<Widget> _faceBalanceAndNumber(
   ];
 }
 
+String _accessCodeLabel(GalleryCard card) {
+  final aic = card.amusementIc!;
+  return aic.issuer != null && card.name != aic.displayName
+      ? '${aic.issuer} · Access Code'
+      : 'Access Code';
+}
+
 String _faceCardNumberText(GalleryCard card) {
+  if (card.amusementIc case final identity?) {
+    return identity.formattedAccessCode ?? '未读取';
+  }
   final numbers = card.applicationNumbers;
   if (numbers.isEmpty) {
     final number = _formatFaceCardNumber(card.pan);

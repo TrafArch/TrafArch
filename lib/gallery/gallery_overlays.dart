@@ -171,6 +171,7 @@ extension _GalleryOverlays on _GalleryViewState {
     GalleryOverlay.save => _GalleryNameForm(
       key: ValueKey('save-${c.generation}'),
       initialName: c.current.name,
+      accessCode: c.current.amusementIc?.formattedAccessCode,
       onCancel: c.back,
       onSubmit: (name) async {
         final live = _GalleryLiveScope.of(context);
@@ -1152,10 +1153,12 @@ class _GalleryNameForm extends StatefulWidget {
   const _GalleryNameForm({
     super.key,
     required this.initialName,
+    this.accessCode,
     required this.onCancel,
     required this.onSubmit,
   });
   final String initialName;
+  final String? accessCode;
   final VoidCallback onCancel;
   final Future<void> Function(String) onSubmit;
   @override
@@ -1199,6 +1202,13 @@ class _GalleryNameFormState extends State<_GalleryNameForm> {
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      if (widget.accessCode case final code?) ...[
+        Text(
+          'Access Code\n$code',
+          style: GalleryTypography.field.copyWith(fontFamily: 'monospace'),
+        ),
+        const SizedBox(height: 12),
+      ],
       Semantics(
         label: '卡片名称',
         child: TextField(
