@@ -320,6 +320,16 @@ class ReferenceUpdates {
     );
   }
 
+  /// The revision of the exact package still held by the live knowledge base.
+  /// This lookup never touches the support directory or triggers recovery.
+  int? loadedStationRevision(String protocol, String? loadedHash) {
+    checkProtocol(protocol);
+    if (loadedHash == null || active[protocol]?['sha256'] != loadedHash) {
+      return null;
+    }
+    return _activeRevisions[protocol];
+  }
+
   /// Returns the recorded protected digest even if the payload cannot load.
   /// A repair must match the existing accepted identity exactly.
   Future<({int revision, String? sha256, bool available})> cachedStationState(
@@ -330,11 +340,10 @@ class ReferenceUpdates {
     checkProtocol(protocol);
     // Failure messages describe the live knowledge base. Its verified
     // activation may outlive access to the support-directory provider.
-    final loadedRevision = _activeRevisions[protocol];
-    if (!verifyFile &&
-        loadedHash != null &&
-        loadedRevision != null &&
-        active[protocol]?['sha256'] == loadedHash) {
+    final loadedRevision = verifyFile
+        ? null
+        : loadedStationRevision(protocol, loadedHash);
+    if (loadedRevision != null) {
       return (revision: loadedRevision, sha256: loadedHash, available: true);
     }
     final directory = await _directory();

@@ -9,7 +9,11 @@ import 'package:cryptography/cryptography.dart';
 import '../../platform/attestation/reference_gateway_client.dart';
 
 export '../../platform/attestation/reference_gateway_client.dart'
-    show ReferenceUpdateStream;
+    show
+        ReferenceGatewayException,
+        ReferenceGatewayIssue,
+        ReferenceRequestScope,
+        ReferenceUpdateStream;
 
 /// Public Ed25519 SPKI used by Seminar for production reference manifests.
 const productionReferenceSigningSpkiBase64 =
@@ -77,10 +81,22 @@ enum VisualUpdateFailure {
   activation,
 }
 
+enum ReferenceRequestStage { manifest, blob, cache }
+
 class VisualUpdateException implements Exception {
-  const VisualUpdateException(this.failure);
+  const VisualUpdateException(
+    this.failure, {
+    this.stage,
+    this.gateway,
+    this.resumeDownload,
+  });
 
   final VisualUpdateFailure failure;
+  final ReferenceRequestStage? stage;
+  final ReferenceGatewayException? gateway;
+
+  /// Only retained in the current round. Never store this in reports or logs.
+  final Future<ReferenceStreamResult> Function()? resumeDownload;
 
   @override
   String toString() => 'Reference update failed: ${failure.name}';
@@ -100,6 +116,7 @@ class VisualUpdateService {
 
   factory VisualUpdateService.production({
     ReferenceUpdateStream stream = ReferenceUpdateStream.visuals,
+    ReferenceRequestScope? scope,
     required ReadVisualRevision readActiveRevision,
     required ActivateVisualRevision activate,
     ReadCachedReferenceRevision? readCachedRevision,
@@ -107,6 +124,7 @@ class VisualUpdateService {
     gateway: ReferenceGatewayClient(
       origin: Uri.https('api.trafarch.top'),
       stream: stream,
+      scope: scope,
     ),
     trustedSpkiBase64: const String.fromEnvironment(
       'TRAFARCH_VISUAL_SIGNING_SPKI_BASE64',
@@ -139,11 +157,18 @@ class VisualUpdateService {
     final envelope = await _stage(
       VisualUpdateFailure.gateway,
       _gateway.fetchManifest,
+      stage: ReferenceRequestStage.manifest,
     );
     final manifest = await _stage(
       VisualUpdateFailure.invalidManifest,
       () => _verifyManifest(envelope, _trustedKeys, _gateway.stream),
     );
+    return _applyVerified(manifest);
+  }
+
+  // A peer stream can restore a missing local copy during backoff. Reuse
+  // the signed manifest, but never reuse an earlier cache verdict.
+  Future<ReferenceStreamResult> _applyVerified(_Manifest manifest) async {
     final active = await _stage(
       VisualUpdateFailure.activation,
       readCachedRevision ??
@@ -155,6 +180,7 @@ class VisualUpdateService {
               available: true,
             );
           },
+      stage: ReferenceRequestStage.cache,
     );
     if (manifest.sequence < active.revision ||
         (manifest.sequence == active.revision &&
@@ -169,14 +195,24 @@ class VisualUpdateService {
       );
     }
 
+    return _download(manifest);
+  }
+
+  Future<ReferenceStreamResult> _download(_Manifest manifest) async {
     final gzipBytes = await _stage(
       VisualUpdateFailure.gateway,
       () => _gateway.fetchBlob(manifest.gzipDigest),
+      stage: ReferenceRequestStage.blob,
+      resumeDownload: () => _applyVerified(manifest),
     );
     final sqliteBytes = await _stage(
       VisualUpdateFailure.invalidDownload,
       () => _verifyDownloadInWorker(gzipBytes, manifest),
     );
+    // The owner can be disposed while the worker verifies the package.
+    if (_gateway.scope?.cancelled == true) {
+      throw const VisualUpdateException(VisualUpdateFailure.activation);
+    }
     await _stage(
       VisualUpdateFailure.activation,
       () => _activate(
@@ -195,13 +231,24 @@ class VisualUpdateService {
 
 Future<T> _stage<T>(
   VisualUpdateFailure failure,
-  Future<T> Function() run,
-) async {
+  Future<T> Function() run, {
+  ReferenceRequestStage? stage,
+  Future<ReferenceStreamResult> Function()? resumeDownload,
+}) async {
   try {
     return await run();
-  } catch (_) {
+  } catch (error) {
     // Do not expose server responses or local storage paths.
-    throw VisualUpdateException(failure);
+    throw VisualUpdateException(
+      failure,
+      stage: stage,
+      gateway:
+          failure == VisualUpdateFailure.gateway &&
+              error is ReferenceGatewayException
+          ? error
+          : null,
+      resumeDownload: resumeDownload,
+    );
   }
 }
 

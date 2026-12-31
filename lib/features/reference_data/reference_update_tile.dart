@@ -10,10 +10,12 @@ class ReferenceUpdateTile extends StatefulWidget {
     super.key,
     required this.updates,
     this.hostVisible = true,
+    this.onCopyDiagnostics,
   });
 
   final ReferenceUpdateCoordinator updates;
   final bool hostVisible;
+  final ValueChanged<String>? onCopyDiagnostics;
 
   @override
   State<ReferenceUpdateTile> createState() => _ReferenceUpdateTileState();
@@ -124,7 +126,7 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile>
     if (!mounted || !identical(_manualOwner, owner)) return;
     setState(() {
       _checking = false;
-      _results = [for (final entry in report) entry.message];
+      _results = {for (final entry in report) entry.message}.toList();
       _pendingDisplay = report;
     });
     _acknowledgeWhenVisible();
@@ -163,23 +165,47 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile>
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  Widget _status() {
+    final updates = widget.updates;
+    if (_checking) {
+      final action = updates.retrying
+          ? '正在补查'
+          : updates.joinedStartup
+          ? '正在接续启动检查 ·'
+          : '正在检查';
+      return Text('$action ${updates.current ?? '交通资料'}…');
+    }
+    final text = Text(
+      _results.isEmpty ? '手动检查 TU、CU、视觉库和公交库；失败时继续使用本地资料' : _results.join('\n'),
+      key: _subtitle,
+    );
+    final copy = widget.onCopyDiagnostics;
+    if (copy == null || !updates.canCopyDiagnostics) return text;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        text,
+        TextButton.icon(
+          onPressed: () {
+            if (updates.diagnostics case final text?) copy(text);
+          },
+          icon: const Icon(Icons.copy_rounded, size: 16),
+          label: Text(_results.isEmpty ? '复制上次更新诊断' : '复制更新诊断'),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
     leading: const Icon(Icons.sync_rounded, size: 21),
     title: const Text('检查交通资料更新'),
-    subtitle: _checking
-        ? ListenableBuilder(
-            listenable: widget.updates,
-            builder: (context, child) =>
-                Text('正在检查 ${widget.updates.current ?? '交通资料'}…'),
-          )
-        : Text(
-            _results.isEmpty
-                ? '手动检查 TU、CU、视觉库和公交库；失败时继续使用本地资料'
-                : _results.join('\n'),
-            key: _subtitle,
-          ),
+    subtitle: ListenableBuilder(
+      listenable: widget.updates,
+      builder: (context, child) => _status(),
+    ),
     trailing: _checking
         ? const SizedBox(
             width: 18,

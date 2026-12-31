@@ -2005,6 +2005,7 @@ extension _GalleryPages on _GalleryViewState {
               child: ReferenceUpdateTile(
                 updates: live.app.referenceUpdates,
                 hostVisible: live._hostVisible,
+                onCopyDiagnostics: (text) => _copyText(text, '交通资料更新诊断'),
               ),
             ),
             const Divider(),
