@@ -385,30 +385,50 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
                 const Center(child: Text('暂无日志记录'))
               else
                 for (final session in sessions) _sessionTile(session),
-              if (error != null)
-                Text(
-                  error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
             ],
           ),
         ),
         actions: [
-          Wrap(
-            alignment: WrapAlignment.end,
-            spacing: 8,
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              TextButton(
-                onPressed: busy || !canDelete ? null : _delete,
-                child: const Text('清理所选'),
-              ),
-              TextButton(
-                onPressed: busy ? null : () => Navigator.pop(context),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: busy || !canExport ? null : _export,
-                child: Text(busy ? '正在处理…' : '导出'),
+              // Keep failures next to the retry actions, even when the
+              // selected session is many screens from the end of the list.
+              if (error != null)
+                Semantics(
+                  liveRegion: true,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height / 5,
+                    ),
+                    child: SingleChildScrollView(
+                      child: Text(
+                        error!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: busy || !canDelete ? null : _delete,
+                    child: const Text('清理所选'),
+                  ),
+                  TextButton(
+                    onPressed: busy ? null : () => Navigator.pop(context),
+                    child: const Text('取消'),
+                  ),
+                  FilledButton(
+                    onPressed: busy || !canExport ? null : _export,
+                    child: Text(busy ? '正在处理…' : '导出'),
+                  ),
+                ],
               ),
             ],
           ),

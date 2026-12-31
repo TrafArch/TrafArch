@@ -320,6 +320,51 @@ void main() {
     });
   }
 
+  for (final deleting in [false, true]) {
+    testWidgets('日志列表较长时失败提示直接可见，保留选择供重试 deleting=$deleting', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final store = _PartialDelete();
+      final logger = AppLogger(store: store)..enabled = true;
+      for (var index = 0; index < 20; index++) {
+        logger.startSession('session-$index').end(DiagnosticOutcome.success);
+      }
+      final exporter = _Exporter()..fail = true;
+      await _mountManager(tester, logger, exporter: exporter);
+      if (deleting) {
+        await tester.tapAndSettle(find.text('全选记录'));
+        await _removeSelected(tester);
+      } else {
+        await tester.tapAndSettle(find.widgetWithText(FilledButton, '导出'));
+      }
+      final error = find.textContaining(deleting ? '部分日志' : '导出失败');
+      expect(error, findsOneWidget);
+      expect(error.hitTestable(), findsOneWidget);
+      expect(find.byType(CheckboxListTile).first.hitTestable(), findsOneWidget);
+      tester.view.physicalSize = const Size(720, 360);
+      await tester.pumpAndSettle();
+      expect(error.hitTestable(), findsOneWidget);
+      final rows = tester.widgetList<CheckboxListTile>(
+        find.byType(CheckboxListTile),
+      );
+      expect(
+        rows.where((row) => row.value == true),
+        hasLength(deleting ? 19 : 1),
+      );
+      if (deleting) {
+        await _removeSelected(tester);
+        expect(find.text('暂无日志记录'), findsOneWidget);
+      } else {
+        exporter.fail = false;
+        await tester.tapAndSettle(find.widgetWithText(FilledButton, '导出'));
+        expect(find.byType(AlertDialog), findsNothing);
+      }
+      expect(error, findsNothing);
+    });
+  }
+
   testWidgets('日志保存失败留在管理器，不显示成功，重试后才报告本次位置', (tester) async {
     final logger = _finishedLog();
     final exporter = _Exporter()..fail = true;
