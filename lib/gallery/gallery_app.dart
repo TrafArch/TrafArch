@@ -146,6 +146,7 @@ part 'gallery_knowledge_search.dart';
 part 'gallery_overlays.dart';
 part 'gallery_modal.dart';
 part 'gallery_trip_detail.dart';
+part 'gallery_business_ticket.dart';
 part 'gallery_trip_transition.dart';
 part 'gallery_information.dart';
 part 'gallery_navigation.dart';

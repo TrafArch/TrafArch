@@ -132,14 +132,21 @@ CardArchiveDocument _journeyCard(
   int count, {
   required int numberSuffix,
   int credits = 0,
+  String line = '1号线',
+  int fareFen = 250,
+  String cityCode = '1000',
+  String? cityName,
+  String from = '火车站',
+  String to = '市民中心',
 }) {
   TUnionTripRecord cycle(int day, bool exit) {
     final end = exit ? '02' : '01';
+    final fare = (exit ? fareFen : 0).toRadixString(16).padLeft(8, '0');
     final raw =
         '${exit ? '04' : '03'}00000030000100${end}01'
-        '001500${end}000100${exit ? '000000FA' : '00000000'}00002710'
+        '001500${end}000100${fare}00002710'
         '202611${day.toString().padLeft(2, '0')}08${exit ? '36' : '12'}00'
-        '100001011000FFFFFFFF000000000000';
+        '${cityCode}01011000FFFFFFFF000000000000';
     return const TUnionProcessParser().parseCycleTrip(fromHex(raw))!;
   }
 
@@ -169,8 +176,9 @@ CardArchiveDocument _journeyCard(
           'recordNumberIsReliable': true,
           'rawHex': cycles[p].rawHex,
           'capturedDisplay': {
-            'line': '1号线',
-            'station': p.isEven ? '市民中心' : '火车站',
+            'line': line,
+            'cityName': ?cityName,
+            'station': p.isEven ? to : from,
           },
         },
     },
@@ -6314,6 +6322,153 @@ void main() {
     await prepareGalleryCapture(tester, outputDirectory: captureDir);
     return GlobalKey();
   }
+
+  testWidgets('大兴机场线商务座黑金票在卡包、详情和年度列表沿用同笔扣款', (tester) async {
+    final boundary = await prepareCapture(tester);
+    final db = testDatabase();
+    final fixture = await _showGallery(
+      tester,
+      captureBoundary: boundary,
+      database: db,
+      now: () => DateTime(2026, 12, 31),
+    );
+    final airport = _journeyCard(
+      'daxing',
+      1,
+      numberSuffix: 7601,
+      line: '大兴机场线',
+      fareFen: 5000,
+      cityName: '北京',
+      from: '草桥',
+      to: '大兴机场',
+    );
+    await tester.runAsync(() => fixture.repository.importDocuments([airport]));
+    await _awaitStoredView(tester, db, airport.card.id);
+    // Pre-seat caches may carry a valid fare but no verified seat.
+    final index = fixture.repository.displayIndex;
+    await tester.runAsync(
+      () => db.customStatement(
+        'UPDATE archive_display_index SET format=8 WHERE card_id=?',
+        [airport.card.id],
+      ),
+    );
+    expect(await tester.runAsync(() => index.read(airport.card.id)), isNull);
+    expect(
+      await tester.runAsync(() => index.header(airport.card.id)),
+      isNotNull,
+    );
+    await tester.runAsync(
+      () => db.customStatement(
+        'UPDATE archive_display_index SET format=? WHERE card_id=?',
+        [ArchiveDisplayIndex.format, airport.card.id],
+      ),
+    );
+    tester.binding.handleMemoryPressure();
+    await tester.openLoadedWallet();
+    await tester.tapKeyAndLoad(const ValueKey('wallet-card-daxing'));
+    final c = tester.gallery;
+    final row = c.liveLedgers['daxing']!.single;
+    expect(row['seatLabel'], '商务座');
+    final vip = find.byKey(const ValueKey('trip-vip-ticket'));
+    expect(vip, findsOneWidget);
+    expect(
+      find.descendant(of: vip, matching: find.text('商务座')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: vip, matching: find.text('VIP')),
+      findsOneWidget,
+    );
+    expect(find.text('草桥'), findsOneWidget);
+    expect(find.text('大兴机场'), findsOneWidget);
+    await tester.ensureVisibleAndSettle(vip);
+    if (boundary != null) {
+      await captureGalleryFrame(
+        tester,
+        boundary: boundary,
+        name: 'daxing-vip',
+        outputDirectory: captureDir,
+      );
+    }
+    await tester.tapAndSettle(find.text('草桥'));
+    expect(c.overlay, GalleryOverlay.trip);
+    expect(find.byKey(const ValueKey('trip-vip-summary')), findsOneWidget);
+    expect(find.textContaining('50.00'), findsWidgets);
+    if (boundary != null) {
+      await captureGalleryFrame(
+        tester,
+        boundary: boundary,
+        name: 'daxing-summary',
+        outputDirectory: captureDir,
+      );
+    }
+    c.back();
+    await tester.pumpAndSettle();
+    c.back();
+    await tester.pumpAndSettle();
+    await _navigate(tester, 'home');
+    await tester.tap(find.byTooltip('年度总结'));
+    await tester.waitForAnnualTicket('已确认的商务座计一趟乘车');
+    await tester.pumpAndSettle();
+    await tester.tapKeyAndSettle(const ValueKey('annual-all-trips'));
+    expect(vip, findsOneWidget);
+    tester.view.physicalSize = const Size(360, 820);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(find.text('商务座'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _unmount(tester);
+  });
+
+  testWidgets('恢复现场只给北京大兴机场线的单笔人民币50元扣款加商务座', (tester) async {
+    final fixture = await _showGallery(tester);
+    for (final (line, amount, city, label, expected) in [
+      ('大兴机场线', 5000, '1000', '北京', true),
+      ('北京地铁大兴机场线', 5000, '1000', '北京市', true),
+      ('首都机场线', 5000, '1000', '北京', false),
+      ('大兴机场线', 5000, '3100', '上海', false),
+      ('大兴机场线', 3500, '1000', '北京', false),
+      ('大兴机场线', 4999, '1000', '北京', false),
+      ('大兴机场线', 5001, '1000', '北京', false),
+    ]) {
+      final doc = _journeyCard(
+        'airport',
+        1,
+        numberSuffix: 7100,
+        line: line,
+        fareFen: amount,
+        cityCode: city,
+        cityName: label,
+        from: '出发站',
+        to: '到达站',
+      );
+      fixture.app.recoveredCapture = RecoveryCapture(
+        readAt: DateTime(2026, 11, 2),
+        summary: const {'cardName': '合成卡'},
+        frames: const [],
+        snapshotJson: doc.card.sessionDataJson,
+      );
+      await fixture.app.setAutoSaveEnabled(!fixture.app.autoSaveEnabled);
+      await _settleIo(tester);
+      final row = tester.gallery.trips.single;
+      expect(
+        row['seatLabel'],
+        expected ? '商务座' : null,
+        reason: '$line/$amount/$city',
+      );
+      expect(
+        find.byKey(const ValueKey('trip-vip-ticket')),
+        expected ? findsOneWidget : findsNothing,
+      );
+      if (line == '大兴机场线' && expected) {
+        await _navigate(tester, 'trips');
+        expect(find.byKey(const ValueKey('trip-vip-ticket')), findsOneWidget);
+        await _navigate(tester, 'home');
+      }
+    }
+    await _unmount(tester);
+  });
 
   testWidgets('冷启动在首页预渲染卡包图片，首个列表帧直接复用裁切和字色', (tester) async {
     _size(tester);

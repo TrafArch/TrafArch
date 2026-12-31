@@ -238,6 +238,7 @@ extension _GalleryPages on _GalleryViewState {
               ),
               _gap(8),
               _trip(recent, card: card, transitionId: 'recent'),
+              if (_isBusinessTicket(recent)) _gap(12),
             ]),
             padding: const EdgeInsets.fromLTRB(14, 14, 14, 0),
           )
@@ -457,6 +458,19 @@ extension _GalleryPages on _GalleryViewState {
   }) {
     const padding = EdgeInsets.symmetric(horizontal: 14);
     final ticket = _trip(trip, card: card, transitionId: transitionId);
+    if (_isBusinessTicket(trip)) {
+      return Padding(
+        padding: EdgeInsets.only(top: first ? 0 : 6, bottom: last ? 0 : 6),
+        child: _stretchColumn([
+          ticket,
+          if (footer != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+              child: footer,
+            ),
+        ]),
+      );
+    }
     final content = footer == null ? ticket : _stretchColumn([ticket, footer]);
     if (first && last) {
       return _panel(content, padding: padding, radius: 24);
@@ -693,6 +707,9 @@ extension _GalleryPages on _GalleryViewState {
     String? transitionId,
   }) {
     final rail = trip['kind'] == 'rail';
+    final business = _isBusinessTicket(trip);
+    final clockInk = business ? _BusinessInk.gold : null;
+    final stationInk = business ? _BusinessInk.station : null;
     final bus = trip['kind'] == 'bus';
     final facility = trip['facility'] as TuTransitFacility?;
     final event = trip['kind'] == 'event';
@@ -767,17 +784,22 @@ extension _GalleryPages on _GalleryViewState {
             ? city
             : null,
         labelFallback: rail ? null : busLabel(),
+        darkTicket: business,
       );
     }
 
     Widget stationLabel(String name, {required bool isEntry}) {
-      final text = _text(name, role: GalleryJourneyTypography.station);
+      final text = _text(
+        name,
+        role: GalleryJourneyTypography.station,
+        color: stationInk,
+      );
       if (!adjustment || !isEntry) return text;
       return Wrap(
         spacing: 4,
         children: [
           text,
-          _caption('补票', color: t.onTone),
+          _caption('补票', color: clockInk ?? t.onTone),
         ],
       );
     }
@@ -791,6 +813,7 @@ extension _GalleryPages on _GalleryViewState {
       final clock = _text(
         _tripClock(time),
         role: GalleryJourneyTypography.time,
+        color: clockInk,
         lines: 1,
       );
       final badge = line.trim().isEmpty
@@ -802,7 +825,10 @@ extension _GalleryPages on _GalleryViewState {
           ? (isEntry ? '进站' : '出站')
           : (isEntry ? '上车' : '下车');
       final content = _leadingColumn([
-        if (summaryOnly) ...[_caption(label), _gap(6)],
+        if (summaryOnly) ...[
+          _caption(label, color: business ? _BusinessInk.secondary : null),
+          _gap(6),
+        ],
         if (rail)
           Wrap(
             spacing: 8,
@@ -844,6 +870,7 @@ extension _GalleryPages on _GalleryViewState {
               child: _text(
                 _tripClock(boarding),
                 role: GalleryJourneyTypography.oneWayTime,
+                color: clockInk,
                 lines: 1,
               ),
             ),
@@ -863,13 +890,15 @@ extension _GalleryPages on _GalleryViewState {
               key: const ValueKey('trip-direction-arrow'),
               padding: const EdgeInsets.all(5),
               decoration: BoxDecoration(
-                color: t.tone.withValues(alpha: .5),
+                color: business
+                    ? _BusinessInk.smoke
+                    : t.tone.withValues(alpha: .5),
                 shape: BoxShape.circle,
               ),
               child: Icon(
                 Icons.arrow_forward_rounded,
                 size: 20,
-                color: t.muted,
+                color: business ? _BusinessInk.gold : t.muted,
               ),
             ),
           ),
@@ -882,6 +911,83 @@ extension _GalleryPages on _GalleryViewState {
             ),
           ),
         ],
+      );
+    }
+
+    final anchorId =
+        'trip-${_entry.id}-${identityHashCode(trip)}-${transitionId ?? 'single'}';
+    void openTrip() => c.showOverlay(
+      GalleryOverlay.trip,
+      trip: trip,
+      anchorId: anchorId,
+      anchor: widget.anchors.boundsOf(anchorId),
+      card:
+          card ??
+          (_entry.kind == GalleryRouteKind.page &&
+                  _entry.page == GalleryPage.detail
+              ? _selectedCard
+              : c.current),
+    );
+
+    if (business) {
+      final ticket = _BusinessTicket(
+        key: ValueKey(summaryOnly ? 'trip-vip-summary' : 'trip-vip-ticket'),
+        highContrast: t.highContrast,
+        onTap: summaryOnly ? null : openTrip,
+        heading: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                const _BusinessSeatMark(),
+                _tripTransportIcon(trip),
+                _text(
+                  city.isEmpty ? '轨道交通' : city,
+                  role: GalleryJourneyTypography.city,
+                  color: _BusinessInk.secondary,
+                ),
+                if (trip['foreign'] == true)
+                  _caption('异地用卡', color: _BusinessInk.gold),
+                if (dateRange != null) _caption('跨日', color: _BusinessInk.gold),
+              ],
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                _text(
+                  adjustmentAmount == null ? amount : '出站 $amount',
+                  role: GalleryJourneyTypography.amount,
+                  color: _BusinessInk.gold,
+                ),
+                if (adjustmentAmount != null)
+                  _caption(
+                    '补票 $adjustmentAmount',
+                    color: _BusinessInk.secondary,
+                  ),
+              ],
+            ),
+          ],
+        ),
+        route: journeyPath(),
+      );
+      if (summaryOnly) return ticket;
+      return _GalleryTripSource(
+        key: ValueKey('trip-source-$anchorId'),
+        registry: widget.anchors,
+        controller: c,
+        id: anchorId,
+        child: Semantics(
+          button: true,
+          label:
+              '轨道交通，${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary$days',
+          child: ticket,
+        ),
       );
     }
 
@@ -968,8 +1074,6 @@ extension _GalleryPages on _GalleryViewState {
             ]),
     );
     if (summaryOnly) return body;
-    final anchorId =
-        'trip-${_entry.id}-${identityHashCode(trip)}-${transitionId ?? 'single'}';
     return _GalleryTripSource(
       key: ValueKey('trip-source-$anchorId'),
       registry: widget.anchors,
@@ -986,33 +1090,24 @@ extension _GalleryPages on _GalleryViewState {
             : bus || rail
             ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary$days'
             : '${trip['title']}，${trip['sub']}，$summary',
-        child: InkWell(
-          onTap: () => c.showOverlay(
-            GalleryOverlay.trip,
-            trip: trip,
-            anchorId: anchorId,
-            anchor: widget.anchors.boundsOf(anchorId),
-            card:
-                card ??
-                (_entry.kind == GalleryRouteKind.page &&
-                        _entry.page == GalleryPage.detail
-                    ? _selectedCard
-                    : c.current),
-          ),
-          child: body,
-        ),
+        child: InkWell(onTap: openTrip, child: body),
       ),
     );
   }
 
   Widget _tripTransportIcon(GalleryRecord trip) {
     final rail = trip['kind'] == 'rail';
+    final business = _isBusinessTicket(trip);
     final facility = trip['facility'] as TuTransitFacility?;
     return Container(
-      width: 34,
-      height: 34,
+      width: business ? 26 : 34,
+      height: business ? 26 : 34,
       decoration: BoxDecoration(
-        color: rail ? Colors.transparent : t.secondaryContainer,
+        color: business
+            ? _BusinessInk.station
+            : rail
+            ? Colors.transparent
+            : t.secondaryContainer,
         borderRadius: BorderRadius.circular(11),
       ),
       child: Center(
@@ -1020,7 +1115,7 @@ extension _GalleryPages on _GalleryViewState {
           mode: rail ? TripModeFilter.rail : TripModeFilter.bus,
           cityLabel: trip['city'] as String? ?? '',
           isCrossCity: trip['isCrossCity'] == true,
-          size: 23,
+          size: business ? 19 : 23,
           fallbackIcon: rail
               ? Icons.train_outlined
               : switch (facility) {
@@ -1030,7 +1125,11 @@ extension _GalleryPages on _GalleryViewState {
                   TuTransitFacility.crownEscalator => Icons.escalator_outlined,
                   null => Icons.directions_bus_outlined,
                 },
-          fallbackColor: rail ? t.text : t.onSecondaryContainer,
+          fallbackColor: business
+              ? _BusinessInk.black
+              : rail
+              ? t.text
+              : t.onSecondaryContainer,
         ),
       ),
     );

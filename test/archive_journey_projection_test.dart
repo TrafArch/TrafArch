@@ -193,6 +193,10 @@ void main() {
   test('归档仅按明确大兴机场线人民币50元消费规则标商务座', () {
     for (final (line, fare, consume, currency, expected) in [
       ('大兴机场线', 5000, true, 'CNY', '商务座'),
+      ('北京地铁大兴机场线', 5000, true, 'CNY', '商务座'),
+      ('首都机场线', 5000, true, 'CNY', null),
+      ('大兴机场线', 5001, true, 'CNY', null),
+      ('大兴机场线', 5000, true, 'JPY', null),
       ('大兴机场线', 3500, true, 'CNY', null),
       ('11号线', 5000, true, 'CNY', null),
       ('大兴机场线', 5000, false, 'CNY', null),

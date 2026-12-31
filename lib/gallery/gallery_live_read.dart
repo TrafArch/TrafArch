@@ -3584,6 +3584,28 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
           ? event?.role == JourneyEventRole.entry
           : journey.state == JourneyState.inProgress);
   final line = start?.line ?? observed?.line ?? info.line ?? end?.line;
+  // A completed journey uses the charged exit. Prefer the actual station
+  // map over the issuing city. A missing city is common on older cards.
+  bool businessSeat() {
+    if (kind != 'rail' || entryOnly || (!completed && adjustment)) return false;
+    final seat = journey == null ? event?.seatLabel : journey.seatLabel;
+    if (seat != daxingBusinessSeat) return false;
+    final charged = storedEvents
+        .where(
+          (item) =>
+              item.seatLabel == seat && item.role != JourneyEventRole.entry,
+        )
+        .lastOrNull;
+    final code = mappedJourneyCityCode(
+      charged?.displayCityCode ?? event?.displayCityCode,
+    );
+    final city = journeyCityLabel(
+      journeyText(charged?.displayCityLabel ?? event?.displayCityLabel),
+    );
+    if (code != null) return code == '1000';
+    return city == null || city == '北京';
+  }
+
   final title = switch (kind) {
     'recharge' => '充值',
     'bus' when facility != null => facility.nameLabel,
@@ -3679,6 +3701,7 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   return <String, dynamic>{
     'kind': kind,
     'facility': ?facility,
+    if (businessSeat()) 'seatLabel': daxingBusinessSeat,
     'date': clock.date,
     'isoDate': ?clock.isoDate,
     if (startDay != null && endDay != null && startDay != endDay)

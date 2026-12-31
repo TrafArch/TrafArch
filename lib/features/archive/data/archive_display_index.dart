@@ -105,7 +105,7 @@ class ArchiveDisplayIndex {
   final AppDatabase db;
 
   // Increment whenever projection, matching or presentation semantics change.
-  static const format = 8;
+  static const format = 9;
   // A wallet containing many short histories is still a large report.
   // Inspect only small envelopes. Never parse a large document in a trigger.
   static const _alwaysIndex = 8 * 1024;
@@ -295,13 +295,15 @@ class ArchiveDisplayIndex {
   // Project just the requested columns, especially when reading a header.
   Future<QueryRow?> _eligibleRow(
     String columns,
-    String id, [
+    String id, {
     String? revision,
-  ]) => db.archiveRow(
+    bool detail = false,
+  }) => db.archiveRow(
     '''
         SELECT $columns FROM archive_display_index v
         JOIN saved_cards s ON s.id=v.card_id
         WHERE v.card_id=? AND ${revision == null ? '' : 'v.revision=? AND '}$_eligible
+          ${detail ? _seatCompatible : ''}
         ''',
     [Variable(id), if (revision != null) Variable(revision)],
   );
@@ -310,6 +312,16 @@ class ArchiveDisplayIndex {
     final row = await _eligibleRow('v.header', id);
     return row?.readNullable<String>('header');
   }
+
+  // Previously stored tickets omitted the seat. Only a pre-v9 detail with
+  // this line in the original document needs a fresh fare projection. A
+  // text hit never establishes the seat, and no payload is sent to Dart.
+  static const _seatCompatible = '''
+    AND CASE WHEN v.format>=9 THEN 1 ELSE NOT EXISTS (
+      SELECT 1 FROM archive_documents d WHERE d.card_id=v.card_id
+        AND instr(CAST(d.payload_json AS BLOB), CAST('大兴机场线' AS BLOB))>0
+    ) END
+  ''';
 
   Future<ArchiveDisplayEntry?> read(String id) async =>
       (await readWithFormat(id))?.entry;
@@ -322,6 +334,7 @@ class ArchiveDisplayIndex {
     final row = await _eligibleRow(
       'v.card_id, v.revision, v.body, v.format',
       id,
+      detail: true,
     );
     if (row == null) return null;
     return (
@@ -331,7 +344,7 @@ class ArchiveDisplayIndex {
   }
 
   Future<bool> matches(ArchiveDisplayKey key) async =>
-      await _eligibleRow('1', key.id, key.revision) != null;
+      await _eligibleRow('1', key.id, revision: key.revision) != null;
 
   /// Most reports need just this one statement, including mixed wallets
   /// with small unindexed documents. Materialize only the decision per ID,
