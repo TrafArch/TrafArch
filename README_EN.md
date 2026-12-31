@@ -1,96 +1,198 @@
-![TrafArch banner](assets/TrafArch-Banner-3x1-light.svg)
+![TrafArch — Every journey counts. A gentle glow ahead.](assets/TrafArch-Banner-3x1-light.svg)
 
-[简体中文](README.md) · [English](README_EN.md)
+[简体中文](README.md) · [繁體中文](README_ZH_HANT.md) · **English**
 
-[![Last Commit](https://img.shields.io/github/last-commit/TrafArch/TrafArch?style=for-the-badge&label=Last%20Commit&logo=git&logoColor=white&labelColor=1E293B&color=2563EB)](https://github.com/TrafArch/TrafArch/commits/main)
-[![Tech Stack Flutter](https://img.shields.io/badge/Tech%20Stack-Flutter-027DFD?style=for-the-badge&labelColor=1E293B&logo=flutter&logoColor=white)](https://flutter.dev)
-[![Source code license MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-3D5A80?style=for-the-badge&labelColor=1E293B)](LICENSE)
-[![Download for Android](https://img.shields.io/badge/Download-Android-15803D?style=for-the-badge&labelColor=1E293B&logo=android&logoColor=white)](https://cnb.cool/TrafArch/TrafArch/-/releases/latest)
-[![GitHub Releases](https://img.shields.io/badge/GitHub-Releases-181717?style=for-the-badge&labelColor=57606A&logo=github&logoColor=white)](https://github.com/TrafArch/TrafArch/releases)
-[![Supported Cards](https://img.shields.io/badge/Supported-Cards-3D5A80?style=for-the-badge&labelColor=1E293B)](SUPPORTEDCARDS.md)
-[![Changelog](https://img.shields.io/badge/Changelog-CHANGELOG-3D5A80?style=for-the-badge&labelColor=1E293B)](CHANGELOG.md)
-[![Docs](https://img.shields.io/badge/Docs-docs-3D5A80?style=for-the-badge&labelColor=1E293B)](docs/README.md)
+![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3D5A80?style=for-the-badge&logo=android&logoColor=white&labelColor=1E293B) ![Flutter Dart](https://img.shields.io/badge/Flutter-Dart-3D5A80?style=for-the-badge&logo=flutter&logoColor=white&labelColor=1E293B) [![License MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-3D5A80?style=for-the-badge&labelColor=1E293B)](LICENSE) [![Last Commit](https://img.shields.io/github/last-commit/TrafArch/TrafArch?style=for-the-badge&label=Last%20Commit&logo=git&logoColor=white&labelColor=1E293B&color=3D5A80)](https://github.com/TrafArch/TrafArch/commits/main)
+
+[![Google Play download](https://img.shields.io/badge/Google_Play-Download-188038?style=for-the-badge&logo=googleplay&logoColor=white&labelColor=1E293B)][play] [![CNB download][cnb-badge]][cnb] [![GitHub Releases](https://img.shields.io/badge/GitHub-Releases-475569?style=for-the-badge&logo=github&logoColor=white&labelColor=1E293B)][releases]
+
+[Supported cards][cards] · [Changelog](CHANGELOG.md) · [Developer docs](docs/README.md) · [Feedback][feedback]
 
 # TrafArch
 
-**Where did you tap in, where did you tap out, and how much did you pay?**
+**Every journey counts. A gentle glow ahead.**
 
-Tap **Start reading** on the home screen and hold your transit card against an Android phone. TrafArch reads the balance and transactions the card exposes, then uses line and station data downloaded to your phone to organize the records into trips. Save a card to your wallet to review its history, track spending, or export your travel data.
+TrafArch is an open-source Android app that reads transit cards via NFC and helps you keep track of your trips. Hold a card against your phone to check its balance and any available transactions. With route and stop data on your phone, TrafArch can piece individual taps together into bus and metro trips.
 
-> [!IMPORTANT]
-> TrafArch 2.x is currently in **Beta** and still being polished, so you may run into rough edges or bugs. Feedback is always welcome.
+Where did you get off last time, and what did the ride cost? Which cities did you explore by metro this year? Save your card history in Wallet to revisit trips, track spending and look back on your year in transit.
 
-> [!NOTE]
-> Requires Android 8.0 or later. Reading physical cards needs a phone with NFC enabled, plus NFC-F for cards such as Octopus and Suica. TrafArch only reads and displays card information; it does not support top-ups, payments, writing to cards, or tapping through fare gates with a phone.
+> TrafArch 2.x is in beta. It reads physical cards without writing to them. It cannot top up a card, make payments or turn your phone into a pass for fare gates.
 
-## Download
+<!-- App preview: add redacted screenshots of Home, Trips, Wallet, spending, the annual review and the knowledge base. -->
 
-<a href="https://cnb.cool/TrafArch/TrafArch/-/releases/latest"><img src=".github/assets/cnb-release-qr.png" width="147" height="147" alt="Scan with your phone to open TrafArch's latest release page on CNB"></a>
+## Read your first card
 
-Scan the QR code above with your phone, or open the [latest CNB release page](https://cnb.cool/TrafArch/TrafArch/-/releases/latest) and pick the build for your device (choose `Universal` if you're not sure). Builds are also available on [GitHub Releases](https://github.com/TrafArch/TrafArch/releases). All four packages share one [SHA256 checksum list](docs/CNB.md#现场安装).
+1. **Turn on NFC.** Tap **Start reading** on the home screen. Hold your card still against the NFC antenna on your phone until the scan is complete.
+2. **Review your trip.** Check your balance and recent transactions. When entry and exit records match, TrafArch combines them into a single trip summary.
+3. **Save to Wallet.** Give the card a name and choose a cover image. The next time you scan the card, Wallet merges records it can confirm are duplicates.
 
-## Features
+Most cards store only a few recent transactions. **Scan your card regularly and save the records to Wallet** before older entries are overwritten.
 
-### Reading cards and trips
+## What can you do with TrafArch?
 
-| What you want to do | Where to go |
+### Check balances and transactions
+
+See the card type, issuer, validity dates and balance, along with any available top-ups and purchases. Some ride passes also show how many rides you have left.
+
+One card can hold several balances. For example, Octopus – China T-Union shows its Hong Kong dollar and renminbi balances separately. For Shanghai Public Transportation Cards and Octopus, you can choose whether the displayed balance includes the overdraft allowance.
+
+### Turn individual taps into trips
+
+One metro ride can leave three records: an entry, an exit and a fare deduction. TrafArch links matching records and groups trips by date, showing the city, line, stops, times and fare when available. If TrafArch can identify only the entry or exit station, it shows just that station.
+
+### Organize your cards and look back on the year
+
+Keep separate profiles for your everyday pass and cards collected on your travels. Customize each name and cover, browse trips and spending by card, or open the annual review to see how many trips you saved, how often you traveled by rail and which cities you visited.
+
+### Look up routes and inspect card records
+
+| Feature | What you can see |
 | --- | --- |
-| Read a card | **Home**（首页）— hold a card to your phone to read its balance and recent trips. Whether cards such as Shanghai Public Transport Card or Octopus count their overdraft allowance in the displayed balance can be adjusted separately in Settings. |
-| Scan a QR code | **Home**（首页）— import a JT/T 1179 transit QR code image from your gallery and inspect the decoded fields. |
-| Review trips | **Trips**（行程）— organized by date; entry and exit records that can confirm each other are combined into a single ticket. |
-| Manage cards | **Wallet**（卡包）— view spending, trips, card type, and more for each saved card. |
-| Inspect raw details | **Expert**（专家）— view card applications, transaction details, terminal IDs, and raw responses. |
-| Look up lines and stations | After downloading the reference data, search the on-device **Knowledge Base**（知识库）by city, line, station name, or full code. |
+| Transit knowledge base | Search by city, line, station name or full code. View line colors and transit logos where available. |
+| Transit QR codes | Scan with the camera or import an image to inspect a JT/T 1179 transit code. Ordinary payment codes are not supported. |
+| Expert mode | Compare trips with card applications, transaction records, terminal IDs and raw responses. |
 
-### Supported cards
+## Supported cards
 
-A single physical card can hold Transit Union (TU), City Union (CU), and local wallet applications at the same time. TrafArch reads each application separately and keeps its own currency and source. For example, with an Octopus China T-Union card, the HKD wallet and the CNY balance on the Transit Union side are shown separately. Beyond the common standards, the project also adapts selected local products from Beijing, Lingnan Tong, Shenzhen Tong, Wuhan Tong, Tianfu Tong, Suzhou, Macau Pass, Suica, and more.
-
-Which fields can actually be read depends on the card version, the phone, and that particular read. See [supported cards and limitations](SUPPORTEDCARDS.md) for details.
-
-### Backup, switching phones, and export
-
-Import or export card records under **Settings → Data & Backup**（设置 → 数据与备份）, or export a single card from its detail page.
-
-| Use case | What to choose and what you get |
+| Category | Cards and applications with full or partial support |
 | --- | --- |
-| Moving to a new phone or keeping full history | Choose **Full Backup**（完整备份） to create a TrafArch JSON file. When importing, review the preview before confirming the merge. Backups contain raw card data, so store them safely. |
-| Building your own commute sheet | Choose **Export by field**（按字段导出） and tick only the date, line, station, fare, or currency you need. Re-importing saves these as standalone records, and any data you didn't export cannot be recovered. [Example JSON](docs/examples/trafarch-records.example.json) · [Field reference](docs/JSON_ARCHIVE_FORMAT.md) |
-| Migrating from TU-Reader（行旅录） | Choose **Import card records**（导入卡片记录）, pick the TU-Reader database, check the source cards and matched results, then confirm the import. |
+| Transit standards | China T-Union (TU) and City Union (CU) |
+| Local cards in mainland China | Beijing Yikatong, Lingnan Pass, Shenzhen Tong, Wuhan Tong, Suzhou Citizen Card, Chengdu Tianfu Tong and others |
+| Hong Kong, China | Octopus and Octopus – China T-Union |
+| Macao, China | Macau Pass |
+| Japan | Suica |
+| Amusement IC arcade cards | For supported Aime, Banapass, e-amusement and NESiCA cards, you can check the brand, view the Access Code when available and save the card to Wallet. |
 
-> [!NOTE]
-> A single JSON file is capped at 32 MiB; if you have more data, export card by card. **If an in-place update fails, back up first instead of uninstalling** — a different signing key or a lower Android version code can both cause installation to fail. The application ID is `com.kajolno.TrafArch`.
+Detecting a card does not guarantee access to its balance, transactions or stops. What you can read depends on the card version, your phone and the quality of the NFC connection. Octopus, Suica and some arcade cards also require NFC-F.
 
-## FAQ
+**[See available fields and known limitations by card →][cards]**
 
-**Why don't record counts, ticket counts, and ride counts match?**
+## Installation and updates
 
-A card may only keep the most recent entries for fare transactions and for ride processes, and each has its own limit. One subway ride can leave separate entry, exit, and wallet-deduction records, with three records mapping to one ticket. When you tap a card multiple times, the wallet merges duplicate records that have enough evidence to confirm they're the same. If only an entry record was read, the exit may not have been read or may already have been overwritten — that doesn't mean you're still on the ride.
+Requires **Android 8.0 or later**. To read physical cards, your phone must support NFC and have it turned on.
 
-**Why do some stations show only a line, a raw code, or "Unknown"?**
+| Source | Installation and updates |
+| --- | --- |
+| [Google Play][play] | Install and update through the store. **Check for updates** opens the Google Play listing. |
+| [CNB Releases][cnb] | Download the standalone APK from CNB. |
+| [GitHub Releases][releases] | Download the standalone APK from GitHub. |
 
-Station names depend on where the card was ridden and on the raw code. If reference data is missing, or one code has multiple candidates, TrafArch only shows the line, the original code, or "Unknown"（未知）.
+### Update transit data
 
-**Why might the balance not match the fare, and can records be lost?**
+TrafArch updates transit data independently of the app itself. Once you accept the terms, TrafArch checks for transit data at startup. To check manually, go to **Settings → About TrafArch → Check for transit data updates**.
 
-The balance stored in a card record may be the value before the deduction; TrafArch only shows a separate post-trip balance when there is enough evidence. Save your cards regularly — records that have been overwritten on the card and were never saved cannot be recovered.
+Once installed, the data works offline. You can still read cards and browse saved records without a connection on first launch, but some routes, station names or icons may be missing.
 
-## Privacy and feedback
+<details>
+<summary>Installing, verifying and updating the standalone edition</summary>
 
-- **Your data stays on device.** Card reading, QR decoding, and station matching all happen locally. Your wallet and diagnostic logs are stored on device, and exported files go wherever you choose to save them. QR scanning with the camera requires camera permission.
-- **First-launch agreements.** On first launch you need to accept the [End User License Agreement](https://www.trafarch.top/eula.html) and [Privacy Policy](https://www.trafarch.top/privacy.html). Builds with Firebase Analytics have the analytics option checked by default on first confirmation; you can uncheck it and continue. Analytics is only enabled after you confirm and allow it, and you can change this later under **Settings → Privacy**（设置 → 隐私）.
-- **Card not reading, or want to report an issue?** If the phone doesn't react, check that NFC is on, move other cards and metal objects away, and try holding the card in a different spot. You can send feedback via **Settings → Help & Support → Feedback**（设置 → 帮助与支持 → 问题反馈）, the [feedback form](https://trafarch.feishu.cn/share/base/form/shrcniZ6QaPgqGazU1bpdmZyNPh), or [email](mailto:support@trafarch.top). Please include your phone model, Android version, app version and build number, card type, and reproduction steps.
-- **When you need diagnostic logs.** Turn on **Record runtime logs**（记录运行日志） under **Settings → Logs**（设置 → 日志）, reproduce the issue once, turn it off, then select the session under **Diagnostic logs**（诊断日志）. **Complete logs, card images, QR codes, and backups may expose card numbers, UIDs, transactions, and trips**, so review and redact them before sharing, and never post raw files directly to public issues, group chats, or NPC conversations.
+If you are unsure which CPU architecture your phone uses, choose the `Universal` APK. All variants share one [SHA-256 checksum list](docs/CNB.md#现场安装).
 
-## Development and contributing
+The standalone edition checks CNB for updates on a cold start. You can also use **Settings → About TrafArch → Check for updates**. Downloads start only after you confirm. Once verification succeeds, follow the Android prompts to authorize and install the update.
 
-Explore the [tech stack and modules](docs/TECH_STACK.md), follow [application selection and APDU exchanges](docs/APDU.md), or ask the project assistant `transit` about the implementation in the [CNB repository](https://cnb.cool/TrafArch/TrafArch).
+**If an update fails, back up Wallet before uninstalling anything.** Signing certificates may differ between channels, and Android may block an older version. Check the source and version first. The package name is `com.kajolno.TrafArch`.
 
-The entry point is [lib/main.dart](lib/main.dart). Flutter and Dart handle the UI, protocol parsing, and archive, while Kotlin handles platform capabilities such as NFC communication on Android. When adding support for a new card type, add regression tests at the per-application probing entry point, provide synthetic or redacted samples, and note which findings were verified on physical cards.
+</details>
 
-A clean checkout is sufficient for builds and tests. The app downloads TU, CU, visual assets (line icons, colors, and metro logos), and TU bus data independently. These four packages and their release manifests stay outside the source tree. The Suica station database still ships with the app.
+## Backups and migration
 
-The [CNB build environment](.cnb/android.Dockerfile) uses Flutter 3.47.6, Dart 3.13.5, and JDK 17. The documentation and release script checks use Python 3.12. Run the following checks from the repository root.
+Open **Settings → Data & backup** to manage your records, or export one card from its details screen.
+
+| Goal | Recommended option |
+| --- | --- |
+| Move to a new phone or keep your full history | Create a **Full backup** in TrafArch JSON format. Review the import preview before merging. |
+| Build a commute spreadsheet | Choose **Export by field** and select dates, lines, stops, amounts or currencies. Reimported entries are saved as separate records. Omitted fields cannot be recovered. |
+| Migrate from TU-Reader (行旅录) | In **Import card records**, select the TU-Reader database. Check the source cards and proposed matches before importing. |
+
+Each JSON file is limited to 32 MiB. Export cards separately if needed. Full backups contain raw card data, so keep them private.
+
+[Example JSON](docs/examples/trafarch-records.example.json) · [Fields and archive format](docs/JSON_ARCHIVE_FORMAT.md)
+
+## Privacy and data security
+
+**Your saved trips stay on your device.**
+
+- **On-device processing.** Your phone reads cards, decodes transit QR codes and matches stations locally. Wallet and diagnostic logs are stored on the device. Reading a card does not automatically upload card numbers or trips. You choose where to save exports.
+- **Network access.** Checking for and downloading transit data requires an internet connection. Google Play handles store updates. The standalone edition requests a public release manifest from CNB without sending card numbers, trips, logs or device identifiers. Servers can see normal connection information and the requested filenames.
+- **Permissions and analytics.** Scanning with the camera requires camera permission. You can change your Firebase Analytics preference at any time under **Settings → Privacy**.
+
+Before first use, review and accept the [End User License Agreement](https://www.trafarch.top/eula.html) and [Privacy Policy](https://www.trafarch.top/privacy.html).
+
+## Frequently asked questions
+
+<details>
+<summary>Why does nothing happen when I hold my card against my phone?</summary>
+
+Check that your phone supports NFC and that NFC is on. Remove other cards and metal accessories, then move the card to locate the NFC antenna. For Octopus or Suica, check that your phone also supports NFC-F.
+
+</details>
+
+<details>
+<summary>Why do I see a line, code or “Unknown” instead of a station name?</summary>
+
+Check that transit data has been downloaded and enabled. If a station is missing or several stations share the same code, TrafArch keeps the known line or original code rather than guessing.
+
+</details>
+
+<details>
+<summary>Why do the numbers of transactions, trip summaries and rides differ?</summary>
+
+One trip may generate entry, exit and fare records. The card can retain different numbers of each. An entry without an exit may mean the exit was overwritten or not read. It doesn’t necessarily mean you’re still in transit.
+
+</details>
+
+<details>
+<summary>Why doesn’t the recorded balance match the fare deduction?</summary>
+
+Some cards record the balance before the fare is deducted. TrafArch shows a separate post-trip balance only when it can verify it. For Shanghai and Octopus cards, check **Settings → Card reading & data → Balance and overdraft allowance**.
+
+</details>
+
+<details>
+<summary>Can I recover records that are no longer on the card?</summary>
+
+Check Wallet or restore an existing backup if you saved them previously. Records overwritten before you saved them cannot be recovered.
+
+</details>
+
+<details>
+<summary>Can I tap my phone to ride after saving a card to Wallet?</summary>
+
+No. Wallet stores a history of card readings, not a working copy of the card. It cannot top up a card, pay fares or open gates.
+
+</details>
+
+## Feedback
+
+Report a failed read, an incorrect station name or another issue through **Settings → Help & support → Feedback**, the [feedback form][feedback] or [email](mailto:support@trafarch.top).
+
+Please include your phone model, Android version, TrafArch version and build number, card type, steps to reproduce, and what you expected versus what happened.
+
+<details>
+<summary>How do I share diagnostic logs?</summary>
+
+1. Enable runtime logging under **Settings → Logs**.
+2. Reproduce the issue once, then turn logging off.
+3. Select the relevant session under **Diagnostic logs**. Review it before exporting or sharing.
+
+**Never post unredacted logs, card images, QR codes or backups publicly.** They can contain card numbers, UIDs, Access Codes, transactions and trip details. Keep raw files out of public issues, group chats and third-party chat services.
+
+</details>
+
+## Development and contributions
+
+TrafArch uses Flutter and Dart for the interface, protocol parsing and archives. Kotlin handles Android platform features such as NFC communication. Start at [lib/main.dart](lib/main.dart).
+
+See the [technical overview](docs/TECH_STACK.md) or learn [how TrafArch selects card applications and reads data using APDUs](docs/APDU.md). You can also ask the `transit` project assistant in the [CNB repository](https://cnb.cool/TrafArch/TrafArch).
+
+Contributions to card support, bug fixes, design and documentation are welcome. Test new card support through the per-application probing entry point, use synthetic or redacted samples and state which findings you verified on physical cards.
+
+<details>
+<summary>Development environment and local checks</summary>
+
+The [CNB build environment](.cnb/android.Dockerfile) uses Flutter 3.47.6, Dart 3.13.5 and JDK 17. Documentation and release script checks use Python 3.12.
+
+Run these checks from the repository root. They do not generate an app package:
 
 ```sh
 flutter pub get --enforce-lockfile
@@ -99,35 +201,46 @@ flutter test
 python -X utf8 -m unittest discover -s .cnb
 ```
 
-- [Architecture and modules](docs/ARCHITECTURE.md) · [NFC session contract](docs/NATIVE_SESSION_CONTRACT.md) · [2.x design](design.md) · [Archive migration](docs/MIGRATION.md)
-- [Transit data updates](docs/CITY_DATABASE_UPDATE.md) · [Line icons and sources](docs/LINE_ASSETS.md) · [CNB releases and transit maintenance](docs/CNB.md) · [Project collaboration guidelines](AGENTS.md)
+TrafArch downloads TU, CU, visual assets and TU bus data separately. These datasets and their release manifests are not in the repository. The Suica station database ships with the app. See [Transit data updates and offline use](docs/CITY_DATABASE_UPDATE.md).
 
-Most design and maintenance documentation is currently written in Chinese.
+</details>
 
-## License
+### Developer documentation
 
-Unless otherwise noted, TrafArch's own source code, tests, and build scripts are licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). To find the source for a specific APK, select its version on the [CNB releases page](https://cnb.cool/TrafArch/TrafArch/-/releases) and follow the commit link labeled “源码提交”.
-
-This license grant excludes project documentation, transit databases, logos, avatars, and other media assets. For third-party code and data, see the [credits](#credits) and the notices that accompany each item.
+- [Architecture](docs/ARCHITECTURE.md) · [NFC session contract](docs/NATIVE_SESSION_CONTRACT.md) · [2.x design](design.md) · [Archive migrations](docs/MIGRATION.md)
+- [City data updates](docs/CITY_DATABASE_UPDATE.md) · [Line icons and sources](docs/LINE_ASSETS.md) · [CNB releases and transit maintenance](docs/CNB.md) · [Contribution guidelines](AGENTS.md)
 
 ## Contributors
 
-| Avatar | Contributor | About |
+| Avatar | Contributor | Role |
 | :---: | --- | --- |
-| <img src="assets/contributors/kajolno.jpg" width="56" alt="kajolno's avatar"> | [kajolno](https://github.com/kajolno) | Founder and lead developer of TrafArch |
-| <img src="assets/contributors/nightingale0504.jpg" width="56" alt="Nightingale0504's avatar"> | [Nightingale0504](https://github.com/Nightingale0504) | Diamond sponsor · Lead developer of TrafArch |
-| <img src="assets/contributors/makitoid.jpg" width="56" alt="Makitoid's avatar"> | [Makitoid](https://makitoid.github.io/) | 2.0 UI lead designer and lead developer |
-| <img src="assets/contributors/lintianyi.jpg" width="56" alt="林天仪's avatar"> | [林天仪](https://github.com/wanghao-create) | Diamond sponsor — provided a huge amount of tokens for development! |
-| <img src="assets/contributors/mitkimi.jpg" width="56" alt="mitkimi's avatar"> | [mitkimi](https://www.mitkimi.com/) | Diamond sponsor · Developer of the Macau Pass and Lingnan Tong modules |
-| <img src="assets/contributors/daoshige.png" width="56" alt="倒是哥哥BG7LLA's avatar"> | 倒是哥哥BG7LLA | Diamond sponsor — sponsored Tencent Cloud EdgeOne (EO) |
-| <img src="assets/contributors/eyu.jpg" width="56" alt="鳄鱼宝宝's avatar"> | 鳄鱼宝宝 | Community contributor · 2.0 UI design consultant |
-| <img src="assets/contributors/dearva-profile.jpg" width="56" alt="DearVa's avatar"> | [DearVa](https://github.com/DearVa) | Versatile developer · 2.0 UI design consultant |
+| <img src="assets/contributors/kajolno.jpg" width="56" alt="kajolno"> | [kajolno](https://github.com/kajolno) | Founder and lead developer |
+| <img src="assets/contributors/nightingale0504.jpg" width="56" alt="Nightingale0504"> | [Nightingale0504](https://github.com/Nightingale0504) | Diamond sponsor and lead developer |
+| <img src="assets/contributors/makitoid.jpg" width="56" alt="Makitoid"> | [Makitoid](https://makitoid.github.io/) | Lead UI designer for 2.0 and lead developer |
+| <img src="assets/contributors/lintianyi.jpg" width="56" alt="林天仪"> | [林天仪](https://github.com/wanghao-create) | Diamond sponsor providing AI inference resources |
+| <img src="assets/contributors/mitkimi.jpg" width="56" alt="mitkimi"> | [mitkimi](https://www.mitkimi.com/) | Diamond sponsor and developer of the Macau Pass and Lingnan Pass modules |
+| <img src="assets/contributors/daoshige.png" width="56" alt="倒是哥哥BG7LLA"> | 倒是哥哥BG7LLA | Diamond sponsor providing Tencent Cloud EdgeOne |
+| <img src="assets/contributors/eyu.jpg" width="56" alt="鳄鱼宝宝"> | 鳄鱼宝宝 | Community contributor and UI advisor for 2.0 |
+| <img src="assets/contributors/dearva-profile.jpg" width="56" alt="DearVa"> | [DearVa](https://github.com/DearVa) | All-round developer and UI advisor for 2.0 |
 
-## Credits
+## Acknowledgments
 
-Thanks to original author kajolno, the contributors who helped with card support and artwork, and the users who shared redacted card samples.
+Thank you to kajolno, the original author, to everyone who contributed card support, design and artwork, and to users who shared redacted samples, reported issues and supported the project.
 
-- Line and station data draws on [domosekai's TripReader public data](https://github.com/domosekai/tripreader-data) and [HaoTian22's community data](https://github.com/HaoTian22/tripreader-data). The project organizes it by city and keeps original codes and source information. Both datasets are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-- Some line colors come from [Rail Map Generator Palette](https://github.com/railmapgen/rmg-palette), which is licensed under GPL v3. [Version and license](third_party/railmapgen_palette/README.md) · [Card brand assets](assets/gallery/BRAND_SOURCES.md)
-- Third-party data used by Amusement IC is documented in [sources and licenses](third_party/amusement_ic/README.md); the source and license status of the offline Suica station code database are in the [bundled manifest](assets/suica/manifest.json).
-- The floating bottom bar's shape and drag-to-select interaction are modeled after `GoogleBottomNavBar` in [BettBox for Android](https://github.com/appshubcc/Bettbox).
+- Route and station data includes [domosekai’s Trip Reader dataset](https://github.com/domosekai/tripreader-data) and [HaoTian22’s community dataset](https://github.com/HaoTian22/tripreader-data). TrafArch organizes both by city and retains the original codes and sources. Both datasets remain under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- Some line colors come from [Rail Map Generator Palette](https://github.com/railmapgen/rmg-palette), licensed under GPL v3. [Version and license](third_party/railmapgen_palette/README.md) · [Card brand assets](assets/gallery/BRAND_SOURCES.md)
+- For Amusement IC data, see [sources and licenses](third_party/amusement_ic/README.md). See the [bundled Suica manifest](assets/suica/manifest.json) for the offline station database’s provenance and licensing status.
+- The floating navigation bar and its drag-to-select interaction draw inspiration from `GoogleBottomNavBar` in [BettBox for Android](https://github.com/appshubcc/Bettbox).
+
+## License
+
+Unless otherwise noted, TrafArch’s own source code, tests and build scripts are licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). On the [CNB releases page](https://cnb.cool/TrafArch/TrafArch/-/releases), select a version and choose **Source commit** to inspect the corresponding source.
+
+This license does not cover project documentation, transit databases, brand marks, avatars or other assets. See the acknowledgments above and individual notices for third-party code and data licenses.
+
+[play]: https://play.google.com/store/apps/details?id=com.kajolno.TrafArch
+[cnb]: https://cnb.cool/TrafArch/TrafArch/-/releases/latest
+[releases]: https://github.com/TrafArch/TrafArch/releases
+[cards]: SUPPORTEDCARDS.md
+[feedback]: https://trafarch.feishu.cn/share/base/form/shrcniZ6QaPgqGazU1bpdmZyNPh
+[cnb-badge]: https://img.shields.io/badge/CNB-Download-2563EB?style=for-the-badge&labelColor=1E293B&logo=data:image/svg%2Bxml;base64,PHN2ZyB3aWR0aD0iMzIwIiBoZWlnaHQ9IjMyMCIgdmlld0JveD0iMCAwIDMyMCAzMjAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI%2BCjxwYXRoIGQ9Ik0yMjguOTA2IDQwLjI0MTJDMjI5Ljg4MiAzNy41MTA4IDIyOC45MDYgMzQuMzkwMyAyMjYuNzU5IDMyLjQ0QzIxOS4zNDIgMjYuMDA0IDIwMC43OTkgMTIuMzUxOSAxNzMuMDgyIDEwLjQwMTZDMTQxLjg1MiA4LjA2MTIxIDEyMi41MjggMTYuNDQ3NSAxMTIuNzY5IDIyLjY4ODVDMTA4LjQ3NCAyNS40MTg5IDEwOC4yNzkgMzEuNDY0OSAxMTIuMTgzIDM0LjM5MDNMMTkxLjYyNSA5Ni4yMTQ5QzE5OC42NTIgMTAxLjY3NiAyMDguOTk3IDk4LjU1NTMgMjExLjcyOSA5MC4xNjlMMjI4LjcxMSA0MC4yNDEySDIyOC45MDZaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik0zMi45MzgxIDIyMy41NjRDMjkuNjE5OSAyMjUuNzEgMjguMjUzNiAyMjkuODA1IDI5LjIyOTUgMjMzLjUxMUMzMi4xNTczIDI0NC40MzIgNDEuMzMxMiAyNjYuODYxIDY2LjkwMDkgMjg3LjUzNEM5Mi40NzA2IDMwOC4wMTIgMTIyLjcyNSAzMTAuMzUzIDEzNS42MDcgMzA5Ljk2M0MxMzkuNTExIDMwOS45NjMgMTQyLjgyOSAzMDcuNDI3IDE0NCAzMDMuNzIyTDE5NC45NDUgMTQyLjYyN0MxOTguNjUzIDEzMC45MjUgMTg1LjU3NiAxMjEuMTczIDE3NS40MjYgMTI3Ljk5OUwzMi45MzgxIDIyMy41NjRaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik03MC4yMTY5IDUzLjQ5NTVDNjcuNjc5NCA1Mi41MjAzIDY0Ljk0NjggNTIuNzE1MyA2Mi42MDQ1IDUzLjg4NTVDNTMuMjM1NSA1OC45NTYzIDI5LjAzMiA3NC43NTM4IDE2LjU0IDEwNy4zMjRDNi43ODA1NCAxMzIuMjg4IDEwLjA5ODcgMTU5Ljk4MiAxMi44MzE0IDE3My40MzlDMTMuNjEyMSAxNzcuOTI1IDE4LjI5NjcgMTgwLjQ2IDIyLjU5MDggMTc4LjcwNUwxNzUuNDI0IDExOS4wMjZDMTg2LjM1NCAxMTQuNzM1IDE4Ni4zNTQgOTkuMzI3NiAxNzUuNDI0IDk1LjAzNjlMNzAuMjE2OSA1My40OTU1WiIgZmlsbD0iI2ZmZiIvPgo8cGF0aCBkPSJNMjk3LjAzIDE2OC45NjhDMzAxLjUxOSAxNzEuODkzIDMwNy41NyAxNjkuMzU4IDMwOC4zNTEgMTY0LjA5MkMzMTAuMzAzIDE1MC4wNSAzMTIuMDYgMTI1Ljg2NiAzMDQuMDU3IDEwNy4zMzhDMjkzLjMyMSA4Mi45NTkxIDI3NC45NzQgNjcuNzQ2OCAyNjYuMTkgNjEuNzAwOEMyNjMuNDU4IDU5Ljc1MDUgMjU5Ljc0OSA1OS45NDU2IDI1Ny4yMTIgNjIuMjg1OUwyMTguNTY0IDk2LjQxNjJDMjEyLjMxOCAxMDIuMDcyIDIxMi45MDQgMTEyLjAxOSAyMTkuOTMxIDExNi42OTlMMjk3LjAzIDE2OC45NjhaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik0xODkuMDg5IDI5OS40MjhDMTg4LjY5OSAzMDMuOTE0IDE5Mi42MDMgMzA3LjgxNCAxOTcuMDkyIDMwNy4yMjlDMjExLjczMSAzMDUuNjY5IDI0MS43OSAyOTkuODE4IDI2NC4yMzcgMjc4LjM2NUMyODYuMDk4IDI1Ny40OTYgMjkzLjMyIDIzMi43MjggMjk1LjI3MiAyMjIuNzgxQzI5NS44NTggMjIwLjA1MSAyOTUuMjcyIDIxNy4zMiAyOTMuNTE1IDIxNS4xNzVMMjI1Ljk4IDEzMS44OTdDMjE4Ljc1OCAxMjIuOTI1IDIwNC4xMTkgMTI3LjQxMSAyMDMuMTQzIDEzOC45MThMMTg5LjA4OSAyOTkuMjMzVjI5OS40MjhaIiBmaWxsPSIjZmZmIi8%2BCjwvc3ZnPgo%3D
