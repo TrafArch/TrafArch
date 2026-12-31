@@ -33,7 +33,9 @@ class TftBalances {
     final info = wallet?.info;
     final currency = info?.currencyCode;
     final localFen = local.balanceFen ?? info?.observedBalance;
-    final months = wallet?.extras.slots['tft.monthlyCounts'];
+    final months = TftLocalCard.capturedPassCounts(
+      wallet?.extras.slots['tft.monthlyCounts'],
+    );
     // SELECT alone is still useful probe evidence. It must not replace a
     // different wallet when nothing was observed in the TFT application.
     final hasObservation =
@@ -43,7 +45,7 @@ class TftBalances {
         info?.displayCardNumber?.isNotEmpty == true ||
         local.recordCount > 0 ||
         wallet?.records.any((record) => record.type == 2) == true ||
-        (months is Map && months.isNotEmpty);
+        months.isNotEmpty;
     if (!hasObservation &&
         applications.any((app) => app.confirmed && app.appId != 'tft')) {
       return null;
@@ -64,10 +66,10 @@ class TftBalances {
   static final _endPass = DateTime.utc(TftLocalCard.lastPassYear + 1)
       .subtract(_chengduOffset);
 
-  static int? _tripsAtRead(Object? months, DateTime? readAt) {
+  static int? _tripsAtRead(Map<String, int> months, DateTime? readAt) {
     // Check the instant before adding the offset. An otherwise valid archive
     // timestamp may be at the upper boundary of DateTime.
-    if (months is! Map ||
+    if (months.isEmpty ||
         readAt == null ||
         readAt.isBefore(_firstPass) ||
         !readAt.isBefore(_endPass)) {
@@ -75,7 +77,6 @@ class TftBalances {
     }
     final local = readAt.toUtc().add(_chengduOffset);
     final key = '${local.year}-${local.month.toString().padLeft(2, '0')}';
-    final count = months[key];
-    return count is int && count >= 0 && count <= 0xffff ? count : null;
+    return months[key];
   }
 }

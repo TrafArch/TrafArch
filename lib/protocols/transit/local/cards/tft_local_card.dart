@@ -15,6 +15,26 @@ class TftLocalCard implements LocalWalletReader {
   static const String moduleName = '天府通';
   static const firstPassYear = 1970;
   static const lastPassYear = 2099;
+  static final _passMonth = RegExp(r'^(\d{4})-(?:0[1-9]|1[0-2])$');
+
+  /// Read a captured 1002 table without altering its original observations.
+  /// Each physical month holds one unsigned two-byte counter.
+  static Map<String, int> capturedPassCounts(Object? source) {
+    if (source is! Map) return const {};
+    final counts = <String, int>{};
+    for (final entry in source.entries) {
+      final key = entry.key;
+      final count = entry.value;
+      if (key is! String || count is! int || count < 0 || count > 0xffff) {
+        continue;
+      }
+      final match = _passMonth.firstMatch(key);
+      if (match == null) continue;
+      final year = int.parse(match[1]!);
+      if (year >= firstPassYear && year <= lastPassYear) counts[key] = count;
+    }
+    return counts;
+  }
 
   static const _mainFiles = [TripFile.metro, TripFile.suxinTx, TripFile.bus];
 

@@ -8,6 +8,7 @@ import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
+import 'package:transit_card_analyzer/shared/presentation/application_evidence_panel.dart';
 
 const suxin = '00A404000B535558494E2E4444463031';
 const suzhouPinVerify = '0020000003123456';
@@ -313,7 +314,7 @@ void main() {
     expect(apps[2].state, ApplicationProbeState.selectRejected);
   });
 
-  test('天府通读卡时间换算到成都月份越界时保留钱包，余次未知', () async {
+  Future<List<ApplicationEvidence>> readTftPass() async {
     var directory = '';
     final scan = await LocalCardReader((bytes) async {
       final cmd = LocalHex.bytesToHex(bytes);
@@ -330,7 +331,50 @@ void main() {
       }
       return missing;
     }).scan();
-    final apps = scan.applications;
+    return scan.applications;
+  }
+
+  test('天府通恢复损坏的月份或余次时，专家页和卡面只采用有效表项', () async {
+    final apps = await readTftPass();
+    final captured = apps.singleWhere((a) => a.appId == 'tft').toJson();
+    final slots = captured['payload']['observations'] as Map;
+    final counts = slots['tft.monthlyCounts'] as Map<String, Object?>;
+    counts.addAll({
+      '1969-12': 6,
+      '2026-10': 65535,
+      '2026-11': -1,
+      '2026-12': 65536,
+      '2026-13': 1,
+      '2100-01': 8,
+    });
+    final original = Map.of(counts);
+    final restored = ApplicationEvidence.tryParse(captured)!;
+    final wallet = TftBalances.fromApplications([
+      restored,
+    ], DateTime.utc(2026, 11))!;
+    expect(wallet.remainingTrips, isNull);
+    expect(applicationObservationText(restored), [
+      '余额 9 分',
+      '2099-12 次卡剩余 7 次（当月有效）',
+      '2026-10 次卡剩余 65535 次（当月有效）',
+      '1970-01 次卡剩余 0 次（当月有效）',
+    ]);
+    final rejected = ApplicationEvidence.tryParse({
+      ...captured,
+      'confirmed': false,
+    })!;
+    expect(
+      applicationObservationText(rejected).where((s) => s.contains('次卡')),
+      isEmpty,
+    );
+    expect(
+      restored.toJson()['payload']['observations']['tft.monthlyCounts'],
+      original,
+    );
+  });
+
+  test('天府通读卡时间换算到成都月份越界时保留钱包，余次未知', () async {
+    final apps = await readTftPass();
     final boundary = DateTime.utc(1969, 12, 31, 16);
     expect(TftBalances.fromApplications(apps, boundary)!.remainingTrips, 0);
     final end = DateTime.utc(2099, 12, 31, 16);
