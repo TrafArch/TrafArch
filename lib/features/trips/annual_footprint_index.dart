@@ -12,9 +12,11 @@ Map<String, dynamic> _writeYear(AnnualFootprintYear year, List<int> refs) {
         rank.place.label,
         rank.place.subtitle,
         rank._latest.millisecondsSinceEpoch,
-        rank._latestId,
+        rank._labelId,
         refs.length,
         rank.count,
+        if (rank._labelTime != rank._latest)
+          rank._labelTime.millisecondsSinceEpoch,
       ]);
       for (final trip in rank.trips) {
         refs.add(positions[trip.id]!);
@@ -98,6 +100,9 @@ AnnualFootprintYear _readYear(
           DateTime.fromMillisecondsSinceEpoch(row[3] as int, isUtc: true),
           row[4] as String,
           _ReadOnlyRows(length, (i) => trips[refs[start + i]]),
+          labelTime: row.length > 7
+              ? DateTime.fromMillisecondsSinceEpoch(row[7] as int, isUtc: true)
+              : null,
         ),
       );
     }
@@ -162,8 +167,9 @@ AnnualFootprintYear _joinYears(List<AnnualFootprintYear> parts) {
     }
   }
   List<AnnualFootprintRank> mergeRanks(
-    List<AnnualFootprintRank> Function(AnnualFootprintYear) get,
-  ) {
+    List<AnnualFootprintRank> Function(AnnualFootprintYear) get, {
+    bool city = false,
+  }) {
     final grouped = <String, List<AnnualFootprintRank>>{};
     for (final p in parts) {
       for (final rank in get(p)) {
@@ -176,18 +182,28 @@ AnnualFootprintYear _joinYears(List<AnnualFootprintYear> parts) {
         result.add(same.single);
         continue;
       }
-      final latest = same.reduce((a, b) {
-        final time = a._latest.compareTo(b._latest);
-        return time > 0 || time == 0 && a._latestId.compareTo(b._latestId) < 0
+      final latest = same
+          .map((r) => r._latest)
+          .reduce((a, b) => a.isAfter(b) ? a : b);
+      final named = same.reduce((a, b) {
+        if (city) {
+          final absent = annualCityPlaceholder(a.place.label);
+          if (absent != annualCityPlaceholder(b.place.label)) {
+            return absent ? b : a;
+          }
+        }
+        final time = a._labelTime.compareTo(b._labelTime);
+        return time > 0 || time == 0 && a._labelId.compareTo(b._labelId) < 0
             ? a
             : b;
       });
       result.add(
         AnnualFootprintRank._(
-          latest.place,
-          latest._latest,
-          latest._latestId,
+          named.place,
+          latest,
+          named._labelId,
           _orderedTrips([for (final r in same) r.trips]),
+          labelTime: named._labelTime,
         ),
       );
     }
@@ -219,7 +235,7 @@ AnnualFootprintYear _joinYears(List<AnnualFootprintYear> parts) {
     .._days = days
     ..modeCounts = Map.unmodifiable(modes)
     ..monthCounts = List.unmodifiable(months)
-    ..cities = mergeRanks((p) => p.cities)
+    ..cities = mergeRanks((p) => p.cities, city: true)
     ..stations = mergeRanks((p) => p.stations)
     ..lines = mergeRanks((p) => p.lines)
     .._stationsByCity = stations

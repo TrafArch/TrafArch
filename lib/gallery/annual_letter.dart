@@ -40,12 +40,7 @@ const annualLetterBody = <String>[
 bool annualLetterAvailable(int year, int tripCount) =>
     annualLetterYears.contains(year) && tripCount > 0;
 
-bool annualLetterPlaceholderCity(String label) {
-  final text = label.trim();
-  return text.isEmpty ||
-      RegExp(r'^地区\s+[A-Za-z0-9]+$').hasMatch(text) ||
-      RegExp(r'^[A-Za-z0-9:_-]+$').hasMatch(text);
-}
+bool annualLetterPlaceholderCity(String label) => annualCityPlaceholder(label);
 
 class AnnualLetterCity {
   const AnnualLetterCity({required this.label, required this.named});

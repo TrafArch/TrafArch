@@ -104,6 +104,20 @@ void main() {
     expect(snapshot.railCount, 1);
   });
 
+  test('同一趟两端在同一城市时，已核实的城市名优先于地区占位名', () {
+    final year = AnnualFootprints.fromTrips([
+      _trip(
+        'one',
+        mode: TripModeFilter.rail,
+        endpoints: [_city('tu:3100', '地区 3100'), _city('tu:3100', '上海')],
+      ),
+    ]).forYear(2026);
+    final snapshot = AnnualLetterSnapshot.fromYear(year);
+    expect(year.cities.single.count, 1);
+    expect(annualLetterCityList(snapshot), '上海');
+    expect(annualLetterCitySummary(snapshot), '去过 1 座城市');
+  });
+
   test('地区占位名不进入图片名单，并给出待确认提示', () {
     final year = AnnualFootprints.fromTrips([
       _trip(

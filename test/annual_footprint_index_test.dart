@@ -163,6 +163,41 @@ void main() {
     }
     expect(() => y.trips.removeLast(), throwsUnsupportedError);
   });
+  test('跨卡年度索引保留同码最近核实名和最后到访日，地区占位名不覆盖城市名', () {
+    AnnualFootprintTrip ride(String card, int month, String label) =>
+        AnnualFootprintTrip(
+          id: '$card-$month',
+          cards: {card: card},
+          clock: AnnualFootprintClock(DateTime.utc(2026, month)),
+          mode: TripModeFilter.bus,
+          endpoints: [
+            AnnualFootprintEndpoint(
+              city: AnnualFootprintPlace(id: 'tu:3100', label: label),
+            ),
+          ],
+        );
+    final a = [ride('a', 1, '上海市'), ride('a', 12, '地区 3100')];
+    final b = [ride('b', 6, '上海')];
+    final c = [ride('c', 9, '3100')];
+    AnnualFootprintYear year(List<AnnualFootprintTrip> rides) =>
+        AnnualFootprints.fromTrips(rides).forYear(2026);
+    final aYear = _packed(year(a));
+    expect(aYear.cities.single.place.label, '上海市');
+    expect(aYear.cities.single.latestDate, DateTime.utc(2026, 12));
+    final bYear = _packed(year(b));
+    final cYear = _packed(year(c));
+    for (final report in [
+      year([...a, ...b, ...c]),
+      AnnualFootprints.combine([aYear, bYear, cYear]).forYear(2026),
+      AnnualFootprints.combine([cYear, bYear, aYear]).forYear(2026),
+    ]) {
+      final city = report.cities.single;
+      expect(city.place.label, '上海');
+      expect(city.latestDate, DateTime.utc(2026, 12));
+      expect(city.tripIds, ['a-12', 'c-9', 'b-6', 'a-1']);
+    }
+  });
+
   test('传入不完整的排名目录或错配的行数不得发布半份报告', () {
     final y = AnnualFootprints.fromTrips([
       _trip('a', 1, DateTime.utc(2026, 1, 1)),
