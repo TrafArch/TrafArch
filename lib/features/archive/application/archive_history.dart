@@ -1161,15 +1161,19 @@ class ArchiveHistory {
               !validateSnapshotRecord(original, section.key, path, [])) {
             continue;
           }
-          // 旧批次可能已把空公交槽尾部保存成扣款。只核对原始记录体，
-          // 不改写快照，也不因时间缺失而丢弃其他公交记录。
-          if (section.value == ArchiveRecordKind.bus &&
+          // 旧批次可能把空槽尾部保存成扣款。只核对原始记录体，
+          // 不改写快照，也不因时间缺失而丢弃其他记录。
+          if ((section.value == ArchiveRecordKind.bus ||
+                  section.value == ArchiveRecordKind.rail) &&
               archiveRecordEpoch(original, 'entryTime') == null &&
               archiveRecordEpoch(original, 'exitTime') == null) {
             final hex = _evidenceHex(original['rawHex']);
-            if (hex != null &&
-                TUnionProcessParser.isBusTailOnly(LocalHex.hexToBytes(hex))) {
-              continue;
+            if (hex != null) {
+              final body = LocalHex.hexToBytes(hex);
+              final empty = section.value == ArchiveRecordKind.bus
+                  ? TUnionProcessParser.isBusTailOnly(body)
+                  : TUnionProcessParser.isEmptyRailApplication(body);
+              if (empty) continue;
             }
           }
           final fields = section.value == ArchiveRecordKind.transaction

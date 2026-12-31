@@ -98,7 +98,17 @@ RecoveredProcessEvidence recoveredProcessEvidence(
               source['sfi'] == row.sfi &&
               source['recordNumber'] == row.number
         : row.number == 1;
-    final rail = group == 'rails' && matchesRail ? rails[key] : null;
+    var rail = group == 'rails' && matchesRail ? rails[key] : null;
+    if (rail != null &&
+        rail.entryTime == null &&
+        rail.exitTime == null &&
+        TUnionProcessParser.isEmptyRailApplication(payload)) {
+      rail = TransitRecord(
+        statusCode: rail.statusCode,
+        issuerCustom: rail.issuerCustom,
+        rawHex: rail.rawHex,
+      );
+    }
     var bus = group == 'buses' ? buses[key] : null;
     if (bus != null &&
         (bus.transactionAmountFen != null || bus.mileage != null) &&

@@ -1,8 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/expert/expert_transactions.dart';
+import 'package:transit_card_analyzer/features/expert/recovered_process_evidence.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_region_live_source.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
@@ -18,6 +22,7 @@ import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evi
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_cash_log.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
+import 'support/archive_captures.dart';
 import 'support/hex_fixture.dart';
 import 'support/test_database.dart';
 import 'support/tu_scenario.dart';
@@ -1912,11 +1917,12 @@ void main() {
     }
   });
 
-  test('TU 0x1A 仅有轨道发卡机构扩展时不把填充字节当作票价或余额', () async {
-    final raw = fromHex('27017D0101${'00' * 123}')
-      ..fillRange(14 + 0x43, 14 + 0x55, 0xFF)
-      ..[127] = 0x5A;
-    for (final prefix in ['', '708180']) {
+  final emptyRail = fromHex('27017D0101${'00' * 123}')
+    ..fillRange(14 + 0x43, 14 + 0x55, 0xFF)
+    ..[127] = 0x5A;
+  for (final prefix in ['', '708180']) {
+    test('TU 0x1A 仅有轨道发卡机构扩展时不把填充字节当作票价或余额 模板=$prefix', () async {
+      final raw = emptyRail;
       final slot = '$prefix${toHex(raw)}';
       final card = await probeFile('00B201D400', slot);
       final view = ScanPresentation(
@@ -1940,8 +1946,42 @@ void main() {
         (e) => e['sfi'] == 0x1A && e['recordNumber'] == 1,
       );
       expect(evidence['rawHex'].replaceAll(' ', ''), slot);
-    }
-    final clipped = raw.sublist(0, 127)..last = 0x5A;
+
+      // Simulate an old archive that normalized the erased amount fields.
+      final old = jsonDecode(saved.encode()) as Map;
+      final rail = (old['rails'] as List).single as Map;
+      for (final field in [
+        'entryAmountFen',
+        'entryBalanceFen',
+        'exitAmountFen',
+        'annotateAmountFen',
+      ]) {
+        rail[field] = 0xFFFFFFFF;
+      }
+      rail['entryLineCode'] = 0xFF;
+      final payload = jsonEncode(old);
+      final batch = capturedBatch('previous', payload);
+      final restored = recoveredProcessEvidence(
+        batch.decoded.snapshot,
+        null,
+        includeShanghaiOverdraft: false,
+      ).records.singleWhere((r) => r.sfi == 0x1A && r.recordNumber == 1);
+      expect(toHex(restored.raw), slot);
+      expect(restored.railTransit?.issuerCustom, endsWith('5A'));
+      expect(restored.railTransit?.entryBalanceFen, isNull);
+      expect(restored.railTransit?.entryAmountFen, isNull);
+      expect(restored.railTransit?.entryLineCode, isNull);
+      expect(
+        capturedHistory([batch]).records
+            .where((r) => r.kind == ArchiveRecordKind.rail),
+        isEmpty,
+      );
+      expect(batch.decoded.snapshot!.encode(), payload);
+    });
+  }
+
+  test('TU 0x1A 轨道扩展被截断时仅保留原文', () async {
+    final clipped = emptyRail.sublist(0, 127)..last = 0x5A;
     final card = await probeFile('00B201D400', toHex(clipped));
     final record = card.transitProcessRecords.singleWhere(
       (r) => r.sfi == 0x1A && r.recordNumber == 1,

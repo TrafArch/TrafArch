@@ -146,7 +146,7 @@ class TUnionProcessParser {
     // 发卡机构扩展可以独立写入。标准区全为空白时只保留完整扩展，
     // 不把擦除态的 FF 字节当作票价、余额或线路号。
     final custom = _issuerCustomAt(payload, base);
-    if (payload.skip(base).take(_railBodyLength).every(_isPadding)) {
+    if (_emptyRailBody(payload, base)) {
       if (custom == null) return null;
       return TransitRecord(
         statusCode: payload[base],
@@ -181,6 +181,18 @@ class TUnionProcessParser {
       rawHex: TUnionCodec.hexBytes(payload),
     );
   }
+
+  static bool _emptyRailBody(List<int> payload, int base) =>
+      payload.skip(base).take(_railBodyLength).every(_isPadding);
+
+  /// A stored 1A rail payload includes its 27 header. Only a complete,
+  /// correctly aligned body can disprove a historical fare observation.
+  static bool isEmptyRailApplication(List<int> payload) =>
+      payload.length >= _recordHeaderLength + _railBodyLength &&
+      payload[0] == 0x27 &&
+      payload[1] == 1 &&
+      payload[2] == _railRecordLengthField &&
+      _emptyRailBody(payload, _recordHeaderLength);
 
   /// 完整格式记录尾部发卡机构自定义数据（字段体后固定 29 字节）；
   /// 仅完整格式（base 非 0，字段体外的字节可按记录头归属本记录）且写满

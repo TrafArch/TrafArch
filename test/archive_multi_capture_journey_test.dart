@@ -96,6 +96,33 @@ void main() {
     expect(journeys, hasLength(4), reason: '同批相同原文的两个槽不建立唯一跨批配对');
   });
 
+  test('旧轨道快照仅在完整标准区确实为空且两端均无时刻时排除误报', () {
+    final blank = '27017D${'00' * 11}${'FF' * 85}${'01' * 29}';
+    for (final (raw, at, expected) in [
+      (blank, null, 0),
+      (blank, DateTime.utc(2025, 12, 1), 1),
+      (blank.substring(0, 196), null, 1),
+      (blank.replaceRange(2, 4, '02'), null, 1),
+      (blank.replaceRange(30, 32, '10'), null, 1),
+    ]) {
+      final payload = _snapshot(
+        marker: 'rail-padding',
+        rails: [
+          TransitRecord(
+            statusCode: 0xFF,
+            rawHex: raw,
+            entryTime: at,
+            entryAmountFen: 0xFFFFFFFF,
+          ),
+        ],
+      );
+      final history = _history([payload]);
+      expect(history.records, hasLength(expected));
+      expect(projectArchiveRecords([history]), hasLength(expected));
+      expect(history.batches.single.decoded.snapshot!.encode(), payload);
+    }
+  });
+
   test('泉城通旧档案多次捕获的空白公交槽只保留原始证据 (#153)', () {
     final body = '${'00' * 81}AB869AD43230305A${'00' * 25}';
     final slot = '27027D0101${'00' * 9}$body';
