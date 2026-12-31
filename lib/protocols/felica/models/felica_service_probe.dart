@@ -11,6 +11,9 @@ class FelicaServiceProbe {
   final List<int> versions;
   final List<FelicaFrameEvidence> frames;
   final FelicaProtocolException? error;
-  // Keep the existing detection rule; correlation is validated by the protocol.
-  bool get verified => error == null && versions.isNotEmpty;
+
+  // Request Service returns one entry even for a missing node (FFFF).
+  // Keep the original versions for diagnostics. 0000 is a valid version.
+  bool get verified =>
+      error == null && versions.isNotEmpty && !versions.contains(0xFFFF);
 }

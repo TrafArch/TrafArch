@@ -90,6 +90,42 @@ void main() {
     });
   }
 
+  test('Suica 090F 返回 FFFF 时不读块，零版本和零余额仍有效', () async {
+    final block = FelicaHex.hexToBytes('12070000351600000000000000000100');
+    for (final version in [0xFFFF, 0, 0x00FF, 0xFF00]) {
+      final commands = <int>[];
+      final reply = felicaFrame([
+        3,
+        ...sampleIdm,
+        1,
+        version & 255,
+        version >> 8,
+      ]);
+      final view = await _readF((cmd) async {
+        commands.add(cmd[1]);
+        return switch (cmd[1]) {
+          0 => pollReply(sampleIdm),
+          12 => systemsReply(sampleIdm, [3]),
+          2 => reply,
+          6 when version == 0xFFFF => felicaFrame([7, ...sampleIdm, 1, 0xA1]),
+          6 => _blocks(cmd, sampleIdm, block),
+          _ => fail('非预期命令 $cmd'),
+        };
+      }, system: '0003');
+      final card = view.felicaResult!;
+      expect(card.frames[2].response, reply);
+      if (version == 0xFFFF) {
+        expect(commands, [0, 12, 2]);
+        expect(card.cardProductType, FelicaCardType.unknown);
+        expect(card.wallets, isEmpty);
+      } else {
+        expect(commands, [0, 12, 2, 6, 6, 6, 6]);
+        expect(card.cardProductType, FelicaCardType.suica);
+        expect(card.wallets.single.balanceMinorUnits, 0);
+      }
+    }
+  });
+
   test('通配发现仅列出 8008 也须重新确认系统并使用该系统的 IDm', () async {
     const wildcard = [1, 2, 3, 4, 5, 6, 7, 8];
     const selected = [1, 1, 3, 4, 5, 6, 7, 8];

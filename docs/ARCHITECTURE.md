@@ -206,7 +206,9 @@ Android 现场存储在串行队列内核验 AtomicFile 删除结果。主文件
 
 ## Suica 历史与离线站名
 
-`SuicaAdapter` 在已验证的 `0x090F` 服务中读取块 0..19；块 0 同时提供
+`SuicaAdapter` 先用 Request Service 验证 `0x090F`。版本 `FFFF` 表示服务不存在，
+保留应答并跳过该服务的读块。版本 `0000` 仍然有效。
+验证通过后读取块 0..19，块 0 同时提供
 当前余额与最新历史，保留单次读取结果，不重复发请求或读取越界块 20。
 读取中断保留成功块。`SuicaRecordParser` 只解析原始字段，
 `SuicaTransactionDetails` 区分物理块号与卡内 16 位流水号、铁路/公交/购物/
