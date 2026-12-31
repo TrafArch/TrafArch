@@ -66,21 +66,19 @@ class _BusinessTicket extends StatelessWidget {
                   children: [
                     heading,
                     const SizedBox(height: 5),
-                    const ExcludeSemantics(
-                      child: Row(
-                        children: [
-                          Expanded(child: Divider(color: Color(0x708F7A53))),
-                          Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 8),
-                            child: Icon(
-                              Icons.flight_takeoff_rounded,
-                              color: _BusinessInk.gold,
-                              size: 17,
-                            ),
+                    const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Expanded(child: Divider(color: Color(0x708F7A53))),
+                        Flexible(
+                          flex: 5,
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 10),
+                            child: _BusinessSeatMark(),
                           ),
-                          Expanded(child: Divider(color: Color(0x708F7A53))),
-                        ],
-                      ),
+                        ),
+                        Expanded(child: Divider(color: Color(0x708F7A53))),
+                      ],
                     ),
                     const SizedBox(height: 6),
                     route,
@@ -115,6 +113,11 @@ class _BusinessSeatMark extends StatelessWidget {
           crossAxisAlignment: WrapCrossAlignment.center,
           spacing: 6,
           children: [
+            const Icon(
+              Icons.flight_takeoff_rounded,
+              color: _BusinessInk.black,
+              size: 17,
+            ),
             Text(
               'VIP',
               style: GalleryTypography.label.copyWith(
