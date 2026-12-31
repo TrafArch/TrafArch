@@ -118,7 +118,9 @@ void main() {
     connect();
     expect(await index.pending(), [input.key]);
     expect((await index.read('stored'))!.body, [1, 2, 3]);
-    expect((await index.forReport()).single.body, [4, 5]);
+    final report = (await index.forReport()).single;
+    expect(report.body, isNull);
+    expect(report.document?.decode().card.id, 'stored');
     expect(await index.publish(input.key, _data), isTrue);
     expect(await index.pending(), isEmpty);
     await db.customStatement(

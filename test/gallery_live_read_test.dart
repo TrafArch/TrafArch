@@ -4437,6 +4437,48 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('年度足迹只计 Suica 乘车，不计公交终端的取消、发卡和购票', (tester) async {
+    final fixture = await _showGallery(
+      tester,
+      kind: _CardKind.suica,
+      now: () => DateTime(2026, 12, 31),
+    );
+    final blocks = [
+      (0x16, 0x01),
+      (0x16, 0x13),
+      (0x05, 0x0c),
+      (0x35, 0x0d),
+      (0x36, 0x0f),
+      (0x05, 0x1b),
+      (0x05, 0x1d),
+      (0x05, 0x33),
+      (0x35, 0x07),
+      (0x36, 0x11),
+      (0x05, 0x23),
+      (0x05, 0x1f),
+      (0x05, 0x46),
+    ];
+    fixture.native.suicaBlocks = [
+      for (final (index, (terminal, process)) in blocks.indexed)
+        _Reader._suicaBlock.toList()
+          ..[0] = terminal
+          ..[1] = process
+          ..[14] = blocks.length - index,
+    ];
+    await _read(tester, '开始读取', saveNew: true);
+    expect(tester.gallery.trips, hasLength(blocks.length));
+    await tester.tap(find.byTooltip('年度总结'));
+    await tester.waitForAnnualTicket('Suica 已保存的履历应按处理码核对');
+    await tester.pumpAndSettle();
+    expect(find.text('轨道交通 2 趟'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.textContaining('公共汽电车 ')).data,
+      '公共汽电车 5 趟',
+    );
+    expect(find.text('11 月乘车最多，共 7 趟'), findsOneWidget);
+    await _unmount(tester);
+  });
+
   testWidgets('Suica 行程详情区分余额差和交易金额并说明来源', (tester) async {
     final fixture = await _showGallery(tester, kind: _CardKind.suica);
     fixture.native.suicaBlocks = [

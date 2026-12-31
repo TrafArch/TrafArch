@@ -104,7 +104,7 @@ class ArchiveDisplayIndex {
   final AppDatabase db;
 
   // Increment whenever projection, matching or presentation semantics change.
-  static const format = 3;
+  static const format = 4;
   // A wallet containing many short histories is still a large report.
   // Inspect only small envelopes. Never parse a large document in a trigger.
   static const _alwaysIndex = 8 * 1024;
@@ -268,7 +268,8 @@ class ArchiveDisplayIndex {
   // full repository query. Never use a single-card answer in its place.
   static const _eligible =
       '''
-    v.format IN (1,2,$format) AND typeof(v.body)='blob' AND typeof(v.annual)='blob'
+    typeof(v.format)='integer' AND v.format BETWEEN 1 AND $format
+    AND typeof(v.body)='blob' AND typeof(v.annual)='blob'
     -- Older headers lack the separate TFT purse and monthly pass. Only
     -- those cards need the full projection while the new header is pending.
     AND CASE WHEN v.format=$format THEN 1
@@ -323,7 +324,8 @@ class ArchiveDisplayIndex {
     final rows = await db.customSelect('''
       WITH choices AS MATERIALIZED (
         SELECT s.id, s.card_fingerprint, s.last_read_at, s.updated_at, v.revision,
-          CASE WHEN $_eligible THEN 1 ELSE 0 END AS ready
+          -- Earlier annual projections can include non-ride transactions.
+          CASE WHEN v.format=$format AND $_eligible THEN 1 ELSE 0 END AS ready
         FROM saved_cards s LEFT JOIN archive_display_index v ON v.card_id=s.id
       )
       SELECT c.id, c.card_fingerprint, c.revision, v.annual AS body,

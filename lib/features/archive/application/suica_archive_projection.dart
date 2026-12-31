@@ -21,6 +21,20 @@ class SuicaArchiveRecord {
   final SuicaTripPresentation presentation;
   final ArchiveContext context;
   final List<ArchiveRecordSource> sources;
+
+  /// The 090F operation is also present in the original 16-byte block.
+  /// A terminal category alone cannot recover a missing operation.
+  int? get processCode {
+    final details = fields['details'];
+    final saved = details is Map ? details['processCode'] : null;
+    if (saved != null) return saved is int ? saved : null;
+    final hex = fields['rawHex'];
+    if (hex is! String) return null;
+    final block = hex.replaceAll(' ', '');
+    if (!RegExp(r'^[0-9A-Fa-f]{32}$').hasMatch(block)) return null;
+    final start = SuicaRecordLayout.standard.processOffset * 2;
+    return int.parse(block.substring(start, start + 2), radix: 16);
+  }
 }
 
 class SuicaArchiveProjection {

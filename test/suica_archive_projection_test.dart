@@ -14,6 +14,26 @@ import 'support/archive_captures.dart';
 import 'support/test_database.dart';
 
 void main() {
+  test('Suica 处理码缺失时只从完整 090F 原块恢复，不修改快照', () {
+    for (final (raw, expected) in [
+      ('16010000335401010103840300000200', 0x01),
+      ('051b0000335401010103840300000200', 0x1b),
+      ('05330000335401010103840300000200', 0x33),
+      ('16010000', null),
+      ('160100003354010101038403000002zz', null),
+    ]) {
+      final row = _record()..['rawHex'] = raw;
+      (row['details'] as Map).remove('processCode');
+      final saved = projectSuicaArchive(
+        _history([
+          [row],
+        ]),
+      ).records.single;
+      expect(saved.processCode, expected);
+      expect(saved.fields['details'], isNot(contains('processCode')));
+    }
+  });
+
   test('旧快照没有读取标识时，合并首笔余额只补来源，后续保存不另造旧批次', () async {
     final repo = CardRepository(testDatabase());
     Future<void> save(int at, int? balance) => repo.saveIdentity(

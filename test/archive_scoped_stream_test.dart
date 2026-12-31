@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_card_info.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/archive_display_index.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
@@ -552,6 +554,34 @@ void main() {
     expect((await open())!.card!.customName, '新卡名');
     await repository.deleteCard('selected');
     expect(await open(), null);
+  });
+
+  test('年度足迹不复用旧乘车口径，重建前仍可打开兼容的卡片详情', () async {
+    final doc = _document('stored', fingerprint: 'test:stored');
+    await repository.importDocuments([doc]);
+    final index = repository.displayIndex;
+    final key = (await index.pending()).single;
+    final data = ArchiveDisplayData(
+      identities: {doc.card.cardFingerprint},
+      header: 'preview',
+      body: Uint8List.fromList([1, 2]),
+      annual: Uint8List.fromList([3, 4]),
+    );
+    expect(await index.publish(key, data), isTrue);
+    for (var version = 1; version < ArchiveDisplayIndex.format; version++) {
+      await db.customStatement('UPDATE archive_display_index SET format=?', [
+        version,
+      ]);
+      expect((await index.read(key.id))!.body, [1, 2]);
+      final report = await repository.reportInput();
+      expect(report.indexed, isEmpty);
+      expect(report.decodeRows().single.card!.id, key.id);
+      expect(await index.pending(), [key]);
+    }
+    await db.customStatement('UPDATE archive_display_index SET format=2.5');
+    expect(await index.read(key.id), null);
+    expect(await index.publish(key, data), isTrue);
+    expect((await repository.reportInput()).indexed.single.body, [3, 4]);
   });
 
   test('年度输入冷开只取一次 SQLite 快照，未建索引的档案仍完整可读', () async {
