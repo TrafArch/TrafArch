@@ -19,6 +19,7 @@ import '../../../protocols/transit/tunion/tunion_trip_matcher.dart';
 import '../domain/captured_archive_time.dart';
 import '../data/app_database.dart';
 import '../data/src/archive_queries.dart';
+import '../domain/card_archive_document.dart';
 import '../domain/card_session_snapshot.dart';
 import '../data/card_repository.dart';
 import '../domain/archive_balance.dart';
@@ -606,6 +607,10 @@ class ArchiveHistory {
       }
     }
     late final projectedSummaries = <(int, String)>{};
+    late final capturesById = {
+      for (final group in captures.values)
+        for (final batch in group) batch.id: batch,
+    };
     if (latest != null &&
         !hasScalarBatch &&
         !isDerivedBalanceSummary(card, rows.batches)) {
@@ -646,6 +651,32 @@ class ArchiveHistory {
               (originals.length == 1 &&
                   _isRetainedReplay(originals.single, summary, fields, at)))) {
         continue;
+      }
+      // Two backups can hold different reader clocks for the same batch.
+      // Never infer the link from equal contents alone. Independent batches
+      // can legitimately carry the same incomplete history block.
+      final link = CardArchiveDocument.summarySourceBatch(summary);
+      if (timeField == 'lastReadAt' && originals == null && link != null) {
+        final batch = capturesById[link.id];
+        if (batch != null &&
+            batch.readAt == link.readAt &&
+            batch.storedParseVersion == link.parseVersion &&
+            batch.decoded.snapshot?.parseVersion == link.parseVersion &&
+            (link.readAt == at ||
+                _isRetainedReplay(
+                  batch,
+                  summary,
+                  fields,
+                  at,
+                  original: CardSessionSnapshot.decodeResult(raw),
+                ))) {
+          final identity = CardSessionSnapshot.contentIdentity(raw);
+          if (identity != null &&
+              identity ==
+                  CardSessionSnapshot.contentIdentity(batch.decoded.rawJson)) {
+            continue;
+          }
+        }
       }
       // Check the displaced summary's own balance and clock. The current
       // card can already have a different balance from a later backup.
@@ -724,15 +755,17 @@ class ArchiveHistory {
     ArchiveBatchEvidence batch,
     Map<String, dynamic> summary,
     Map<String, dynamic> fields,
-    int at,
-  ) {
+    int at, {
+    SnapshotDecodeResult? original,
+  }) {
+    final decoded = original ?? batch.decoded;
     if (batch.readAt >= at ||
-        batch.decoded.status != SnapshotDecodeStatus.supported ||
+        decoded.status != SnapshotDecodeStatus.supported ||
         summary['format'] != 'trafarch.card-summary' ||
         summary['version'] != 1) {
       return false;
     }
-    final extensions = batch.decoded.snapshot?.extensions;
+    final extensions = decoded.snapshot?.extensions;
     final attempt = extensions?['captureAttemptId'];
     final observed = extensions?['observations'];
     final times = summary['fieldObservationTimes'];

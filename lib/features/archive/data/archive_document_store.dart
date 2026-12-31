@@ -776,8 +776,18 @@ List<Map<String, dynamic>> _mergeSummaries(
   SavedCard merged,
 ) {
   final summaries = <String, Map<String, dynamic>>{};
+  final linked = <String>{};
   void retain(Map<String, dynamic> summary) {
-    summaries.putIfAbsent(_canonical(summary), () => summary);
+    final key = _canonical(summary);
+    // An older writer can return the very same summary without the link.
+    // Only subsume an exact copy, including all unknown metadata. Distinct
+    // batch links remain distinct even if their summary fields coincide.
+    if (CardArchiveDocument.summarySourceBatch(summary) != null) {
+      final bare = _canonical(Map.of(summary)..remove('sourceBatch'));
+      linked.add(bare);
+      summaries.remove(bare);
+    }
+    if (!linked.contains(key)) summaries.putIfAbsent(key, () => summary);
   }
 
   previous.retainedSummaries.forEach(retain);
@@ -785,9 +795,21 @@ List<Map<String, dynamic>> _mergeSummaries(
   for (final source in [previous, incoming]) {
     if (source.card.sessionDataJson != null &&
         source.card.sessionDataJson != merged.sessionDataJson) {
+      // A later replay can replace the batch envelope. Record its identity
+      // while this source still proves ownership by the exact captured text.
+      final batch = source.batches
+          .where((b) => b.payloadJson == source.card.sessionDataJson)
+          .singleOrNull;
       retain({
         'format': 'trafarch.card-summary',
         'version': 1,
+        if (batch != null && source.card.lastReadAt != null)
+          'sourceBatch': {
+            'version': 1,
+            'id': batch.id,
+            'readAt': batch.readAt,
+            'parseVersion': batch.parseVersion,
+          },
         'card': {...source.cardExtensions, ...source.card.toJson()},
         'fieldObservationTimes': source.fieldObservationTimes,
       });
