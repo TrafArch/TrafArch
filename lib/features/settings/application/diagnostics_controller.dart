@@ -25,9 +25,10 @@ class DiagnosticsController extends OwnedNotifier {
   Stream<DiagnosticCleanup> get cleanupResults => _logger.cleanupResults;
   bool isRecording(String id) => _logger.isRecording(id);
   Future<List<DiagnosticSession>> sessions({Set<String>? ids}) async =>
-      (await _logger.readSessions(ids: ids, includeUnreadable: true))
-          .where((session) => session.visibleInManager)
-          .toList();
+      (await _logger.readSessions(
+        ids: ids,
+        includeUnreadable: true,
+      )).where((session) => session.visibleInManager).toList();
   Future<void> deleteSessions(Set<String> ids) => _logger.deleteSessions(ids);
 
   LogExportResult _result(String message, {bool failed = false}) {
@@ -37,7 +38,10 @@ class DiagnosticsController extends OwnedNotifier {
   }
 
   // Return this request's outcome before listeners can start another export.
-  Future<LogExportResult?> exportLog({Set<String>? sessionIds}) async {
+  Future<LogExportResult?> exportLog({
+    Set<String>? sessionIds,
+    void Function(List<DiagnosticSession>)? onInvalidSelection,
+  }) async {
     if (_exportingLog || disposed) return null;
     final requestedIds = sessionIds == null ? null : Set<String>.of(sessionIds);
     _exportingLog = true;
@@ -49,18 +53,29 @@ class DiagnosticsController extends OwnedNotifier {
     try {
       final now = DateTime.now();
       // Snapshot inside the serial file queue; new events cannot move its end.
-      var selected = await _logger.readSessions(ids: requestedIds);
+      // The manager can display unreadable rows from this exact snapshot.
+      // Other callers still get strict reads. Never encode a placeholder.
+      var selected = await _logger.readSessions(
+        ids: requestedIds,
+        includeUnreadable: requestedIds != null && onInvalidSelection != null,
+      );
       reading = false;
       selected = selected.where((session) => session.visibleInManager).toList();
       if (disposed) return null;
       if (requestedIds == null && selected.isNotEmpty) {
         selected = [selected.first];
       }
+      String? selectionError;
       if (requestedIds != null && selected.length != requestedIds.length) {
-        return _result('所选日志已被清理，请重新选择。', failed: true);
+        selectionError = '所选日志已被清理，请重新选择。';
+      } else if (selected.any((session) => session.readFailed)) {
+        selectionError = '导出失败，请重试读取或取消勾选不可读的日志。';
+      } else if (selected.any((session) => !session.hasExportContent)) {
+        selectionError = '所选日志中有未保存内容的会话，请取消勾选后重试。';
       }
-      if (selected.any((session) => !session.hasExportContent)) {
-        return _result('所选日志中有未保存内容的会话，请取消勾选后重试。', failed: true);
+      if (selectionError != null) {
+        onInvalidSelection?.call(selected);
+        return _result(selectionError, failed: true);
       }
       final bytes = selected.fold<int>(
         0,

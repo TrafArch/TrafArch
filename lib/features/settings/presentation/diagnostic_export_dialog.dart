@@ -130,23 +130,22 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
     if (ended.isNotEmpty) _reload(ended);
   }
 
+  void _applySnapshot(Set<String> ids, List<DiagnosticSession> snapshot) {
+    if (!mounted) return;
+    final latest = {for (final session in snapshot) session.id: session};
+    setState(() {
+      sessions = [
+        for (final s in sessions)
+          if (ids.contains(s.id)) ?latest[s.id] else s,
+      ];
+      selected.removeWhere((id) => ids.contains(id) && !latest.containsKey(id));
+    });
+  }
+
   Future<void> _reload(Set<String> ids, {bool afterDelete = false}) async {
     _refreshing.addAll(ids);
     try {
-      final latest = {
-        for (final s in await widget.app.diagnostics.sessions(ids: ids))
-          s.id: s,
-      };
-      if (!mounted) return;
-      setState(() {
-        sessions = [
-          for (final s in sessions)
-            if (ids.contains(s.id)) ?latest[s.id] else s,
-        ];
-        selected.removeWhere(
-          (id) => ids.contains(id) && !latest.containsKey(id),
-        );
-      });
+      _applySnapshot(ids, await widget.app.diagnostics.sessions(ids: ids));
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -202,7 +201,11 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
 
   Future<void> _export() async {
     _beginAction();
-    final result = await widget.app.exportLog(sessionIds: Set.of(selected));
+    final ids = Set.of(selected);
+    final result = await widget.app.diagnostics.exportLog(
+      sessionIds: ids,
+      onInvalidSelection: (snapshot) => _applySnapshot(ids, snapshot),
+    );
     if (!mounted) return;
     if (result == null || result.failed) {
       setState(() {
