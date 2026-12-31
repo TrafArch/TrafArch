@@ -514,6 +514,7 @@ class CommonUnitTu {
     final blob = await _readWholeRecordFile(_processCycleFileSfi, out);
     var nextRecord = 1;
     List<int>? firstData;
+    List<int>? previousShort;
     final unconfirmed = <TUnionProcessRecord>[];
     if (blob != null) {
       final split = _splitCycleRecords(blob.raw);
@@ -544,14 +545,19 @@ class CommonUnitTu {
         final data = _recordData(await _readRecord(_processCycleFileSfi, i));
         if (data == null || data.isEmpty) break;
         final payload = _singleCyclePayload(data);
-        if (payload == null) {
-          // A malformed or multi-record response does not prove a single
-          // physical slot. Retain it for diagnostics and stop this scan.
+        if (payload == null || payload.length < _cycleRecordSize) {
           out.add(
             _cycleRecord(i, data, null, reliable: false, suffix: '（响应长度异常）'),
           );
-          break;
+          // A short value occupies this P1 only. Stop on unframed or multiple
+          // records, or a chip returning the same short reply for every P1.
+          if (payload == null) break;
+          transactionIssue ??= 'TU 0x1E 第 $i 槽未取得完整循环记录';
+          if (previousShort != null && bytesEqual(previousShort, data)) break;
+          previousShort = data;
+          continue;
         }
+        previousShort = null;
         if (isPaddingOnly(payload)) continue;
         final confirmed = unconfirmed.indexWhere((bulk) {
           final body = _singleCyclePayload(bulk.raw);
@@ -595,15 +601,20 @@ class CommonUnitTu {
     trip: trip,
   );
 
+  /// Keeps a short slot distinct from an ambiguous or oversized response.
+  /// Only a full 48-byte payload can confirm a candidate or produce a trip.
   static List<int>? _singleCyclePayload(List<int> data) {
     for (var depth = 0; depth <= 3; depth++) {
       if (data.isEmpty) return null;
       if (data.first != 0x70) {
-        return data.length == _cycleRecordSize ? data : null;
+        return data.length <= _cycleRecordSize ? data : null;
       }
       final info = TUnionCodec.recordTemplateAt(data, 0);
       if (info == null) return null;
       final (header, length) = info;
+      if (length == _cycleRecordSize && header + length > data.length) {
+        return data.sublist(header);
+      }
       if (header + length != data.length) return null;
       data = data.sublist(header);
     }

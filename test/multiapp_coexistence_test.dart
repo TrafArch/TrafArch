@@ -1573,6 +1573,49 @@ void main() {
     }
   });
 
+  test('TU 0x1E 逐槽短读保留残片并继续读取下一槽的完整扣款', () async {
+    final clipped = cycleRecord('40').substring(0, 94);
+    final good = cycleRecord('41');
+    for (final short in ['01', clipped, '702F$clipped', '7030$clipped']) {
+      final link = _ChipLink(cashPresent: true);
+      final scan = await link.tuFiles({
+        '00B201F400': short,
+        '00B202F400': good,
+        '00B203F400': good,
+      }).scan();
+      final card = scan.result!.parsedCard;
+      final rows = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+      expect(rows.map((r) => r.recordNumber), [1, 2]);
+      expect(toHex(rows.first.raw), short);
+      expect(rows.first.trip, isNull);
+      expect(rows.first.recordNumberIsReliable, isFalse);
+      expect(rows.last.trip?.rawHex, good);
+      expect(rows.last.trip?.amountFen, 500);
+      expect(rows.last.recordNumberIsReliable, isTrue);
+      final tu = scan.applications.singleApp('tu');
+      expect(tu.state, ApplicationProbeState.partial);
+      expect(tu.notes.join(), contains('0x1E 第 1 槽'));
+      expect(scan.applications.last.recordCount, 1);
+      expect(link.sent, isNot(contains('00B204F400')));
+    }
+  });
+
+  test('TU 0x1E 逐槽重复短响应或多笔合装时停止，避免反复试读', () async {
+    final good = cycleRecord('41');
+    for (final (data, count) in [('0102', 2), ('$good$good', 1)]) {
+      final link = _ChipLink();
+      final scan = await link.tuFiles({
+        '00B201F400': data,
+        '00B202F400': data,
+        '00B203F400': good,
+      }).scan();
+      final rows = scan.result!.parsedCard.transitProcessRecords;
+      expect(rows.where((r) => r.trip != null), isEmpty);
+      expect(rows.where((r) => r.sfi == 0x1E), hasLength(count));
+      expect(link.sent, isNot(contains('00B203F400')));
+    }
+  });
+
   test('TU 0x1E 单个模板长度异常时仍保留两侧的完整扣款', () async {
     final good = cycleRecord('41');
     final next = cycleRecord('42');
