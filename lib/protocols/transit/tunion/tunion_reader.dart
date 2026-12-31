@@ -644,11 +644,16 @@ class CommonUnitTu {
         final records = _splitCycleRecords(
           blob.sublist(start, truncated ? blob.length : end),
           depth: depth + 1,
-          keepPrefix: truncated,
+          // A complete nested envelope can still contain a malformed child.
+          // Never truncate a complete flat value to a multiple of 48 bytes.
+          keepPrefix: truncated || (keepPrefix && blob[start] == 0x70),
         );
         if (records == null) {
+          if (!keepPrefix) return null;
           if (truncated) break;
-          return null;
+          // A valid TLV boundary isolates this bad child from its siblings.
+          pos = end;
+          continue;
         }
         for (final record in records) {
           out.add(

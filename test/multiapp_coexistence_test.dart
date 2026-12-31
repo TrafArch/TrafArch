@@ -1573,6 +1573,30 @@ void main() {
     }
   });
 
+  test('TU 0x1E 单个模板长度异常时仍保留两侧的完整扣款', () async {
+    final good = cycleRecord('41');
+    final next = cycleRecord('42');
+    final last = cycleRecord('43');
+    for (final bad in ['702F${next.substring(0, 94)}', '7031${next}00']) {
+      final body = '7030$good${bad}7030$last';
+      for (final raw in [body, '7081${hexByte(body.length ~/ 2)}$body']) {
+        for (final retry in [false, true]) {
+          final card = await probeCycleFile(
+            raw,
+            slots: retry ? [good, last] : [],
+          );
+          final rows = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+          final charges = rows.where((r) => r.trip != null);
+          expect(charges.map((r) => r.trip!.rawHex), [good, last]);
+          expect(charges.map((r) => r.trip!.amountFen), [500, 500]);
+          expect(charges.map((r) => r.recordNumberIsReliable), [retry, retry]);
+          final bulk = rows.singleWhere((r) => r.recordNumber == 0);
+          expect(toHex(bulk.raw), raw);
+        }
+      }
+    }
+  });
+
   test('TU 0x1E 连续模板时钟全部无效时保留整份原文', () async {
     final raw = '7030${cycleRecord('99')}7030${cycleRecord('97')}';
     final card = await probeCycleFile(raw);
