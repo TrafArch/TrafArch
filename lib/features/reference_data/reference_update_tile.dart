@@ -1,7 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderParagraph;
 
 import 'application/reference_update_coordinator.dart';
 
@@ -152,11 +153,29 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile>
       if (box is! RenderBox || !box.attached || !box.hasSize) return;
       final viewport = RenderAbstractViewport.maybeOf(box);
       if (viewport != null) {
-        final bounds = MatrixUtils.transformRect(
-          box.getTransformTo(viewport),
-          box.paintBounds,
-        );
-        if (!bounds.isFinite || !bounds.overlaps(viewport.paintBounds)) return;
+        final transform = box.getTransformTo(viewport);
+        final bounds = MatrixUtils.transformRect(transform, box.paintBounds);
+        final visible = viewport.paintBounds;
+        if (!bounds.isFinite || !bounds.overlaps(visible)) return;
+        // The outer edge of a paragraph can enter the viewport while all
+        // glyphs are clipped. Wait for a readable line, even at large scales.
+        if (box is RenderParagraph &&
+            (bounds.top < visible.top || bounds.bottom > visible.bottom)) {
+          final lines = box.getBoxesForSelection(
+            TextSelection(
+              baseOffset: 0,
+              extentOffset: box.text.toPlainText().length,
+            ),
+          );
+          if (!lines.any((line) {
+            final rect = MatrixUtils.transformRect(transform, line.toRect());
+            return !rect.isEmpty &&
+                rect.top >= visible.top &&
+                rect.bottom <= visible.bottom;
+          })) {
+            return;
+          }
+        }
       }
       _manualOwner = null;
       _pendingDisplay = null;
