@@ -835,8 +835,22 @@ class CardRepository {
               'confirmed', e.value -> '$.confirmed', 'cardNumber', e.value -> '$.cardNumber',
               'balanceFen', CASE WHEN json_extract(e.value, '$.appId') IN ('tft','tu')
                 THEN e.value -> '$.balanceFen' END,
+              -- Count decoded transactions (including credits), never SELECT
+              -- or other physical frames. Keep the records out of the preview.
+              'recordCount', CASE WHEN json_extract(e.value, '$.appId')='tft' THEN
+                CASE WHEN json_type(e.value, '$.recordCount')='integer'
+                          AND json_extract(e.value, '$.recordCount')>0
+                  THEN e.value -> '$.recordCount'
+                  WHEN json_extract(e.value, '$.payload.kind')='read_result'
+                       AND json_type(e.value, '$.payload.records')='array'
+                  THEN (SELECT count(*) FROM json_each(e.value,'$.payload.records') r
+                        WHERE r.type='object' AND json_type(r.value, '$.type')='integer'
+                          AND json_extract(r.value, '$.type')=2)
+                END END,
               'payload', CASE WHEN json_extract(e.value, '$.appId')='tft' THEN json_object(
                 'kind', e.value -> '$.payload.kind',
+                'cardNumber', e.value -> '$.payload.cardNumber',
+                'displayCardNumber', e.value -> '$.payload.displayCardNumber',
                 'balanceFen', e.value -> '$.payload.balanceFen',
                 'currencyCode', e.value -> '$.payload.currencyCode',
                 'observations', json_object(

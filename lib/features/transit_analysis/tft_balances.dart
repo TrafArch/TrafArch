@@ -30,17 +30,29 @@ class TftBalances {
         .singleOrNull;
     final payload = local.payload;
     final wallet = payload is ReadResult ? payload : null;
-    final currency = wallet?.info.currencyCode;
+    final info = wallet?.info;
+    final currency = info?.currencyCode;
+    final localFen = local.balanceFen ?? info?.observedBalance;
+    final months = wallet?.extras.slots['tft.monthlyCounts'];
+    // SELECT alone is still useful probe evidence. It must not replace a
+    // different wallet when nothing was observed in the TFT application.
+    final hasObservation =
+        localFen != null ||
+        local.cardNumber?.trim().isNotEmpty == true ||
+        info?.cardNumber.isNotEmpty == true ||
+        info?.displayCardNumber?.isNotEmpty == true ||
+        local.recordCount > 0 ||
+        wallet?.records.any((record) => record.type == 2) == true ||
+        (months is Map && months.isNotEmpty);
+    if (!hasObservation &&
+        applications.any((app) => app.confirmed && app.appId != 'tft')) {
+      return null;
+    }
     return TftBalances(
       kind: tu == null ? TftCardKind.standalone : TftCardKind.tunion,
       tuFen: tu?.balanceFen,
-      localFen: currency == null || currency == 'CNY'
-          ? local.balanceFen ?? wallet?.info.observedBalance
-          : null,
-      remainingTrips: _tripsAtRead(
-        wallet?.extras.slots['tft.monthlyCounts'],
-        readAt,
-      ),
+      localFen: currency == null || currency == 'CNY' ? localFen : null,
+      remainingTrips: _tripsAtRead(months, readAt),
     );
   }
 

@@ -2931,6 +2931,99 @@ void main() {
     });
   }
 
+  testWidgets('天府通只选中空目录时，不能遮住同次已读取的主钱包余额', (tester) async {
+    final reader = _TftReader.partial(_CardKind.cu, _TftFragment.empty);
+    final db = testDatabase();
+    final store = MemorySettingsStore();
+    final fixture = await _showGallery(
+      tester,
+      database: db,
+      settingsStore: store,
+      reader: reader,
+    );
+    await _read(tester, '开始读取', saveNew: true);
+    final app = fixture.app;
+    final tft = app.applications.singleWhere((a) => a.appId == 'tft');
+    expect(tft.confirmed, isTrue);
+    expect(tft.balanceFen, isNull);
+    expect(app.parsedCard!.parserId, CardParserIds.cityUnion);
+    expect(app.parsedCard!.primaryBalanceFen, 10000);
+    expect(find.text('100.00'), findsOneWidget);
+    await app.settings.setTftBalanceSource(
+      TftCardKind.standalone,
+      TftBalanceSource.busPass,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('100.00'), findsOneWidget);
+    await tester.openTransitData();
+    _expectLabels(['城市一卡通钱包', '¥100.00'], findsWidgets);
+    final saved = (await tester.savedCards(fixture.repository))!.single;
+    await _awaitStoredView(tester, db, saved.id);
+    await _unmount(tester);
+
+    final cold = await _showGallery(tester, database: db, settingsStore: store);
+    await tester.openLoadedWallet();
+    expect(find.text('100.00'), findsWidgets);
+    await tester.tapKeyAndLoad(ValueKey('wallet-card-${saved.id}'));
+    expect(find.text('100.00'), findsWidgets);
+    expect(cold.native.discoveries, 0);
+    await _unmount(tester);
+  });
+
+  for (final (fragment, legacy, label) in [
+    (_TftFragment.credit, false, '充值流水'),
+    (_TftFragment.credit, true, '未记条数的充值流水'),
+    (_TftFragment.zeroPass, false, '当月零次'),
+  ]) {
+    test('天府通只有$label时，实读和卡包摘要都保留钱包来源', () async {
+      final reader = _TftReader.partial(_CardKind.tu, fragment);
+      final app = _Fixture(reader: reader).app;
+      addTearDown(app.dispose);
+      await app.init();
+      await app.scanOnceForGallery();
+      final capture = app.pendingCardSave!;
+      final tft = app.applications.singleWhere((a) => a.appId == 'tft');
+      final credit = fragment == _TftFragment.credit;
+      expect(tft.cardNumber, isNull);
+      expect(tft.balanceFen, isNull);
+      expect(tft.recordCount, credit ? 1 : 0);
+      if (credit) expect(tft.trips.single.balanceDelta, 1000);
+
+      void check(List<ApplicationEvidence> apps) {
+        final values = TftBalances.fromApplications(apps, reader.readAt)!;
+        expect(values.kind, TftCardKind.tunion);
+        expect(values.tuFen, 10000);
+        expect(values.localFen, isNull);
+        expect(values.remainingTrips, credit ? null : 0);
+      }
+
+      check(app.applications);
+      final snapshot = jsonDecode(capture.sessionDataJson!) as Map;
+      final evidence = snapshot['applicationEvidence'] as List;
+      if (legacy) {
+        final local = evidence.whereType<Map>().singleWhere(
+          (a) => a['appId'] == 'tft',
+        );
+        local.remove('recordCount');
+      }
+      check(ApplicationEvidence.parseList(evidence));
+      final repo = app.cardRepository;
+      await repo.saveIdentity(
+        fingerprint: capture.fingerprint,
+        identity: capture.identity,
+        sessionDataJson: jsonEncode(snapshot),
+        readAt: reader.readAt,
+      );
+      final saved = (await repo.getAllCards()).single;
+      final preview = (await repo.walletPreview(saved.id))!;
+      check(
+        ApplicationEvidence.parseList(
+          preview.card.sessionSnapshot!.extensions['applicationEvidence'],
+        ),
+      );
+    });
+  }
+
   testWidgets('天府通仅有逐应用记录时，恢复现场的专家页与卡面使用相同的余额币种', (tester) async {
     final app = await recoverWallet(tester, _TftReader(withTu: true), '100.00');
     final capture = app.recoveredCapture!;
@@ -12155,10 +12248,17 @@ class _GatedProgressReader extends _Reader {
   }
 }
 
-class _TftReader extends _Reader {
-  _TftReader({required this.withTu}) : super(_CardKind.tu);
+enum _TftFragment { empty, credit, zeroPass }
 
-  final bool withTu;
+class _TftReader extends _Reader {
+  _TftReader({required bool withTu})
+    : fragment = null,
+      standardWallet = withTu,
+      super(_CardKind.tu);
+  _TftReader.partial(super.kind, this.fragment) : standardWallet = true;
+
+  final bool standardWallet;
+  final _TftFragment? fragment;
   String? _directory;
 
   @override
@@ -12173,7 +12273,20 @@ class _TftReader extends _Reader {
       }
       if (_directory != null) return _Reader._ok([]);
     }
-    if (_directory == null) return withTu ? super._apdu(frame) : [0x6A, 0x82];
+    if (_directory == null) {
+      return standardWallet ? super._apdu(frame) : [0x6A, 0x82];
+    }
+    if (fragment != null) {
+      return switch ((fragment, _directory, toHex(frame))) {
+        (_TftFragment.credit, 'TFT', '00B201C417') => _Reader._ok(
+          _Reader._transaction.toList()..[9] = 2,
+        ),
+        (_TftFragment.zeroPass, '1002', '00B09A0030') => _Reader._ok(
+          List.filled(48, 0)..setRange(40, 44, [0x20, 0x26, 0, 0]),
+        ),
+        _ => [0x6A, 0x83],
+      };
+    }
     return switch ((_directory, toHex(frame))) {
       ('TFT', '00B095001E') => _Reader._ok(
         fromHex('0123610089ABCDEF00009876543210112233445520200101202911300000'),
