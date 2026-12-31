@@ -561,7 +561,9 @@ class GalleryController extends ChangeNotifier {
 
   void navigate(GalleryPage target) {
     if (target == page) return;
-    if (target == GalleryPage.qr) cancelRead();
+    // Live navigation already releases the radio before opening QR. Only
+    // the simulation needs its pending read timer cancelled here.
+    if (target == GalleryPage.qr && live == null) cancelRead();
     if (target.index < 5) {
       _history.clear();
     } else {

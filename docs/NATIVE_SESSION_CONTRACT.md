@@ -474,6 +474,8 @@ warm-up have been removed.
 Both UI shells use a shared acquisition owner. Before opening the camera or
 photo picker it awaits the ordinary and Octopus NFC close acknowledgements;
 NFC cannot restart while acquisition or camera teardown is pending. The
+QR page and acquisition owner preserve local card processing and saving
+when the NFC session has already acknowledged a successful close. The
 scanner serializes camera start/stop around permission and foreground changes.
 The scanner uses the root navigator so a rail selection cannot bypass its
 close confirmation. The QR result page itself keeps ordinary navigation.

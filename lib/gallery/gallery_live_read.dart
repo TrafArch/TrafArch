@@ -1931,7 +1931,7 @@ class _GalleryLiveRead extends ChangeNotifier
     try {
       if (_closing) {
         await app.stop();
-      } else {
+      } else if (!app.finishingReadLocally) {
         await cancel();
       }
       if (_disposed || leftHome || !_hostVisible) return true;

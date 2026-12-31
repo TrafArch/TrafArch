@@ -56,6 +56,7 @@ import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
+import 'package:transit_card_analyzer/platform/qr/qr_image_picker.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
@@ -665,7 +666,7 @@ void main() {
       );
     }
 
-    for (final action in ['切页', '弹窗遮挡']) {
+    for (final action in ['切页', '弹窗遮挡', '进入扫码页', '从相册导入']) {
       testWidgets('首页本地整理时$action，返回后仍可保存已读完的卡片', (tester) async {
         final reader = _ForegroundReader();
         final app = (await startForegroundRead(tester, reader)).app;
@@ -680,8 +681,27 @@ void main() {
         expect(reader.closes, 1);
         if (action == '切页') {
           await tester.tap(find.byKey(const ValueKey('nav-trips')));
-        } else {
+        } else if (action == '弹窗遮挡') {
           coverHome(tester);
+        } else {
+          await tester.tapAndPump(find.byTooltip('扫码'), advanceMs: 400);
+          expect(tester.gallery.page, GalleryPage.qr);
+          if (action == '从相册导入') {
+            final messenger = tester.binding.defaultBinaryMessenger;
+            var picks = 0;
+            messenger.setMockMethodCallHandler(qrImagePickerChannel, (_) async {
+              picks++;
+              return null;
+            });
+            addTearDown(
+              () => messenger.setMockMethodCallHandler(
+                qrImagePickerChannel,
+                null,
+              ),
+            );
+            await tester.tapAndPump(find.text('从相册导入'));
+            expect(picks, 1);
+          }
         }
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
@@ -694,9 +714,14 @@ void main() {
           expect(c.trips, isNotEmpty);
           await _navigate(tester, 'home');
         } else {
-          expect(find.text('其他操作'), findsOneWidget);
+          if (action == '弹窗遮挡') {
+            expect(find.text('其他操作'), findsOneWidget);
+          } else {
+            expect(tester.gallery.page, GalleryPage.qr);
+          }
           await tester.popAndSettle();
         }
+        expect(reader.closes, 1);
         expect(reader.armed, isFalse);
         expect(find.text('保存到卡包'), findsOneWidget);
         await _unmount(tester);

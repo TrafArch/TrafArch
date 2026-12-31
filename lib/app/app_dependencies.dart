@@ -901,7 +901,9 @@ class AppDependencies extends OwnedNotifier {
     bool isCurrent() => !disposed && revision == _qrAcquisitionRevision;
     notifyListeners();
     try {
-      await stop();
+      // Local processing starts only after a confirmed NFC close. Cancelling
+      // it here would discard the card when the camera or picker opens.
+      if (!finishingReadLocally) await stop();
       if (_killPreparation case final preparing?) await preparing;
       if (!isCurrent() || nfcReleaseFailed) return false;
       await acquire(isCurrent);
