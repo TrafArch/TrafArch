@@ -394,6 +394,7 @@ class ReferenceUpdates {
             (await crypto.sha256.bind(File(path).openRead()).first).toString(),
       );
       if (actual != digest) return false;
+      ReferencePackage.requireUnchanged(File(path), stat);
       _verifiedFiles[protocol] = stamp;
       return true;
     } on FileSystemException {
@@ -465,9 +466,33 @@ class ReferenceUpdates {
         if (utf8.encode(record).length > 256 * 1024) {
           throw const FormatException('Reference record too large');
         }
+        final digest = spec['sha256'];
+        if (digest is! String || !_digest.hasMatch(digest)) {
+          throw const FormatException('Invalid reference digest');
+        }
         final temporary = File('${directory.path}/$protocol.pending');
-        await temporary.writeAsString(record, flush: true);
-        await temporary.rename(target);
+        try {
+          await temporary.writeAsString(record, flush: true);
+          // The live candidate owns a separate SQLite copy. Its download can
+          // disappear while loading peers or waiting for this commit lock.
+          // Only switch the cold-start pointer to a usable original.
+          if (!await _payloadAvailable(
+            directory,
+            protocol,
+            digest,
+            spec['bytes'],
+          )) {
+            throw const FormatException('Reference payload unavailable');
+          }
+          await temporary.rename(target);
+        } catch (_) {
+          try {
+            await temporary.delete();
+          } on FileSystemException {
+            // The old record stays active. A later attempt rewrites pending.
+          }
+          rethrow;
+        }
         active[protocol] = spec;
         _activeRevisions[protocol] = revision;
       } finally {

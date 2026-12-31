@@ -406,6 +406,51 @@ void main() {
     });
   }
 
+  for (final large in [false, true]) {
+    test('站点库交接期间下载原件丢失或损坏，保留冷启动可用的旧版 large=$large', () async {
+      final assets = _InterruptedAssets();
+      final controller = testReferences(assets);
+      await installStations(controller, 'CU', 7, cu);
+      final previous = controller.knowledge;
+      final record = await installed('CU.json').readAsString();
+      final next = large ? largeCu() : cuFixture(view: CuView.labels);
+      final payload = installedPayload(next);
+      var interrupted = false;
+      assets.onLoad = () {
+        if (interrupted || !payload.existsSync()) return;
+        if (large) {
+          final damaged = Uint8List.fromList(next)..[next.length - 1] ^= 1;
+          payload.writeAsBytesSync(damaged, flush: true);
+        } else {
+          payload.deleteSync();
+        }
+        interrupted = true;
+      };
+      await expectLater(
+        installStations(controller, 'CU', 8, next),
+        throwsFormatException,
+      );
+      expect(interrupted, isTrue);
+      expect(controller.knowledge, same(previous));
+      expect(await installed('CU.json').readAsString(), record);
+      expect(await installed('CU.pending').exists(), isFalse);
+      final restarted = testReferences(MissingTestAssets());
+      expectCached(
+        await restarted.cachedStationReference('CU'),
+        7,
+        fixtureHash(cu),
+        available: true,
+      );
+      await installStations(controller, 'CU', 8, next);
+      expectCached(
+        await controller.cachedStationReference('CU'),
+        8,
+        fixtureHash(next),
+        available: true,
+      );
+    });
+  }
+
   test('大包热更新校验实际写入的临时文件，等长替换不进入安装目录', () async {
     final large = largeCu();
     final hash = fixtureHash(large);
