@@ -433,6 +433,8 @@ flowchart TD
 
 反馈问卷、EULA 和隐私政策使用 `FeedbackBrowser` 的独立 `transit_card_analyzer/browser` 通道。主界面经 `AppDependencies → SettingsController` 调用，首次确认弹窗直接复用同一浏览器实现，无需启动业务依赖。原生先通过 `CustomTabsClient.getPackageName(activity, null)` 检测已安装浏览器的 Custom Tabs 支持，不限制包名；有提供方则显式指定该包打开 Custom Tab，没有提供方或启动失败则用 `ACTION_VIEW` 交给默认浏览器直接打开原网址（未设置默认浏览器时由系统选择）。通道返回提供方包名或 `default_browser` 表示打开成功，仅两种方式均失败时返回 null，由 Dart 复制链接并提示。QQ 群入口经 `AppDependencies → SettingsController` 使用 `url_launcher` 的外部应用模式，优先以 `mqqapi://card/show_pslcard` 打开指定群资料页；启动失败时改用原 HTTPS 邀请页，两种方式均失败则提示用户复制群号搜索。
 
+浏览器回退复制仅在剪贴板确认写入后返回 `copiedToClipboard: true`。复制也失败时，`FeedbackBrowserException` 提供可重试的提示，不传递平台异常原文。贡献者和许可详情弹层由当前路由通过顶部提示反馈失败。
+
 ## 采集和取消
 
 Android 实卡界面由 `_GalleryLiveRead` 根据前台状态、导航、弹层及写入流程调度 `AppDependencies.waitForTag`。首页点按读取入口后进入等卡状态，离开首页或取消时退出。正式版已停用非首页持续等卡，旧偏好不参与运行。新卡确认、导入、卡片编辑与相机获取期间暂停。等卡单独占用物理会话，收到标签后沿用同一 ID 进入 `ScanController.scanOnce` 的逐应用探测、日志和关闭流程。完成后下一次读取需再次点按。[前台监听条件](../lib/gallery/gallery_foreground_read.dart) · [应用选择与 APDU](APDU.md)

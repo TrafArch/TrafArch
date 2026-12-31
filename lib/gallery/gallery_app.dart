@@ -978,19 +978,27 @@ class _GalleryViewState extends State<_GalleryView>
           // 无可用浏览器时以气泡提示链接已复制。
           _toast(error.message, type: GalleryFeedbackType.info);
         } else {
-          setState(() => _linkError = error.message);
+          _showContactError(error.message);
         }
       }
     } catch (_) {
       if (_ownsPageAction(revision)) {
-        setState(
-          () => _linkError = email
-              ? '无法打开邮件应用，请安装或启用邮件应用。'
-              : '无法打开页面，请安装或启用浏览器后重试。',
+        _showContactError(
+          email ? '无法打开邮件应用，请安装或启用邮件应用。' : '无法打开页面，请安装或启用浏览器后重试。',
         );
       }
     } finally {
       if (mounted) setState(() => _openingLink = null);
+    }
+  }
+
+  void _showContactError(String message) {
+    // Contact pages have an inline error panel. Sheets own a separate route
+    // and cannot display an error written to the page behind them.
+    if (_entry.overlay != null) {
+      _toast(message, type: GalleryFeedbackType.error);
+    } else {
+      setState(() => _linkError = message);
     }
   }
 

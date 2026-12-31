@@ -5,8 +5,8 @@ import 'package:flutter/services.dart';
 /// 原生层不再固定浏览器包名：任何提供 Custom Tabs 服务的浏览器（Edge、Chrome、
 /// Firefox Beta/Nightly、Brave、Vivaldi、Kiwi、三星互联网等）都可以打开。
 /// Custom Tabs 不可用或启动失败时改用默认浏览器；两种方式都无法打开时，
-/// 链接会自动复制到剪贴板，并抛出
-/// [FeedbackBrowserException] （`copiedToClipboard == true`）供界面提示用户。
+/// 尝试复制链接并抛出 [FeedbackBrowserException] 供界面提示用户。
+/// 仅在剪贴板写入成功后才标记 `copiedToClipboard`。
 abstract interface class FeedbackBrowser {
   Future<void> open(Uri url);
 }
@@ -49,7 +49,11 @@ class MethodChannelFeedbackBrowser implements FeedbackBrowser {
       if (error.code == 'INVALID_URL') throw _invalid;
     }
     // Custom Tabs 和默认浏览器均无法打开：复制链接并提示用户手动打开。
-    await Clipboard.setData(ClipboardData(text: url.toString()));
+    try {
+      await Clipboard.setData(ClipboardData(text: url.toString()));
+    } catch (_) {
+      throw const FeedbackBrowserException('无法打开页面，也未能复制链接，请重试。');
+    }
     throw const FeedbackBrowserException(
       '链接已复制到剪贴板，请前往浏览器打开',
       copiedToClipboard: true,
