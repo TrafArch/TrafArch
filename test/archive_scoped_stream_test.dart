@@ -9,6 +9,7 @@ import 'package:transit_card_analyzer/features/archive/application/tu_reader_car
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/archive_display_index.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_balance.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
@@ -327,6 +328,66 @@ void main() {
       (await repository.getArchiveRows(id)).card!.sessionDataJson,
       payload,
     );
+  });
+
+  test('未建索引的旧八达通卡包和详情只从本卡唯一有效的 0117 块还原含额度金额', () async {
+    final block = {
+      'label': '0117 / 0',
+      'bytes': [0, 0, 1, 0x5e, ...List.filled(12, 0)],
+    };
+    final blank = {...block, 'bytes': List.filled(16, 0)};
+    final failed = {...block, 'error': 'failed'};
+    int? inclusive(SavedCard card) => archivedOctopusInclusiveBalanceMinor(
+      card,
+      CardSessionSnapshot.decode(card.sessionDataJson!),
+    );
+    for (final (index, (otherCard, blocks, expected)) in [
+      (false, [block], 3500),
+      (true, [block], null),
+      (false, [block, block], null),
+      (false, [blank], null),
+      (false, [failed], null),
+      (false, [failed, block], 3500),
+    ].indexed) {
+      final id = 'legacy-octopus-$index';
+      final idm = '010101020304050$index';
+      final payload = CardSessionSnapshot(
+        context: const ArchiveContext(systemId: 'felica_octopus'),
+        extensions: {
+          'felicaSystems': {
+            '8008': {
+              'idm': otherCard ? '0101010203040599' : idm,
+              'rawBlocks': [
+                ...blocks,
+                {'label': 'unneeded-block'},
+              ],
+              'frames': ['unneeded-frame'],
+            },
+          },
+        },
+      ).encode();
+      final doc = _document(id, cardType: CardTypes.octopus);
+      await repository.importDocuments([
+        doc.copyWith(
+          card: doc.card.copyWith(
+            cardFingerprint: 'felica:octopus:idm:$idm',
+            sessionDataJson: Value(payload),
+          ),
+        ),
+      ]);
+      final saved = (await repository.getArchiveRows(id)).card!;
+      expect(inclusive(saved), expected);
+      read.values.clear();
+      read.selects = 0;
+      final preview = (await repository.walletPreview(id))!.card;
+      expect(inclusive(preview), expected);
+      expect(read.selects, 1);
+      expect(preview.sessionDataJson, isNot(contains('unneeded-')));
+      expect(
+        (await repository.getArchiveRows(id)).card!.sessionDataJson,
+        payload,
+      );
+    }
   });
 
   // These fixtures deliberately give several cards the same source ID.

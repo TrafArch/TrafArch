@@ -813,7 +813,10 @@ class CardRepository {
              json_object('format', j -> '$.octopusPurse.format',
                          'idm', j -> '$.octopusPurse.idm',
                          'raw', j -> '$.octopusPurse.raw') END,
-          'felicaSystems', CASE WHEN json_extract(j, '$.octopusPurse.raw') IN (0, 4294967295)
+          -- Older standalone Octopus captures have only the 0117 block.
+          -- Let the normal decoder verify its owner and the complete bytes.
+          'felicaSystems', CASE WHEN (json_extract(j, '$.octopusPurse.raw') IN (0, 4294967295)
+              OR (card_type='octopus' AND json_extract(j, '$.octopusPurse') IS NULL))
               AND json_type(j, '$.felicaSystems."8008".rawBlocks')='array' THEN
             json_object('8008', json_object(
               'idm', j -> '$.felicaSystems."8008".idm',
