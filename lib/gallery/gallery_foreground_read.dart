@@ -45,6 +45,11 @@ extension _ForegroundReading on _GalleryLiveRead {
       !_presentingUpdate &&
       app.nfcUnavailableMessage == null;
 
+  // A failed wait clears listening before its close acknowledgement.
+  // Suspending that guide must invalidate the old reply too.
+  bool get _hasPendingWait =>
+      app.scan.listening || (_guiding && app.scan.releasing);
+
   // Coalesce navigation, lifecycle and app notifications. In particular a
   // stop must settle before a resumed reader can claim a fresh session ID.
   void _scheduleListening() {
@@ -68,7 +73,7 @@ extension _ForegroundReading on _GalleryLiveRead {
           _endGuide();
           _refreshReadUi();
         }
-        if (app.scan.listening) unawaited(_stopWaiting());
+        if (_hasPendingWait) unawaited(_stopWaiting());
         if (!_hostVisible && _needsNfcSession) {
           unawaited(cancel());
         }
