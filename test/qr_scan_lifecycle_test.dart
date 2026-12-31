@@ -194,6 +194,46 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('旋转到横屏后取景框避开扫码提示和多行识别失败提示', (tester) async {
+    final (frames, _) = _streamingCamera(ready: true);
+    tester.useGallerySize(const Size(360, 800));
+    await tester.mountAndSettle(const MaterialApp(home: QrScanPage()));
+    final frame = find.byKey(const ValueKey('qr-scan-frame'));
+    void checkFrame(Finder message) {
+      final box = tester.getRect(frame);
+      final hint = tester.getRect(message);
+      expect(box.width, greaterThan(100));
+      expect(box.height, box.width);
+      expect(
+        box.top,
+        greaterThanOrEqualTo(tester.getTopLeft(find.byType(MobileScanner)).dy),
+      );
+      expect(box.bottom, lessThanOrEqualTo(hint.top - 8));
+    }
+
+    checkFrame(find.text('将乘车码二维码对准取景框'));
+    expect(
+      tester.getCenter(frame),
+      tester.getCenter(find.byType(MobileScanner)),
+    );
+    tester.view.physicalSize = const Size(800, 360);
+    const inset = FakeViewPadding(top: 24, left: 40, right: 48);
+    tester.view.viewPadding = inset;
+    tester.view.padding = inset;
+    await tester.pumpAndSettle();
+    checkFrame(find.text('将乘车码二维码对准取景框'));
+
+    tester.view.physicalSize = const Size(680, 360);
+    tester.useGalleryTextScale(2);
+    frames.addError(const MobileScannerBarcodeException('frame'));
+    await tester.pumpAndSettle();
+    final warning = find.textContaining('画面识别失败');
+    expect(tester.getSize(warning).height, greaterThan(40));
+    checkFrame(warning);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
   testWidgets('亮色扫码预览在手势条和横屏导航键下平滑变暗，旋转后不留底边', (tester) async {
     _installCamera();
     tester.useGallerySize(const Size(360, 784));
