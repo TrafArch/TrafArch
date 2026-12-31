@@ -730,6 +730,14 @@ class _GalleryPopupRoute extends PopupRoute<void>
 
   @override
   bool didPop(void result) {
+    // The barrier and Escape call Navigator.maybePop directly. Consume an
+    // inner step before Navigator removes and recreates the letter's page.
+    if (_letterInner &&
+        configuration.controller.navigationStack.last.id ==
+            configuration.entry.id) {
+      configuration.controller.back();
+      return false;
+    }
     final popped = super.didPop(result);
     // Predictive back can reach the endpoint before the route actually pops.
     if (popped && animation!.isDismissed) _releaseTripSource?.call();

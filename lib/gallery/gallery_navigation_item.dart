@@ -15,6 +15,7 @@ class _GalleryBottomBar extends StatefulWidget {
     bool docked,
     GalleryTokens tokens,
     MediaQueryData media,
+    double bottomSpace,
     TextDirection direction,
   })
   inputs;

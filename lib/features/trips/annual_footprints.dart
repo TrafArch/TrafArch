@@ -49,6 +49,13 @@ class AnnualFootprintPlace {
   final String? subtitle;
 }
 
+final _cityPlaceholder = RegExp(r'^(?:地区\s+[A-Za-z0-9]+|[A-Za-z0-9:_-]+)$');
+
+bool annualCityPlaceholder(String label) {
+  final text = label.trim();
+  return text.isEmpty || _cityPlaceholder.hasMatch(text);
+}
+
 class AnnualFootprintEndpoint {
   const AnnualFootprintEndpoint({this.city, this.station, this.line});
 
@@ -77,11 +84,19 @@ class AnnualFootprintTrip {
 }
 
 class AnnualFootprintRank {
-  AnnualFootprintRank._(this.place, this._latest, this._latestId, this.trips);
+  AnnualFootprintRank._(
+    this.place,
+    this._latest,
+    this._labelId,
+    this.trips, {
+    DateTime? labelTime,
+  }) : _labelTime = labelTime ?? _latest;
 
   final AnnualFootprintPlace place;
   final DateTime _latest;
-  final String _latestId;
+  // A subsequent visit can have the same code but no verified name.
+  final DateTime _labelTime;
+  final String _labelId;
   DateTime get latestDate =>
       DateTime.utc(_latest.year, _latest.month, _latest.day);
   final List<AnnualFootprintTrip> trips;
@@ -135,7 +150,7 @@ class AnnualFootprintYear {
         summaries.putIfAbsent(card.key, () => card.value);
       }
       for (final endpoint in row.endpoints) {
-        _addRank(cityRanks, endpoint.city, row);
+        _addRank(cityRanks, endpoint.city, row, city: true);
         _addRank(stationRanks, endpoint.station, row);
         _addRank(lineRanks, endpoint.line, row);
         if (endpoint.city case final city?) {
@@ -305,19 +320,31 @@ int _latestFirst(AnnualFootprintTrip a, AnnualFootprintTrip b) {
 }
 
 class _RankBuilder {
-  _RankBuilder(this.place);
+  _RankBuilder(this.place, this.labelSource);
 
-  final AnnualFootprintPlace place;
+  AnnualFootprintPlace place;
+  AnnualFootprintTrip labelSource;
   final visits = <String, AnnualFootprintTrip>{};
 }
 
 void _addRank(
   Map<String, _RankBuilder> table,
   AnnualFootprintPlace? place,
-  AnnualFootprintTrip trip,
-) {
+  AnnualFootprintTrip trip, {
+  bool city = false,
+}) {
   if (place == null) return;
-  (table[place.id] ??= _RankBuilder(place)).visits[trip.id] = trip;
+  final rank = table[place.id] ??= _RankBuilder(place, trip);
+  // Rides are newest first. Replace only a placeholder, including when
+  // the opposite end of this same ride has the verified name.
+  if (city &&
+      rank.place.label != place.label &&
+      annualCityPlaceholder(rank.place.label) &&
+      !annualCityPlaceholder(place.label)) {
+    rank.place = place;
+    rank.labelSource = trip;
+  }
+  rank.visits[trip.id] = trip;
 }
 
 List<AnnualFootprintRank> _rankings(Map<String, _RankBuilder> table) {
@@ -326,8 +353,9 @@ List<AnnualFootprintRank> _rankings(Map<String, _RankBuilder> table) {
       AnnualFootprintRank._(
         rank.place,
         rank.visits.values.first.clock.value,
-        rank.visits.keys.first,
+        rank.labelSource.id,
         List.unmodifiable(rank.visits.values),
+        labelTime: rank.labelSource.clock.value,
       ),
   ]);
 }

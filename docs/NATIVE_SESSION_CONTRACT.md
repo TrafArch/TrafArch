@@ -294,6 +294,9 @@ If power is lost after
 registration, pending discovery or exchange replies carry `NFC_DISABLED` with
 `details.sessionId`. The accepted session still goes through normal retirement
 and its ID-scoped close barrier.
+During an exchange, Dart treats this adapter shutdown as the end of the
+logical attempt. It keeps the original adapter error code and issues no
+companion discovery or UID recheck on behalf of the retired session.
 When foreground discovery fails after registration, stopping again joins the
 pending close even after the listening flag clears. Manual reads and QR acquisition
 wait for that reply. A failed release blocks both until a successful retry.
@@ -474,6 +477,8 @@ warm-up have been removed.
 Both UI shells use a shared acquisition owner. Before opening the camera or
 photo picker it awaits the ordinary and Octopus NFC close acknowledgements;
 NFC cannot restart while acquisition or camera teardown is pending. The
+QR page and acquisition owner preserve local card processing and saving
+when the NFC session has already acknowledged a successful close. The
 scanner serializes camera start/stop around permission and foreground changes.
 The scanner uses the root navigator so a rail selection cannot bypass its
 close confirmation. The QR result page itself keeps ordinary navigation.

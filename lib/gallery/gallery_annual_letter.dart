@@ -796,7 +796,7 @@ extension _GalleryAnnualLetter on _GalleryViewState {
       tokens: t,
       reduceMotion: _reduceMotion,
       layout: _GalleryModalLayout.resolve(context, GalleryOverlay.annualLetter),
-      onClose: c.back,
+      onClose: c.closeAnnualLetter,
     );
   }
 }
@@ -847,17 +847,25 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
       value: widget.reduceMotion ? 0.5 : 0,
     );
     if (!widget.reduceMotion) _train.forward();
-    _nickname.text = _c.annualLetterNickname;
+    final controller = _c;
+    _nickname.text = controller.annualLetterNickname;
     _nicknameFocus.addListener(() {
-      if (!_nicknameFocus.hasFocus && _c.annualLetterNicknameEditing) {
-        _c.update(() => _c.annualLetterNicknameEditing = false);
+      final editing = _nicknameFocus.hasFocus;
+      if (controller.overlay != GalleryOverlay.annualLetter ||
+          !controller.annualLetterCardMode ||
+          controller.annualLetterNicknameEditing == editing) {
+        return;
       }
+      controller.update(() => controller.annualLetterNicknameEditing = editing);
     });
   }
 
   @override
   void didUpdateWidget(_AnnualLetterSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_nicknameFocus.hasFocus && !_c.annualLetterNicknameEditing) {
+      _nicknameFocus.unfocus();
+    }
     if (widget.reduceMotion != oldWidget.reduceMotion) {
       _train.stop();
       _train.value = widget.reduceMotion ? 0.5 : 1;
@@ -959,12 +967,15 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     }
   }
 
-  Widget _exportActions(BuildContext context, BoxConstraints constraints) {
-    final enabled =
-        _exporting == null && _art != null && _nicknameError == null;
+  bool _stackExportActions(BuildContext context, double width) {
     final font = Theme.of(context).textTheme.labelLarge?.fontSize ?? 14;
     final scaled = MediaQuery.textScalerOf(context).scale(font);
-    final stack = constraints.maxWidth < 2 * (52 + 5 * scaled) + 12;
+    return width < 2 * (52 + 5 * scaled) + 12;
+  }
+
+  Widget _exportActions(bool stack) {
+    final enabled =
+        _exporting == null && _art != null && _nicknameError == null;
     final style = FilledButton.styleFrom(
       minimumSize: const Size(0, 48),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1039,7 +1050,10 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
                 if (card)
                   IconButton(
                     tooltip: '返回来信',
-                    onPressed: widget.onClose,
+                    onPressed: () {
+                      _nicknameFocus.unfocus();
+                      _c.exitAnnualLetterCard();
+                    },
                     icon: const Icon(Icons.arrow_back_rounded),
                   )
                 else
@@ -1055,12 +1069,8 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
                 IconButton(
                   tooltip: '关闭',
                   onPressed: () {
-                    if (card) {
-                      _c.back();
-                      _c.back();
-                    } else {
-                      widget.onClose();
-                    }
+                    _nicknameFocus.unfocus();
+                    widget.onClose();
                   },
                   icon: Icon(
                     Icons.close_rounded,
@@ -1070,7 +1080,9 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
               ],
             ),
           ),
-          Expanded(child: card ? _cardBody() : _letterBody()),
+          Expanded(
+            child: card ? LayoutBuilder(builder: _cardBody) : _letterBody(),
+          ),
         ],
       ),
     );
@@ -1236,7 +1248,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     );
   }
 
-  Widget _cardBody() {
+  Widget _cardBody(BuildContext context, BoxConstraints constraints) {
     final night = _night;
     final nickname = normalizeAnnualLetterNickname(_nickname.text);
     final layout = AnnualLetterCardLayout.measure(
@@ -1244,50 +1256,65 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
       nickname: nickname,
       night: night,
     );
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 410),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: widget.tokens.canvas,
-                  borderRadius: BorderRadius.circular(15),
-                  border: Border.all(color: widget.tokens.line),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(4),
-                  child: Row(
-                    children: [
-                      for (final nightChoice in [false, true])
-                        Expanded(
-                          child: _AnnualLetterModeButton(
-                            label: nightChoice ? '夜间' : '昼间',
-                            selected: night == nightChoice,
-                            enabled: _exporting == null,
-                            tokens: widget.tokens,
-                            onTap: () {
-                              _c.update(
-                                () => _c.annualLetterNight = nightChoice,
-                              );
-                              setState(() {});
-                            },
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
+    final stack = _stackExportActions(context, constraints.maxWidth - 32);
+    // Keep the field in the same list when the keyboard leaves too little
+    // height for the mode selector, export buttons and a usable viewport.
+    final bottom = MediaQuery.paddingOf(context).bottom;
+    const modeHeight = 36 + 2 * 4 + 8;
+    final actionsHeight = (stack ? 2 * 48 + 12 : 48) + 12;
+    final scrollControls =
+        constraints.maxHeight < modeHeight + actionsHeight + bottom + 72;
+    final mode = Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 410),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: widget.tokens.canvas,
+              borderRadius: BorderRadius.circular(15),
+              border: Border.all(color: widget.tokens.line),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Row(
+                children: [
+                  for (final nightChoice in [false, true])
+                    Expanded(
+                      child: _AnnualLetterModeButton(
+                        label: nightChoice ? '夜间' : '昼间',
+                        selected: night == nightChoice,
+                        enabled: _exporting == null,
+                        tokens: widget.tokens,
+                        onTap: () {
+                          _c.update(() => _c.annualLetterNight = nightChoice);
+                          setState(() {});
+                        },
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
         ),
+      ),
+    );
+    final actions = _exportActions(stack);
+    return Column(
+      children: [
+        if (!scrollControls)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: mode,
+          ),
         Expanded(
+          key: const ValueKey('annual-letter-card-viewport'),
           child: ListView(
             controller: _cardScroll,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            padding: EdgeInsets.fromLTRB(16, 0, 16, scrollControls ? 0 : 16),
             children: [
+              // Preserve the index of the focused field while resizing.
+              if (scrollControls) mode else const SizedBox.shrink(),
               if (_artLoading)
                 const Padding(
                   padding: EdgeInsets.all(24),
@@ -1351,30 +1378,30 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
                           },
                         ),
                 ),
-                onTap: () {
-                  _c.update(() => _c.annualLetterNicknameEditing = true);
-                },
                 onChanged: (value) {
                   _c.annualLetterNickname = value;
                   setState(() {
                     _nicknameError = annualLetterNicknameError(value);
                   });
                 },
-                onSubmitted: (_) {
-                  _nicknameFocus.unfocus();
-                  _c.update(() => _c.annualLetterNicknameEditing = false);
-                },
+                onSubmitted: (_) => _nicknameFocus.unfocus(),
               ),
+              if (scrollControls)
+                Padding(
+                  padding: EdgeInsets.only(top: 16, bottom: 12 + bottom),
+                  child: actions,
+                ),
             ],
           ),
         ),
-        SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-            child: LayoutBuilder(builder: _exportActions),
+        if (!scrollControls)
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: actions,
+            ),
           ),
-        ),
       ],
     );
   }

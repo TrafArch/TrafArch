@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import '../features/archive/domain/amusement_ic_archive_identity.dart';
 import '../features/transit_analysis/tft_balances.dart';
 import '../protocols/felica/models/jpy_amount_formatter.dart';
 import 'gallery_balance_presentation.dart';
@@ -147,6 +148,7 @@ class GalleryCard {
       tail = json['tail'] as String,
       pan = json['pan'] as String,
       rawBalance = json['balance'] as String,
+      amusementIc = null,
       octopusInclusiveBalanceMinor = null,
       tftBalances = null,
       city = json['city'] as String,
@@ -183,6 +185,7 @@ class GalleryCard {
     required this.tail,
     required this.pan,
     required this.rawBalance,
+    this.amusementIc,
     this.octopusInclusiveBalanceMinor,
     this.tftBalances,
     required this.city,
@@ -204,6 +207,8 @@ class GalleryCard {
   final String tail;
   final String pan;
   String rawBalance;
+  // Keep a game identity separate from transit PAN, application and wallet fields.
+  final AmusementIcArchiveIdentity? amusementIc;
   final int? octopusInclusiveBalanceMinor;
   final TftBalances? tftBalances;
   final String city;
@@ -236,6 +241,7 @@ class GalleryCard {
        tail = other.tail,
        pan = other.pan,
        rawBalance = other.rawBalance,
+       amusementIc = other.amusementIc,
        octopusInclusiveBalanceMinor = other.octopusInclusiveBalanceMinor,
        tftBalances = other.tftBalances,
        city = other.city,

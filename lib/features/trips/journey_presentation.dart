@@ -91,6 +91,8 @@ String? formatJourneyBusLine(String? decodedLabel) {
 
 /// User-confirmed fare rule: Daxing Airport Express business travel is CNY 50.
 /// No rule is currently enabled for Shenzhen line 11 or other fare amounts.
+const daxingBusinessSeat = '商务座';
+
 String? journeySeatLabel({
   required String? line,
   required int? amountFen,
@@ -99,9 +101,9 @@ String? journeySeatLabel({
 }) =>
     isConsume &&
         currencyCode == 'CNY' &&
-        line?.trim() == '大兴机场线' &&
+        const {'大兴机场线', '北京地铁大兴机场线', '北京大兴机场线'}.contains(line?.trim()) &&
         amountFen == 5000
-    ? '商务座'
+    ? daxingBusinessSeat
     : null;
 
 /// A separately resolved end of a journey. Missing values remain missing.

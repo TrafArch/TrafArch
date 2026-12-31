@@ -531,6 +531,12 @@ extension _GalleryComponents on _GalleryViewState {
     ),
   );
 
+  Widget _copyAccessCode(String code) => _button(
+    '复制 Access Code',
+    () => _copyText(code, 'Access Code'),
+    icon: Icons.copy_outlined,
+  );
+
   Widget _sectionTitle(String title, {String? trailing}) => Padding(
     padding: const EdgeInsets.fromLTRB(2, 20, 2, 10),
     child: Wrap(
@@ -796,17 +802,27 @@ extension _GalleryComponents on _GalleryViewState {
     border: border ? Border.all(color: const Color(0x29ffffff)) : null,
   );
 
+  String? _balanceCurrency(GalleryCard card) => switch (c.tftSourceFor(card)) {
+    TftBalanceSource.busPass => null,
+    TftBalanceSource.tu || TftBalanceSource.local => 'CNY',
+    null => card.currency?.name.toUpperCase(),
+  };
+
   GalleryBalancePresentation _balancePresentation(GalleryCard card) =>
       GalleryBalancePresentation.parse(
         c.balanceFor(card),
-        currencyCode: switch (c.tftSourceFor(card)) {
-          TftBalanceSource.busPass => null,
-          TftBalanceSource.tu || TftBalanceSource.local => 'CNY',
-          null => card.currency?.name.toUpperCase(),
-        },
+        currencyCode: _balanceCurrency(card),
       );
 
   Widget _cardBadge(GalleryCard card, _FaceInk? ink, {required String id}) {
+    if (_AicBrand.of(card) case final brand?) {
+      return SizedBox(
+        key: ValueKey('$id-badge-${card.id}'),
+        width: 48,
+        height: 56,
+        child: Center(child: _AicLogo(brand)),
+      );
+    }
     final brands = _faceBrands(card);
     Widget logo(String brand) => _brandLogo(card, brand, id: id, t: t);
     return SizedBox(
@@ -838,14 +854,16 @@ extension _GalleryComponents on _GalleryViewState {
   }
 
   Widget _cardMetadata(GalleryCard card, _FaceInk? ink, {required String id}) {
-    final color = ink?.secondary ?? t.cardTextSecondary;
+    final art = _AicBrand.artwork(card);
+    final color = ink?.secondary ?? art?.secondary ?? t.cardTextSecondary;
+    final issuer = card.amusementIc?.issuer;
     const caption = GalleryTypography.caption;
     return _stretchColumn([
       _gap(10),
       Divider(
         key: ValueKey('$id-divider-${card.id}'),
         height: 1,
-        color: card.image == null
+        color: card.image == null && art == null
             ? t.cardDivider
             : color.withValues(alpha: .18),
       ),
@@ -863,7 +881,11 @@ extension _GalleryComponents on _GalleryViewState {
                   ink,
                   _FaceField.number,
                   _text(
-                    '${card.city} · ${card.type}',
+                    card.amusementIc == null
+                        ? '${card.city} · ${card.type}'
+                        : issuer != null && _aicTitle(card) != issuer
+                        ? 'FeliCa · $issuer'
+                        : 'FeliCa · Amusement IC',
                     role: caption,
                     size: 13,
                     height: 18 / 13,
@@ -894,6 +916,7 @@ extension _GalleryComponents on _GalleryViewState {
       _withFaceInk(card, (ink) => _homeFace(card, ink));
 
   Widget _homeFace(GalleryCard card, _FaceInk? ink) {
+    if (_AicBrand.artwork(card) case final brand?) return _AicFace(card, brand);
     final foreground = ink?.primary ?? _faceForegroundOf(card);
     final balance = _balancePresentation(card);
     final numberStyle = GalleryTypography.amount.copyWith(
@@ -982,6 +1005,9 @@ extension _GalleryComponents on _GalleryViewState {
       docked: c.docked,
       tokens: t,
       media: MediaQuery.of(context),
+      // The normalized MediaQuery can stay identical when only the visual
+      // navigation inset changes inside a taller gesture region.
+      bottomSpace: _navLayout.bottomSpace,
       direction: Directionality.of(context),
     ),
     measure: _measureTextWidth,
@@ -1385,6 +1411,7 @@ List<Widget> _faceBalanceAndNumber(
   required TextStyle unitStyle,
 }) {
   final cardNumber = _faceCardNumberText(card);
+  final aic = card.amusementIc;
   final currencyLabel = _faceCurrencyLabel(balance.currencyLabel);
   final amount = Semantics(
     label: '余额，${balance.displayText}',
@@ -1421,7 +1448,17 @@ List<Widget> _faceBalanceAndNumber(
     ),
   );
   return [
-    _faceRegion(ink, _FaceField.amount, amount),
+    _faceRegion(
+      ink,
+      _FaceField.amount,
+      aic == null
+          ? amount
+          : FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(_accessCodeLabel(card), style: numberStyle),
+            ),
+    ),
     const SizedBox(height: 4),
     _faceRegion(
       ink,
@@ -1430,7 +1467,7 @@ List<Widget> _faceBalanceAndNumber(
         key: ValueKey('face-card-number-${card.id}'),
         child: Text(
           cardNumber,
-          semanticsLabel: '卡号，$cardNumber',
+          semanticsLabel: aic == null ? '卡号，$cardNumber' : cardNumber,
           textAlign: TextAlign.left,
           style: GalleryTypography.field.copyWith(
             fontFamily: 'monospace',
@@ -1446,7 +1483,17 @@ List<Widget> _faceBalanceAndNumber(
   ];
 }
 
+String _accessCodeLabel(GalleryCard card) {
+  final aic = card.amusementIc!;
+  return aic.issuer != null && card.name != aic.displayName
+      ? '${aic.issuer} · Access Code'
+      : 'Access Code';
+}
+
 String _faceCardNumberText(GalleryCard card) {
+  if (card.amusementIc case final identity?) {
+    return identity.formattedAccessCode ?? '未读取';
+  }
   final numbers = card.applicationNumbers;
   if (numbers.isEmpty) {
     final number = _formatFaceCardNumber(card.pan);

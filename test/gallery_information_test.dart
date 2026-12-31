@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_info.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
+import 'package:transit_card_analyzer/platform/browser/feedback_browser.dart';
 import 'package:transit_card_analyzer/shared/app_support.dart';
 
 import 'support/gallery_actions.dart';
@@ -203,6 +204,75 @@ void main() {
     }
     expect(opened, [AppSupport.privacy, AppSupport.eula]);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final contributors in [true, false]) {
+    testWidgets('设置弹层链接打开和复制都失败时可见提示并允许重试 contributors=$contributors', (
+      tester,
+    ) async {
+      tester.useGallerySize(const Size(412, 892), dimensionsOnly: true);
+      const browser = MethodChannel('transit_card_analyzer/browser');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final opened = <String>[];
+      messenger.setMockMethodCallHandler(browser, (call) async {
+        opened.add((call.arguments as Map)['url'] as String);
+        return opened.length == 1 ? null : 'default_browser';
+      });
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          throw PlatformException(code: 'denied', message: 'private error');
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(browser, null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+      c.navigate(GalleryPage.settings);
+      await tester.mountAndSettle(
+        GalleryApp(
+          controller: c,
+          openWebLink: const MethodChannelFeedbackBrowser().open,
+        ),
+      );
+      if (contributors) {
+        c.showOverlay(GalleryOverlay.contributors);
+      } else {
+        c.showLicense(
+          const LicenseEntryWithLineBreaks([
+            'test-package',
+          ], 'Permission is hereby granted, free of charge'),
+        );
+      }
+      await tester.pumpAndSettle();
+      final link = find.text(contributors ? '主页' : '许可证原文链接').first;
+      await tester.tapAndPump(link, advanceMs: 400);
+      expect(opened, hasLength(1));
+      expect(find.text('无法打开页面，也未能复制链接，请重试。').hitTestable(), findsOneWidget);
+      expect(find.textContaining('private error'), findsNothing);
+      expect(find.textContaining('已复制'), findsNothing);
+      await tester.tapAndSettle(link);
+      expect(opened, [opened.first, opened.first]);
+      expect(c.overlay, isNotNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('贡献者窗口已关闭时忽略迟到的链接失败', (tester) async {
+    final pending = Completer<void>();
+    c.navigate(GalleryPage.settings);
+    await tester.mountAndSettle(
+      GalleryApp(controller: c, openWebLink: (_) => pending.future),
+    );
+    c.showOverlay(GalleryOverlay.contributors);
+    await tester.pumpAndSettle();
+    await tester.tapAndPump(find.text('主页').first);
+    await tester.tapAndPump(find.byTooltip('关闭'));
+    pending.completeError(StateError('late failure'));
+    await tester.pumpFromStart(400);
+    expect(c.overlay, isNull);
+    expect(find.textContaining('无法打开页面'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('致谢页剪贴板写入失败有提示且可原地重试', (tester) async {

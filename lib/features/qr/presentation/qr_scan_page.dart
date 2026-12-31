@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -280,26 +281,39 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                   ),
                   overlayBuilder: (context, constraints) => SafeArea(
                     top: false,
-                    child: Stack(
-                      fit: StackFit.expand,
+                    child: CustomMultiChildLayout(
+                      delegate: _ScanOverlayLayout(),
                       children: [
-                        const _ScanOverlay(),
+                        LayoutId(
+                          id: _ScanPart.frame,
+                          child: DecoratedBox(
+                            key: const ValueKey('qr-scan-frame'),
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                color: Colors.white70,
+                                width: 2,
+                              ),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
                         if (!_handled)
-                          Positioned(
-                            left: 24,
-                            right: 24,
-                            bottom: 48,
+                          LayoutId(
+                            id: _ScanPart.hint,
                             child: Semantics(
                               liveRegion: _frameFailed,
-                              child: Text(
-                                _frameFailed
-                                    ? '画面识别失败，请继续对准二维码，或返回后从相册导入。'
-                                    : '将乘车码二维码对准取景框',
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  backgroundColor: Colors.black54,
-                                  fontSize: 12,
+                              child: SingleChildScrollView(
+                                primary: false,
+                                child: Text(
+                                  _frameFailed
+                                      ? '画面识别失败，请继续对准二维码，或返回后从相册导入。'
+                                      : '将乘车码二维码对准取景框',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    backgroundColor: Colors.black54,
+                                    fontSize: 12,
+                                  ),
                                 ),
                               ),
                             ),
@@ -371,30 +385,38 @@ class _CameraBarProtection extends StatelessWidget {
   }
 }
 
-/// 取景框遮罩：中间透明方框，便于对准二维码。
-class _ScanOverlay extends StatelessWidget {
-  const _ScanOverlay();
+enum _ScanPart { frame, hint }
 
+/// Measure the actual hint first. Preserve the centered square when it fits,
+/// then move it up and only shrink it if the hint needs more space.
+class _ScanOverlayLayout extends MultiChildLayoutDelegate {
   @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final size = constraints.biggest.shortestSide * 0.7;
-        return Center(
-          child: SizedBox(
-            width: size,
-            height: size,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                border: Border.all(color: Colors.white70, width: 2),
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-          ),
-        );
-      },
+  void performLayout(Size size) {
+    var available = size.height;
+    if (hasChild(_ScanPart.hint)) {
+      final side = math.min(24.0, size.width / 4);
+      final hint = layoutChild(
+        _ScanPart.hint,
+        BoxConstraints.tightFor(width: size.width - 2 * side)
+            .copyWith(maxHeight: size.height / 2),
+      );
+      final top = size.height - math.min(48.0, size.height / 4) - hint.height;
+      positionChild(_ScanPart.hint, Offset(side, top));
+      available = math.max(0.0, top - 8);
+    }
+    final edge = math.min(size.shortestSide * .7, available);
+    layoutChild(_ScanPart.frame, BoxConstraints.tight(Size.square(edge)));
+    positionChild(
+      _ScanPart.frame,
+      Offset(
+        (size.width - edge) / 2,
+        math.min((size.height - edge) / 2, available - edge),
+      ),
     );
   }
+
+  @override
+  bool shouldRelayout(_ScanOverlayLayout oldDelegate) => false;
 }
 
 // Plugin messages can include operating system details and private paths.

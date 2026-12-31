@@ -111,6 +111,63 @@ void main() {
     expect(app.scan.frames[3].transport, 'iso-dep');
   });
 
+  for (final code in ['NFC_STOPPED', 'STALE_SESSION', 'NFC_DISABLED']) {
+    for (final cash in [false, true]) {
+      final stage = cash ? '选择电子现金' : '读取钱包流水';
+      test('全国通定向 ISO-DEP $stage 时 $code，停止复核并隔离未核实钱包', () async {
+        final radio = _Radio(NfcProbeRadio.nfcF)
+          ..tuFailure = (cash: cash, code: code);
+        final app = radio.app();
+        await app.scanOnceForGallery();
+
+        expect(radio.tuFailureSent, isTrue);
+        expect(radio.activeId, isNull);
+        expect(app.transports, {'nfc-f'});
+        expect(radio.discoveries, [NfcProbeRadio.nfcF, NfcProbeRadio.isoDep]);
+        expect(app.currentOctopusResult?.balanceMinor, 0);
+        expect(app.parsedCard, isNull);
+        expect(app.applications.single.appId, 'octopus');
+        expect(app.applications.single.observations, isNot(contains('跨接口核对')));
+      });
+    }
+
+    for (final (first, same) in [
+      (NfcProbeRadio.nfcF, false),
+      (NfcProbeRadio.isoDep, false),
+      (NfcProbeRadio.nfcF, true),
+    ]) {
+      final start = same ? '同次双接口' : first.name;
+      test('全国通从 $start 读到 0117 时 $code，不再切换接口或复核', () async {
+        final radio = _Radio(first)
+          ..sameDiscovery = same
+          ..purseFailure = code;
+        final app = radio.app();
+        await app.scanOnceForGallery();
+
+        final fFirst = first == NfcProbeRadio.nfcF;
+        expect(radio.discoveries, [
+          if (!fFirst) NfcProbeRadio.isoDep,
+          NfcProbeRadio.nfcF,
+        ]);
+        expect(radio.activeId, isNull);
+        expect(radio.fCommands, [0, 12, 6]);
+        expect(app.transports, {fFirst ? 'nfc-f' : 'iso-dep'});
+        expect(app.currentOctopusResult, isNull);
+        if (fFirst) {
+          expect(app.scan.error, contains(code));
+          expect(app.scan.failedForNfcAdapter, code == 'NFC_DISABLED');
+          expect(app.scan.frames.last.errorCode, code);
+          expect(app.parsedCard, isNull);
+          expect(app.applications.single.appId, 'octopus');
+        } else {
+          expect(app.pendingCardSave?.balanceFen, 4205);
+          expect(app.snapshot.extensions.containsKey('felicaSystems'), isFalse);
+          expect(app.applications.first.confirmed, isFalse);
+        }
+      });
+    }
+  }
+
   test('先读 A 时 FeliCa 原始帧不继承 ISO-DEP AID 或目录', () async {
     final app = _Radio(NfcProbeRadio.isoDep).app();
     await app.settings.initialize();
@@ -552,6 +609,9 @@ class _Radio implements NfcProbeChannel {
   final fCommands = <int>[];
   List<int> systemReplyIdm = idm;
   int? lostAtFCommand;
+  String? purseFailure;
+  ({bool cash, String code})? tuFailure;
+  bool tuFailureSent = false;
   bool failCompanion = false;
   bool tuPresent = true;
   bool crossBorder = true;
@@ -622,6 +682,19 @@ class _Radio implements NfcProbeChannel {
     expect(activeId, sessionId);
     if (!sameDiscovery) expect(discoveries.last, NfcProbeRadio.isoDep);
     const rejected = [0x6a, 0x82];
+    if (tuFailure case final failure? when selected) {
+      if (failure.cash
+          ? apdu[1] == 0xa4 && apdu.length >= 13 && apdu[12] == 6
+          : apdu[1] == 0xb2 && apdu[3] == 0xc5) {
+        tuFailureSent = true;
+        throw PlatformException(
+          code: failure.code,
+          details: failure.code == 'NFC_DISABLED'
+              ? {'sessionId': sessionId}
+              : null,
+        );
+      }
+    }
     if (apdu[1] == 0xa4) {
       selected =
           tuPresent &&
@@ -688,6 +761,12 @@ class _F implements SessionFelicaChannel {
     expect(radio.activeId, id);
     expect(radio.discoveries.last, NfcProbeRadio.nfcF);
     radio.fCommands.add(frame[1]);
+    if (radio.purseFailure case final code? when frame[1] == 6) {
+      throw PlatformException(
+        code: code,
+        details: code == 'NFC_DISABLED' ? {'sessionId': id} : null,
+      );
+    }
     if (frame[1] == radio.lostAtFCommand) {
       throw PlatformException(
         code: 'TRANSCEIVE_FAILED',

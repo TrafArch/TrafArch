@@ -148,6 +148,13 @@ extension _GalleryTripDetail on _GalleryViewState {
     final cardType = _recordedTripValue(
       c.cards.where((card) => card.id == _entry.cardId).firstOrNull?.type,
     );
+    if (_isBusinessTicket(trip)) {
+      return _stretchColumn([
+        _tripSummaryPath(trip),
+        if (cardType != null) ...[_gap(8), _caption(cardType)],
+        _gap(16),
+      ]);
+    }
     final ride = kind == 'rail' || kind == 'bus';
     final path = ride ? trip : null;
     final operation = switch (kind) {

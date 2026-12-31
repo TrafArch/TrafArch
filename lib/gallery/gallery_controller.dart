@@ -561,7 +561,9 @@ class GalleryController extends ChangeNotifier {
 
   void navigate(GalleryPage target) {
     if (target == page) return;
-    if (target == GalleryPage.qr) cancelRead();
+    // Live navigation already releases the radio before opening QR. Only
+    // the simulation needs its pending read timer cancelled here.
+    if (target == GalleryPage.qr && live == null) cancelRead();
     if (target.index < 5) {
       _history.clear();
     } else {
@@ -604,6 +606,12 @@ class GalleryController extends ChangeNotifier {
     annualLetterCardMode = false;
     annualLetterNicknameEditing = false;
     notifyListeners();
+  }
+
+  void closeAnnualLetter() {
+    if (overlay != GalleryOverlay.annualLetter) return;
+    overlay = null;
+    exitAnnualLetterCard();
   }
 
   void _clearAnnualLetterSession() {
@@ -836,8 +844,11 @@ class GalleryController extends ChangeNotifier {
     }, '调整卡包顺序');
   }
 
-  /// A card deleted before the first manual reorder has no reserved slot.
-  /// Leave the natural archive order alone when no manual order is active.
+  /// Newly added cards keep their archive position until manually ranked.
+  /// Their visible index is not a slot in the saved order.
+  int manualWalletPosition(String id) => _walletOrder.indexOf(id);
+
+  /// Only restore a previously assigned slot that has since disappeared.
   void restoreWalletPosition(String id, int index) {
     if (_disposed ||
         index < 0 ||

@@ -120,7 +120,7 @@ enum PackFiles {
           candidate.renameSync(target.path);
         }
         pointer.renameSync(_pointer(dir).path);
-        _prune(dir, target, digest, previous.sha256);
+        _prune(dir, digest, previous.sha256);
         return result;
       } finally {
         try {
@@ -134,28 +134,21 @@ enum PackFiles {
     }
   }
 
-  // Keep one predecessor for readers which sampled the old pointer. Retain
-  // each store's existing link and filename rules when collecting older files.
-  void _prune(Directory dir, File target, String digest, String? previous) {
+  // Keep one predecessor for readers which sampled the old pointer. Only
+  // exact digest filenames belong to the pack store, even in its own root.
+  void _prune(Directory dir, String digest, String? previous) {
     try {
-      for (final file
-          in dir.listSync(followLinks: this == visual).whereType<File>()) {
+      for (final file in dir.listSync(followLinks: false).whereType<File>()) {
         final filename = file.uri.pathSegments.last;
-        if (!filename.endsWith('.sqlite')) continue;
-        if (this == bus) {
-          final prefix = filename.substring(
-            0,
-            filename.length - '.sqlite'.length,
-          );
-          if (prefix == digest ||
-              prefix == previous ||
-              prefix.length != 64 ||
-              !_digest.hasMatch(prefix)) {
-            continue;
-          }
-        } else if (file.path == target.path ||
-            file.path == payload(dir, '$previous').path ||
-            !_digest.hasMatch(filename.split('.').first)) {
+        const suffix = '.sqlite';
+        if (filename.length != 64 + suffix.length ||
+            !filename.endsWith(suffix)) {
+          continue;
+        }
+        final prefix = filename.substring(0, 64);
+        if (prefix == digest ||
+            prefix == previous ||
+            !_digest.hasMatch(prefix)) {
           continue;
         }
         file.deleteSync();

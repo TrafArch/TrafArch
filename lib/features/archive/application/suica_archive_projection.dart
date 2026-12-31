@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../../protocols/bytes.dart' show readBigEndian;
 import '../../../protocols/felica/felica_hex.dart';
 import '../../../protocols/felica/parsers/suica_record_parser.dart';
 import '../domain/archive_context.dart';
@@ -21,6 +22,33 @@ class SuicaArchiveRecord {
   final SuicaTripPresentation presentation;
   final ArchiveContext context;
   final List<ArchiveRecordSource> sources;
+
+  /// The 090F operation is also present in the original 16-byte block.
+  /// A terminal category alone cannot recover a missing operation.
+  int? get processCode {
+    final details = fields['details'];
+    final saved = details is Map ? details['processCode'] : null;
+    final hex = fields['rawHex'];
+    final block = hex is String ? hex.replaceAll(' ', '') : '';
+    if (!RegExp(r'^[0-9A-Fa-f]{32}$').hasMatch(block)) {
+      return saved is int ? saved : null;
+    }
+    // A displaced operation or a different transaction's bytes cannot
+    // establish a ride. Missing legacy fields alone are not contradictions.
+    const layout = SuicaRecordLayout.standard;
+    final bytes = FelicaHex.hexToBytes(block);
+    final process = bytes[layout.processOffset];
+    final counter = details is Map ? details['recordSequence'] : null;
+    final balance = fields['balanceYen'];
+    if (saved != null && (saved is! int || saved != process) ||
+        counter != null &&
+            counter != readBigEndian(bytes, layout.sequenceOffset, 2) ||
+        balance != null &&
+            balance != FelicaHex.readLe16(bytes, layout.balanceOffset)) {
+      return null;
+    }
+    return process;
+  }
 }
 
 class SuicaArchiveProjection {

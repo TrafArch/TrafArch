@@ -33,19 +33,31 @@ extension _ForegroundReading on _GalleryLiveRead {
       !busy &&
       _guiding;
 
-  bool get _homeRetryVisible =>
+  bool get _homeVisible =>
       _hostVisible &&
-      _foreground &&
       navigation.page == GalleryPage.home &&
-      navigation.overlay == null &&
+      navigation.overlay == null;
+
+  bool get _homeRetryVisible =>
+      _homeVisible &&
+      _foreground &&
       !_sensitive &&
       !_presentingUpdate &&
       app.nfcUnavailableMessage == null;
 
+  // A failed wait clears listening before its close acknowledgement.
+  // Suspending that guide must invalidate the old reply too.
+  bool get _hasPendingWait =>
+      app.scan.listening || (_guiding && app.scan.releasing);
+
   // Coalesce navigation, lifecycle and app notifications. In particular a
   // stop must settle before a resumed reader can claim a fresh session ID.
   void _scheduleListening() {
-    if (_disposed || !app.foregroundSupported) return;
+    if (_disposed) return;
+    // A root dialog can cover Home and disappear before NFC closes
+    // without changing the selected page or its overlays.
+    if (openingQr && !_homeVisible) _qrOpenInterrupted = true;
+    if (!app.foregroundSupported) return;
     // A retry can still be waiting for the old handle's close. Remember even
     // a brief trip away before coalescing navigation or lifecycle changes.
     if (_closing && !_homeRetryVisible) _guideRevision++;
@@ -61,7 +73,7 @@ extension _ForegroundReading on _GalleryLiveRead {
           _endGuide();
           _refreshReadUi();
         }
-        if (app.scan.listening) unawaited(_stopWaiting());
+        if (_hasPendingWait) unawaited(_stopWaiting());
         if (!_hostVisible && _needsNfcSession) {
           unawaited(cancel());
         }
@@ -265,7 +277,7 @@ extension _ForegroundReading on _GalleryLiveRead {
       if (!current()) return;
       if (!app.hasCompletedRead || app.lastResult == null) {
         if (app.scan.failedForNfcAdapter) {
-          _error = _ReadFailure.adapterInterrupted;
+          _error = _ReadFailure.interrupted;
         } else if (app.error != null) {
           _error = _ReadFailure.incomplete;
           if (discovered != null) _retryInitialConnection();

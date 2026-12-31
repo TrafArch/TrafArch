@@ -143,17 +143,23 @@ class TUnionProcessParser {
       base = _recordHeaderLength;
     }
 
-    // 记录头有效不代表已写入行程；检查字段体及所有未知/自定义尾部，
-    // 仅完全为空白时不产出过程事件，原始记录仍由读取层完整保留。
-    if (payload.skip(base).every(_isPadding)) {
-      return null;
+    // 发卡机构扩展可以独立写入。标准区全为空白时只保留完整扩展，
+    // 不把擦除态的 FF 字节当作票价、余额或线路号。
+    final custom = _issuerCustomAt(payload, base);
+    if (_emptyRailBody(payload, base)) {
+      if (custom == null) return null;
+      return TransitRecord(
+        statusCode: payload[base],
+        issuerCustom: custom,
+        rawHex: TUnionCodec.hexBytes(payload),
+      );
     }
 
     final (entryTime, entryDigits) = _clockAt(payload, base + 0x35);
     final (exitTime, exitDigits) = _clockAt(payload, base + 0x3C);
     return TransitRecord(
       statusCode: payload[base],
-      issuerCustom: _issuerCustomAt(payload, base),
+      issuerCustom: custom,
       entryCityCode: _hexAt(payload, base + 0x01, 2),
       exitCityCode: _hexAt(payload, base + 0x03, 2),
       entryAgencyId: _hexAt(payload, base + 0x05, 8),
@@ -175,6 +181,18 @@ class TUnionProcessParser {
       rawHex: TUnionCodec.hexBytes(payload),
     );
   }
+
+  static bool _emptyRailBody(List<int> payload, int base) =>
+      payload.skip(base).take(_railBodyLength).every(_isPadding);
+
+  /// A stored 1A rail payload includes its 27 header. Only a complete,
+  /// correctly aligned body can disprove a historical fare observation.
+  static bool isEmptyRailApplication(List<int> payload) =>
+      payload.length >= _recordHeaderLength + _railBodyLength &&
+      payload[0] == 0x27 &&
+      payload[1] == 1 &&
+      payload[2] == _railRecordLengthField &&
+      _emptyRailBody(payload, _recordHeaderLength);
 
   /// 完整格式记录尾部发卡机构自定义数据（字段体后固定 29 字节）；
   /// 仅完整格式（base 非 0，字段体外的字节可按记录头归属本记录）且写满

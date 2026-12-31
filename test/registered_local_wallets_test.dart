@@ -3,10 +3,12 @@ import 'package:transit_card_analyzer/features/archive/application/card_identifi
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
 import 'package:transit_card_analyzer/features/scan/application/registered_local_wallets.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tft_balances.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
+import 'package:transit_card_analyzer/shared/presentation/application_evidence_panel.dart';
 
 const suxin = '00A404000B535558494E2E4444463031';
 const suzhouPinVerify = '0020000003123456';
@@ -310,6 +312,79 @@ void main() {
     expect(apps[1].balanceFen, isNull);
     expect(apps[1].cardNumber, isNull);
     expect(apps[2].state, ApplicationProbeState.selectRejected);
+  });
+
+  Future<List<ApplicationEvidence>> readTftPass() async {
+    var directory = '';
+    final scan = await LocalCardReader((bytes) async {
+      final cmd = LocalHex.bytesToHex(bytes);
+      if (bytes[1] == 0xA4) {
+        directory = cmd;
+        return cmd == tft || cmd == folder1002 ? ok : missing;
+      }
+      if (directory == tft && cmd == '805C000204') return [0, 0, 0, 9, ...ok];
+      if (directory == folder1002 && cmd == '00B09A0030') {
+        final table = List.filled(48, 0)
+          ..setRange(0, 4, [0x19, 0x70, 0, 0])
+          ..setRange(44, 48, [0x20, 0x99, 0, 7]);
+        return [...table, ...ok];
+      }
+      return missing;
+    }).scan();
+    return scan.applications;
+  }
+
+  test('天府通恢复损坏的月份或余次时，专家页和卡面只采用有效表项', () async {
+    final apps = await readTftPass();
+    final captured = apps.singleWhere((a) => a.appId == 'tft').toJson();
+    final slots = captured['payload']['observations'] as Map;
+    final counts = slots['tft.monthlyCounts'] as Map<String, Object?>;
+    counts.addAll({
+      '1969-12': 6,
+      '2026-10': 65535,
+      '2026-11': -1,
+      '2026-12': 65536,
+      '2026-13': 1,
+      '2100-01': 8,
+    });
+    final original = Map.of(counts);
+    final restored = ApplicationEvidence.tryParse(captured)!;
+    final wallet = TftBalances.fromApplications([
+      restored,
+    ], DateTime.utc(2026, 11))!;
+    expect(wallet.remainingTrips, isNull);
+    expect(applicationObservationText(restored), [
+      '余额 9 分',
+      '2099-12 次卡剩余 7 次（当月有效）',
+      '2026-10 次卡剩余 65535 次（当月有效）',
+      '1970-01 次卡剩余 0 次（当月有效）',
+    ]);
+    final rejected = ApplicationEvidence.tryParse({
+      ...captured,
+      'confirmed': false,
+    })!;
+    expect(
+      applicationObservationText(rejected).where((s) => s.contains('次卡')),
+      isEmpty,
+    );
+    expect(
+      restored.toJson()['payload']['observations']['tft.monthlyCounts'],
+      original,
+    );
+  });
+
+  test('天府通读卡时间换算到成都月份越界时保留钱包，余次未知', () async {
+    final apps = await readTftPass();
+    final boundary = DateTime.utc(1969, 12, 31, 16);
+    expect(TftBalances.fromApplications(apps, boundary)!.remainingTrips, 0);
+    final end = DateTime.utc(2099, 12, 31, 16);
+    final last = end.subtract(const Duration(microseconds: 1));
+    expect(TftBalances.fromApplications(apps, last)!.remainingTrips, 7);
+    expect(TftBalances.fromApplications(apps, end)!.remainingTrips, isNull);
+    final lastInstant = DateTime.fromMillisecondsSinceEpoch(8640000000000000);
+    final balances = TftBalances.fromApplications(apps, lastInstant)!;
+    expect(balances.localFen, 9);
+    expect(balances.remainingTrips, isNull);
   });
 
   test('天府通只有按月余次时，空目录或 CU 碎片不遮住次卡读数', () async {

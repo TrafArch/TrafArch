@@ -19,6 +19,7 @@ import '../../../protocols/transit/tunion/tunion_trip_matcher.dart';
 import '../domain/captured_archive_time.dart';
 import '../data/app_database.dart';
 import '../data/src/archive_queries.dart';
+import '../domain/card_archive_document.dart';
 import '../domain/card_session_snapshot.dart';
 import '../data/card_repository.dart';
 import '../domain/archive_balance.dart';
@@ -606,6 +607,10 @@ class ArchiveHistory {
       }
     }
     late final projectedSummaries = <(int, String)>{};
+    late final capturesById = {
+      for (final group in captures.values)
+        for (final batch in group) batch.id: batch,
+    };
     if (latest != null &&
         !hasScalarBatch &&
         !isDerivedBalanceSummary(card, rows.batches)) {
@@ -646,6 +651,32 @@ class ArchiveHistory {
               (originals.length == 1 &&
                   _isRetainedReplay(originals.single, summary, fields, at)))) {
         continue;
+      }
+      // Two backups can hold different reader clocks for the same batch.
+      // Never infer the link from equal contents alone. Independent batches
+      // can legitimately carry the same incomplete history block.
+      final link = CardArchiveDocument.summarySourceBatch(summary);
+      if (timeField == 'lastReadAt' && originals == null && link != null) {
+        final batch = capturesById[link.id];
+        if (batch != null &&
+            batch.readAt == link.readAt &&
+            batch.storedParseVersion == link.parseVersion &&
+            batch.decoded.snapshot?.parseVersion == link.parseVersion &&
+            (link.readAt == at ||
+                _isRetainedReplay(
+                  batch,
+                  summary,
+                  fields,
+                  at,
+                  original: CardSessionSnapshot.decodeResult(raw),
+                ))) {
+          final identity = CardSessionSnapshot.contentIdentity(raw);
+          if (identity != null &&
+              identity ==
+                  CardSessionSnapshot.contentIdentity(batch.decoded.rawJson)) {
+            continue;
+          }
+        }
       }
       // Check the displaced summary's own balance and clock. The current
       // card can already have a different balance from a later backup.
@@ -724,15 +755,17 @@ class ArchiveHistory {
     ArchiveBatchEvidence batch,
     Map<String, dynamic> summary,
     Map<String, dynamic> fields,
-    int at,
-  ) {
+    int at, {
+    SnapshotDecodeResult? original,
+  }) {
+    final decoded = original ?? batch.decoded;
     if (batch.readAt >= at ||
-        batch.decoded.status != SnapshotDecodeStatus.supported ||
+        decoded.status != SnapshotDecodeStatus.supported ||
         summary['format'] != 'trafarch.card-summary' ||
         summary['version'] != 1) {
       return false;
     }
-    final extensions = batch.decoded.snapshot?.extensions;
+    final extensions = decoded.snapshot?.extensions;
     final attempt = extensions?['captureAttemptId'];
     final observed = extensions?['observations'];
     final times = summary['fieldObservationTimes'];
@@ -1161,16 +1194,19 @@ class ArchiveHistory {
               !validateSnapshotRecord(original, section.key, path, [])) {
             continue;
           }
-          // 旧批次可能已把空公交槽尾部保存成扣款。只核对原始记录体，
-          // 不改写快照，也不因时间缺失而丢弃其他公交记录。
-          if (section.value == ArchiveRecordKind.bus &&
+          // 旧批次可能把空槽尾部保存成扣款。只核对原始记录体，
+          // 不改写快照，也不因时间缺失而丢弃其他记录。
+          if ((section.value == ArchiveRecordKind.bus ||
+                  section.value == ArchiveRecordKind.rail) &&
               archiveRecordEpoch(original, 'entryTime') == null &&
               archiveRecordEpoch(original, 'exitTime') == null) {
-            final hex = _evidenceHex(original['rawHex']);
-            if (hex != null &&
-                TUnionProcessParser.isBusTailOnly(LocalHex.hexToBytes(hex))) {
-              continue;
-            }
+            final empty = section.value == ArchiveRecordKind.bus
+                ? _emptyApplication(
+                    original['rawHex'],
+                    TUnionProcessParser.isBusTailOnly,
+                  )
+                : isEmptyArchiveRail(original['rawHex']);
+            if (empty) continue;
           }
           final fields = section.value == ArchiveRecordKind.transaction
               ? _projectWalletDirection(original, snapshot, cycle)
@@ -1588,6 +1624,15 @@ Object _withPhysicalProcessSlot(
       'frameIndex': slot.frameIndex,
     },
   });
+}
+
+/// Full snapshots and older display rows carry the same captured 1A bytes.
+bool isEmptyArchiveRail(Object? rawHex) =>
+    _emptyApplication(rawHex, TUnionProcessParser.isEmptyRailApplication);
+
+bool _emptyApplication(Object? raw, bool Function(List<int>) check) {
+  final hex = _evidenceHex(raw);
+  return hex != null && check(LocalHex.hexToBytes(hex));
 }
 
 String? _evidenceHex(Object? value) {

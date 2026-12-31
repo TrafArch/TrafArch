@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../domain/card_archive_document.dart';
+import '../domain/card_types.dart';
 import 'app_database.dart';
 import 'src/archive_queries.dart';
 import 'archive_document_store.dart';
@@ -104,7 +105,7 @@ class ArchiveDisplayIndex {
   final AppDatabase db;
 
   // Increment whenever projection, matching or presentation semantics change.
-  static const format = 3;
+  static const format = 9;
   // A wallet containing many short histories is still a large report.
   // Inspect only small envelopes. Never parse a large document in a trigger.
   static const _alwaysIndex = 8 * 1024;
@@ -268,13 +269,16 @@ class ArchiveDisplayIndex {
   // full repository query. Never use a single-card answer in its place.
   static const _eligible =
       '''
-    v.format IN (1,2,$format) AND typeof(v.body)='blob' AND typeof(v.annual)='blob'
-    -- Older headers lack the separate TFT purse and monthly pass. Only
-    -- those cards need the full projection while the new header is pending.
-    AND CASE WHEN v.format=$format THEN 1
+    typeof(v.format)='integer' AND v.format BETWEEN 1 AND $format
+    AND typeof(v.body)='blob' AND typeof(v.annual)='blob'
+    -- Legacy standalone wallets need not contain application evidence.
+    -- A secondary DF 1001 can also have device-relative transaction days.
+    AND CASE WHEN v.format>=7 THEN 1
+      WHEN s.card_type='${CardTypes.localCard}' THEN 0
       WHEN json_valid(s.session_data_json) THEN NOT EXISTS (
         SELECT 1 FROM json_each(s.session_data_json, '\$.applicationEvidence') e
-        WHERE e.type='object' AND json_extract(e.value, '\$.appId')='tft'
+        WHERE e.type='object'
+          AND json_extract(e.value, '\$.appId') IN ('tft','df1001','beijing')
           AND json_extract(e.value, '\$.confirmed')=1
       ) ELSE 1 END
     AND NOT EXISTS (SELECT 1 FROM archive_import_pending)
@@ -291,13 +295,15 @@ class ArchiveDisplayIndex {
   // Project just the requested columns, especially when reading a header.
   Future<QueryRow?> _eligibleRow(
     String columns,
-    String id, [
+    String id, {
     String? revision,
-  ]) => db.archiveRow(
+    bool detail = false,
+  }) => db.archiveRow(
     '''
         SELECT $columns FROM archive_display_index v
         JOIN saved_cards s ON s.id=v.card_id
         WHERE v.card_id=? AND ${revision == null ? '' : 'v.revision=? AND '}$_eligible
+          ${detail ? _seatCompatible : ''}
         ''',
     [Variable(id), if (revision != null) Variable(revision)],
   );
@@ -307,14 +313,38 @@ class ArchiveDisplayIndex {
     return row?.readNullable<String>('header');
   }
 
-  Future<ArchiveDisplayEntry?> read(String id) async {
-    final row = await _eligibleRow('v.card_id, v.revision, v.body', id);
+  // Previously stored tickets omitted the seat. Only a pre-v9 detail with
+  // this line in the original document needs a fresh fare projection. A
+  // text hit never establishes the seat, and no payload is sent to Dart.
+  static const _seatCompatible = '''
+    AND CASE WHEN v.format>=9 THEN 1 ELSE NOT EXISTS (
+      SELECT 1 FROM archive_documents d WHERE d.card_id=v.card_id
+        AND instr(CAST(d.payload_json AS BLOB), CAST('大兴机场线' AS BLOB))>0
+    ) END
+  ''';
+
+  Future<ArchiveDisplayEntry?> read(String id) async =>
+      (await readWithFormat(id))?.entry;
+
+  /// Return the format with the exact bytes it describes. Background
+  /// repacking may change it while keeping the same document revision.
+  Future<({ArchiveDisplayEntry entry, int format})?> readWithFormat(
+    String id,
+  ) async {
+    final row = await _eligibleRow(
+      'v.card_id, v.revision, v.body, v.format',
+      id,
+      detail: true,
+    );
     if (row == null) return null;
-    return (key: _key(row), body: row.read<Uint8List>('body'));
+    return (
+      entry: (key: _key(row), body: row.read<Uint8List>('body')),
+      format: row.read<int>('format'),
+    );
   }
 
   Future<bool> matches(ArchiveDisplayKey key) async =>
-      await _eligibleRow('1', key.id, key.revision) != null;
+      await _eligibleRow('1', key.id, revision: key.revision) != null;
 
   /// Most reports need just this one statement, including mixed wallets
   /// with small unindexed documents. Materialize only the decision per ID,
@@ -323,7 +353,8 @@ class ArchiveDisplayIndex {
     final rows = await db.customSelect('''
       WITH choices AS MATERIALIZED (
         SELECT s.id, s.card_fingerprint, s.last_read_at, s.updated_at, v.revision,
-          CASE WHEN $_eligible THEN 1 ELSE 0 END AS ready
+          -- Earlier annual projections can include non-ride transactions.
+          CASE WHEN v.format=$format AND $_eligible THEN 1 ELSE 0 END AS ready
         FROM saved_cards s LEFT JOIN archive_display_index v ON v.card_id=s.id
       )
       SELECT c.id, c.card_fingerprint, c.revision, v.annual AS body,

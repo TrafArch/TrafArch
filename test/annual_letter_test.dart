@@ -104,6 +104,20 @@ void main() {
     expect(snapshot.railCount, 1);
   });
 
+  test('同一趟两端在同一城市时，已核实的城市名优先于地区占位名', () {
+    final year = AnnualFootprints.fromTrips([
+      _trip(
+        'one',
+        mode: TripModeFilter.rail,
+        endpoints: [_city('tu:3100', '地区 3100'), _city('tu:3100', '上海')],
+      ),
+    ]).forYear(2026);
+    final snapshot = AnnualLetterSnapshot.fromYear(year);
+    expect(year.cities.single.count, 1);
+    expect(annualLetterCityList(snapshot), '上海');
+    expect(annualLetterCitySummary(snapshot), '去过 1 座城市');
+  });
+
   test('地区占位名不进入图片名单，并给出待确认提示', () {
     final year = AnnualFootprints.fromTrips([
       _trip(
@@ -275,6 +289,38 @@ void main() {
         ];
         expect(columns.last, inInclusiveRange(right - 8, right - 1));
         expect(columns.first, inInclusiveRange(right - 120, right - 112));
+      }
+    }
+  });
+
+  test('昼夜卡片导出的 PNG 两侧票孔和圆角透出同一背景', () async {
+    const snapshot = AnnualLetterSnapshot(
+      year: 2026,
+      tripCount: 1,
+      railCount: 1,
+      cities: [AnnualLetterCity(label: '上海', named: true)],
+    );
+    final assets = await loadAnnualLetterArtPair();
+    addTearDown(assets.dispose);
+    for (final night in [true, false]) {
+      final bytes = await encodeAnnualLetterPng(
+        snapshot: snapshot,
+        nickname: '小满',
+        night: night,
+        art: assets,
+      );
+      final codec = await ui.instantiateImageCodec(bytes);
+      addTearDown(codec.dispose);
+      final image = (await codec.getNextFrame()).image;
+      addTearDown(image.dispose);
+      final pixels = (await image.toByteData())!;
+      int sample(int x, int y) => pixels.getUint32((y * image.width + x) * 4);
+      final dividerY = image.height - annualLetterFooterHeight.round();
+      expect(sample(2, 2), 0);
+      for (final x in [10, image.width - 10]) {
+        expect(sample(x, dividerY), sample(2, 2), reason: '夜间 $night，票孔 x=$x');
+        expect(sample(x, dividerY - 48) & 0xff, 255);
+        expect(sample(x, dividerY + 48) & 0xff, 255);
       }
     }
   });

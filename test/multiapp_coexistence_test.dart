@@ -1,8 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/expert/expert_transactions.dart';
+import 'package:transit_card_analyzer/features/expert/recovered_process_evidence.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_region_live_source.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
@@ -18,6 +22,7 @@ import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evi
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_cash_log.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
+import 'support/archive_captures.dart';
 import 'support/hex_fixture.dart';
 import 'support/test_database.dart';
 import 'support/tu_scenario.dart';
@@ -1019,6 +1024,31 @@ void main() {
     expect(result.parsedCard.transactions, isEmpty);
   });
 
+  test('TU 0x18 逐槽仍有两种有效对齐时保留歧义原文并继续探测后续扣款', () async {
+    const body = '0001000000000000C80612345620240520201215083000';
+    for (final length in ['17', '2E']) {
+      final ambiguous = '7081$length$body';
+      final slots = <int>[];
+      final scan = await _ChipLink(cashPresent: true)
+          .walletRecords(
+            bulk: ambiguous,
+            rows: {1: ambiguous, 2: secondFare},
+            slots: slots,
+          )
+          .scan();
+      expect(slots, [1, 2, 3]);
+      final card = scan.result!.parsedCard;
+      expect(card.transactions.single.rawHex, secondFare);
+      expect(card.transactions.single.recordNumber, 2);
+      expect(card.transactionFileObserved, isTrue);
+      final wallet = scan.applications.singleApp('tu');
+      expect(wallet.observations['SFI 0x18 #1'], ambiguous);
+      expect(wallet.state, ApplicationProbeState.partial);
+      expect(wallet.notes.join(), contains('第 1 槽'));
+      expect(scan.applications.last.recordCount, 1);
+    }
+  });
+
   test('TU 0x18 两种对齐都能解码时逐槽核对', () async {
     // At offset 0 the clock is 2024-05-20 20:12:15. At offset 3 it
     // is 2020-12-15 08:30:00, inside an apparent long-form 70 template.
@@ -1548,6 +1578,104 @@ void main() {
     }
   });
 
+  test('TU 0x1E 逐槽短读保留残片并继续读取下一槽的完整扣款', () async {
+    final clipped = cycleRecord('40').substring(0, 94);
+    final good = cycleRecord('41');
+    for (final short in [
+      '01',
+      clipped,
+      '702F$clipped',
+      '7030$clipped',
+      '7000',
+      '70027000',
+    ]) {
+      final link = _ChipLink(cashPresent: true);
+      final scan = await link.tuFiles({
+        '00B201F400': short,
+        '00B202F400': good,
+        '00B203F400': good,
+      }).scan();
+      final card = scan.result!.parsedCard;
+      final rows = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+      expect(rows.map((r) => r.recordNumber), [1, 2]);
+      expect(toHex(rows.first.raw), short);
+      expect(rows.first.trip, isNull);
+      expect(rows.first.recordNumberIsReliable, isFalse);
+      expect(rows.last.trip?.rawHex, good);
+      expect(rows.last.trip?.amountFen, 500);
+      expect(rows.last.recordNumberIsReliable, isTrue);
+      final tu = scan.applications.singleApp('tu');
+      expect(tu.state, ApplicationProbeState.partial);
+      expect(tu.notes.join(), contains('0x1E 第 1 槽'));
+      expect(scan.applications.last.recordCount, 1);
+      expect(link.sent, isNot(contains('00B204F400')));
+    }
+  });
+
+  test('TU 0x1E 逐槽重复短响应或多笔合装时停止，避免反复试读', () async {
+    final good = cycleRecord('41');
+    for (final (data, count) in [
+      ('0102', 2),
+      ('7000', 2),
+      ('7080', 1),
+      ('$good$good', 1),
+    ]) {
+      final link = _ChipLink();
+      final scan = await link.tuFiles({
+        '00B201F400': data,
+        '00B202F400': data,
+        '00B203F400': good,
+      }).scan();
+      final rows = scan.result!.parsedCard.transitProcessRecords;
+      expect(rows.where((r) => r.trip != null), isEmpty);
+      expect(rows.where((r) => r.sfi == 0x1E), hasLength(count));
+      expect(link.sent, isNot(contains('00B203F400')));
+    }
+  });
+
+  test('TU 0x1E 单个模板长度异常时仍保留两侧的完整扣款', () async {
+    final good = cycleRecord('41');
+    final next = cycleRecord('42');
+    final last = cycleRecord('43');
+    for (final bad in [
+      '702F${next.substring(0, 94)}',
+      '7031${next}00',
+      '7000',
+      '708100',
+      '70820000',
+    ]) {
+      final body = '7030$good${bad}7030$last';
+      for (final raw in [body, '7081${hexByte(body.length ~/ 2)}$body']) {
+        for (final retry in [false, true]) {
+          final card = await probeCycleFile(
+            raw,
+            slots: retry ? [good, last] : [],
+          );
+          final rows = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+          final charges = rows.where((r) => r.trip != null);
+          expect(charges.map((r) => r.trip!.rawHex), [good, last]);
+          expect(charges.map((r) => r.trip!.amountFen), [500, 500]);
+          expect(charges.map((r) => r.recordNumberIsReliable), [retry, retry]);
+          final bulk = rows.singleWhere((r) => r.recordNumber == 0);
+          expect(toHex(bulk.raw), raw);
+        }
+      }
+    }
+  });
+
+  test('TU 0x1E 尾部空模板保留整份响应，不越过不定长模板猜测起点', () async {
+    final good = cycleRecord('41');
+    for (final tail in ['7000', '70807030${cycleRecord('42')}']) {
+      final raw = '7030$good$tail';
+      final card = await probeCycleFile(raw);
+      final rows = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+      final trips = rows.where((r) => r.trip != null);
+      expect(trips.single.trip!.rawHex, good);
+      expect(trips.single.recordNumberIsReliable, isFalse);
+      expect(toHex(rows.singleWhere((r) => r.recordNumber == 0).raw), raw);
+    }
+  });
+
   test('TU 0x1E 连续模板时钟全部无效时保留整份原文', () async {
     final raw = '7030${cycleRecord('99')}7030${cycleRecord('97')}';
     final card = await probeCycleFile(raw);
@@ -1622,6 +1750,53 @@ void main() {
       ..setRange(0x4B, 0x52, fromHex('20261031143029'))
       ..[0x55] = 200;
     return '27027D${'00' * 11}${toHex(raw)}';
+  }
+
+  for (final (name, p2, prefix, amount) in [
+    ('完整轨道和公交残片', 'D5', '${railApplication()}27027D01', 300),
+    ('合装模板内的公交', 'D5', '70820100${busApplication()}27017D', 200),
+    ('未收完整的轨道', 'D5', railApplication().substring(0, 222), null),
+    ('定长记录和残片', 'F5', '${cycleRecord('41')}040000', 500),
+    ('合装模板内的循环记录', 'F5', '7060${cycleRecord('41')}040000', 500),
+    ('未收完整的循环记录', 'F5', cycleRecord('41').substring(0, 94), null),
+    ('循环记录时钟无效', 'F5', cycleRecord('99'), null),
+  ]) {
+    test('TU 过程文件批量续帧中断保留已收完整记录，$name', () async {
+      final link = _ChipLink(cashPresent: true);
+      final scan = await link.intercept((hex) {
+        if (link.selected != 'tu') return null;
+        if (hex == '00B201${p2}00') {
+          return fromHex(
+            '${prefix.substring(0, 12)}61${hexByte(prefix.length ~/ 2 - 6)}',
+          );
+        }
+        if (hex == '00C0000017') throw _tagLost;
+        if (hex.startsWith('00C00000')) {
+          return fromHex('${prefix.substring(12)}6117');
+        }
+        return null;
+      }).scan();
+      final card = scan.result!.parsedCard;
+      expect(card.info.balanceFen, 10000);
+      expect(card.transactions.single.rawHex, _tuFare);
+      final records = card.transitProcessRecords.where((r) => r.isDecoded);
+      expect(records, hasLength(amount == null ? 0 : 1));
+      if (amount != null) {
+        final record = records.single;
+        expect(
+          record.trip?.amountFen ??
+              record.busTransit?.transactionAmountFen ??
+              record.railTransit?.exitAmountFen,
+          amount,
+        );
+        if (p2 == 'F5') expect(record.recordNumberIsReliable, isFalse);
+      }
+      final tu = scan.applications.singleApp('tu');
+      expect(tu.observations.values, contains(prefix));
+      expect(tu.transportFailure?.kind, TransportFailureKind.tagLost);
+      expect(link.sent.last, '00C0000017');
+      expect(scan.applications.last.probed, isFalse);
+    });
   }
 
   test('TU 0x1A 合装模板外层截断时只解码边界完整的内层记录', () async {
@@ -1771,6 +1946,79 @@ void main() {
       expect(toHex(bus.raw), slot);
       expect(bus.busTransit?.transactionAmountFen, valid ? 200 : null);
     }
+  });
+
+  final emptyRail = fromHex('27017D0101${'00' * 123}')
+    ..fillRange(14 + 0x43, 14 + 0x55, 0xFF)
+    ..[127] = 0x5A;
+  for (final prefix in ['', '708180']) {
+    test('TU 0x1A 仅有轨道发卡机构扩展时不把填充字节当作票价或余额 模板=$prefix', () async {
+      final raw = emptyRail;
+      final slot = '$prefix${toHex(raw)}';
+      final card = await probeFile('00B201D400', slot);
+      final view = ScanPresentation(
+        TransitReadOutcome(card),
+        KnowledgeBase.empty(),
+      );
+      final saved = snapshotOf(
+        view,
+        id: 'empty-rail',
+        capturedAt: DateTime(2026, 12, 31),
+      );
+      for (final rail in [view.railTransitRecord!, saved.rails.single]) {
+        expect(rail.issuerCustom, endsWith('5A'));
+        expect(rail.entryAmountFen, isNull);
+        expect(rail.entryBalanceFen, isNull);
+        expect(rail.exitAmountFen, isNull);
+        expect(rail.annotateAmountFen, isNull);
+        expect(rail.entryLineCode, isNull);
+      }
+      final evidence = saved.rawEvidence.singleWhere(
+        (e) => e['sfi'] == 0x1A && e['recordNumber'] == 1,
+      );
+      expect(evidence['rawHex'].replaceAll(' ', ''), slot);
+
+      // Simulate an old archive that normalized the erased amount fields.
+      final old = jsonDecode(saved.encode()) as Map;
+      final rail = (old['rails'] as List).single as Map;
+      for (final field in [
+        'entryAmountFen',
+        'entryBalanceFen',
+        'exitAmountFen',
+        'annotateAmountFen',
+      ]) {
+        rail[field] = 0xFFFFFFFF;
+      }
+      rail['entryLineCode'] = 0xFF;
+      final payload = jsonEncode(old);
+      final batch = capturedBatch('previous', payload);
+      final restored = recoveredProcessEvidence(
+        batch.decoded.snapshot,
+        null,
+        includeShanghaiOverdraft: false,
+      ).records.singleWhere((r) => r.sfi == 0x1A && r.recordNumber == 1);
+      expect(toHex(restored.raw), slot);
+      expect(restored.railTransit?.issuerCustom, endsWith('5A'));
+      expect(restored.railTransit?.entryBalanceFen, isNull);
+      expect(restored.railTransit?.entryAmountFen, isNull);
+      expect(restored.railTransit?.entryLineCode, isNull);
+      expect(
+        capturedHistory([batch]).records
+            .where((r) => r.kind == ArchiveRecordKind.rail),
+        isEmpty,
+      );
+      expect(batch.decoded.snapshot!.encode(), payload);
+    });
+  }
+
+  test('TU 0x1A 轨道扩展被截断时仅保留原文', () async {
+    final clipped = emptyRail.sublist(0, 127)..last = 0x5A;
+    final card = await probeFile('00B201D400', toHex(clipped));
+    final record = card.transitProcessRecords.singleWhere(
+      (r) => r.sfi == 0x1A && r.recordNumber == 1,
+    );
+    expect(record.railTransit, isNull);
+    expect(record.raw, clipped);
   });
 
   test('TU 0x1A 公交标准区只有填充值时保留扩展，不认定车费和里程', () async {

@@ -1,7 +1,7 @@
 part of 'gallery_app.dart';
 
 enum _ReadFailure {
-  adapterInterrupted('本次读取已中断，请重新读取。'),
+  interrupted('本次读取已中断，请重新读取。'),
   incomplete('读取未完成，请重新贴卡。'),
   noCard('未获取到卡片，请重新贴卡。');
 
@@ -111,7 +111,7 @@ class _GalleryLiveRead extends ChangeNotifier
   StreamSubscription<List<_LiveArchiveCard>>? _archiveSubscription;
   StreamSubscription<List<SavedCard>>? _walletSubscription;
   StreamSubscription<List<_WalletCardView>>? _detailSubscription;
-  List<GalleryCard> _walletCards = const [];
+  List<_WalletIndexCard> _walletCards = const [];
   late final Future<void> _walletOrderReady;
   Future<void> _walletOrderWrites = Future.value();
   List<String>? _pendingWalletOrder;
@@ -180,6 +180,7 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _closing = false;
   bool _disposed = false;
   bool openingQr = false;
+  bool _qrOpenInterrupted = false;
   bool _routesRestored = false;
   _ReadFailure? _error;
 
@@ -409,6 +410,11 @@ class _GalleryLiveRead extends ChangeNotifier
     // A failed close blocks discovery until the user retries. Do not leave
     // the waiting prompt covering the retry action after a lifecycle change.
     if (app.nfcUnavailableMessage != null || app.nfcReleaseFailed) {
+      // Passive discovery has no read token yet. Remember the interruption
+      // without replacing a completed card or its pending save.
+      if (_guiding && app.nfcUnavailableMessage != null) {
+        _error ??= _ReadFailure.interrupted;
+      }
       _endGuide();
     }
     if (_attempt != null &&
@@ -418,7 +424,7 @@ class _GalleryLiveRead extends ChangeNotifier
       // Manual reads share the same interruption state, whether the adapter
       // goes away during discovery or an exchange with a foreground tag.
       _attempt = null;
-      _error = _ReadFailure.adapterInterrupted;
+      _error = _ReadFailure.interrupted;
     }
     _restoreRoutes();
     _syncController();
@@ -565,6 +571,9 @@ class _GalleryLiveRead extends ChangeNotifier
       !_receivedReadArchive &&
       _archiveIssue == null &&
       (_watchedFingerprint != null || _watchedCuFingerprints.isNotEmpty);
+
+  // Both filter validation and empty-state messages require the full ledger.
+  bool get _tripRecordsPending => _awaitingRecoveryArchive || _preparingLedger;
 
   void _archiveChanged(List<_LiveArchiveCard> archive, bool includeOverdraft) {
     final validateFilters = _awaitingRecoveryArchive;
@@ -770,9 +779,18 @@ class _GalleryLiveRead extends ChangeNotifier
             }
             _walletLoading = false;
             _walletIssue = null;
-            _detailPreview = null;
+            // An undo for another card refreshes the whole wallet. Keep the
+            // tapped face and section picker until this card's check finishes.
+            if (_detailPreview case final preview?) {
+              final previous = _walletCards
+                  .where((card) => card.id == preview.id)
+                  .firstOrNull;
+              if (previous == null || !rows.any(previous.matchesIndexRow)) {
+                _detailPreview = null;
+              }
+            }
             if (_detailId == null) _lastDetail = null;
-            _walletCards = List<GalleryCard>.generate(
+            _walletCards = List<_WalletIndexCard>.generate(
               rows.length,
               (i) => _WalletIndexCard(rows[i]),
               growable: false,
@@ -922,8 +940,9 @@ class _GalleryLiveRead extends ChangeNotifier
       if (entry != null) {
         allowSectionChoice();
         final item = await opening.view;
-        if (item == null) {
-          // An unreadable derived value cannot hide a valid document.
+        if (item == null && !opening.rebuilding) {
+          // An old entry is already queued. Don't discard its replacement
+          // if repacking finished while the detail worker was running.
           await _indexer.discard(entry.key);
         }
         if (_disposed || request != _detailRequest) return;
@@ -1122,7 +1141,7 @@ class _GalleryLiveRead extends ChangeNotifier
       _syncedFresh = _freshCurrent;
       // A background projection temporarily hides the ledger. Validate the
       // choice against the completed records, not that empty interval.
-      if (!_awaitingRecoveryArchive && !_preparingLedger) {
+      if (!_tripRecordsPending) {
         if (!sources.contains(navigation.source)) {
           navigation.source = '全部来源';
         }
@@ -1201,9 +1220,9 @@ class _GalleryLiveRead extends ChangeNotifier
     if (!busy && app.recoveredCapture?.interrupted == true) {
       return app.recoveryNotice ?? '上次读取已中断，请重新贴卡读取。';
     }
-    // A cold-start capture may arrive before or after the adapter rejects
-    // discovery. Only show a failed repeat when there is a result to keep.
-    if (_error == _ReadFailure.adapterInterrupted && _current == null) {
+    // A cold-start capture can arrive after the interruption. Only show
+    // a failed repeat when there is a result to keep.
+    if (_error == _ReadFailure.interrupted && _current == null) {
       return null;
     }
     return _error?.message;
@@ -1430,6 +1449,12 @@ class _GalleryLiveRead extends ChangeNotifier
           ? saved.card.id
           : (fingerprint == null ? 'live-current' : 'live:$fingerprint'),
       saved: sameSavedRead,
+      amusementIc:
+          app.parsedCard == null &&
+              app.felicaResult?.cardProductType == FelicaCardType.amusementIc
+          ? AmusementIcArchiveIdentity.fromRead(app.felicaResult?.amusementIc)
+          : null,
+      customName: sameSavedRead ? saved.saved.customName : null,
       name: sameSavedRead ? saved.card.name : summary.name,
       cardNumber: summary.cardNumber,
       applicationNumbers: _observedApplicationNumbers(app.applications),
@@ -1677,6 +1702,34 @@ class _GalleryLiveRead extends ChangeNotifier
     final identity = capture.pending?.identity;
     final capturedType =
         identity?.cardType ?? tuReaderText(summary['cardType']);
+    final isAmusementIc = fallback != null
+        ? fallback.identity.cardType == CardTypes.amusementIc
+        : product == FelicaCardType.amusementIc ||
+              (product == null &&
+                  (capturedType == CardTypes.amusementIc ||
+                      (decoded is Map &&
+                          decoded['productType'] ==
+                              FelicaCardType.amusementIc.name)));
+    final AmusementIcArchiveIdentity? amusementIc;
+    if (!isAmusementIc) {
+      amusementIc = null;
+    } else if (capture.snapshotJson != null) {
+      // Only the original checkpoint can identify this read. In particular a
+      // damaged code must not be repaired from the wallet or a loose summary.
+      final projection = capturedHistory == null || fallback == null
+          ? null
+          : projectAmusementIcArchive(capturedHistory, pending: fallback);
+      amusementIc = AmusementIcArchiveIdentity.fromCapturedData(
+        projection?.data,
+      );
+    } else {
+      // A partial read has no archive. Preserve a confirmed issuer on its own.
+      amusementIc = AmusementIcArchiveIdentity.fromRead(
+        decoded is Map
+            ? AmusementIcData.fromJson(decoded['amusementIc'])
+            : null,
+      );
+    }
     // Apply the current display option to the captured TU wallet, never to
     // the CU companion, a separate observation or a previously adjusted text.
     final display = ShanghaiBalanceDisplay.forCard(
@@ -1710,6 +1763,8 @@ class _GalleryLiveRead extends ChangeNotifier
           ? saved.card.id
           : (fingerprint == null ? 'live-recovery' : 'live:$fingerprint'),
       saved: sameSavedRead,
+      amusementIc: amusementIc,
+      customName: sameSavedRead ? saved.saved.customName : null,
       name: sameSavedRead
           ? saved.card.name
           : officialCardDisplayName(
@@ -1915,31 +1970,21 @@ class _GalleryLiveRead extends ChangeNotifier
       app.settings.setDockedNavigation(value);
 
   Future<bool> openQr() async {
-    if (_disposed || openingQr || app.qrAcquiring) return true;
-    // The main route is shared by all tabs. A trip away and back to home
-    // while NFC closes must not resurrect the old navigation request.
-    var leftHome = false;
-    void checkHome() {
-      if (navigation.page != GalleryPage.home || navigation.overlay != null) {
-        leftHome = true;
-      }
-    }
-
-    navigation.addListener(checkHome);
+    if (_disposed || openingQr || app.qrAcquiring || !_homeVisible) return true;
+    _qrOpenInterrupted = false;
     openingQr = true;
     notifyListeners();
     try {
       if (_closing) {
         await app.stop();
-      } else {
+      } else if (!app.finishingReadLocally) {
         await cancel();
       }
-      if (_disposed || leftHome || !_hostVisible) return true;
+      if (_disposed || _qrOpenInterrupted || !_homeVisible) return true;
       if (app.nfcReleaseFailed) return false;
       navigation.navigate(GalleryPage.qr);
       return true;
     } finally {
-      navigation.removeListener(checkHome);
       openingQr = false;
       if (!_disposed) notifyListeners();
       _scheduleListening();
@@ -2005,6 +2050,11 @@ class _GalleryLiveRead extends ChangeNotifier
     if (token != null && context != null && context.mounted) {
       GalleryFeedbackHost.readStatus(context, token, null);
     }
+    // Once a tag is promoted, the old ledger is no longer current. Retain
+    // its Home summary when navigation or a pause interrupts acquisition.
+    if (_needsNfcSession && app.lastResult != null) {
+      _error = _ReadFailure.interrupted;
+    }
     _attempt = null;
     _closing = true;
     _declineConflict();
@@ -2034,14 +2084,12 @@ class _GalleryLiveRead extends ChangeNotifier
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground && openingQr) _qrOpenInterrupted = true;
     if (!_foreground && _guiding && _guideRetried) {
       _endGuide();
       _refreshReadUi();
     }
-    // A failed discovery clears listening before its close reply. Invalidate
-    // that wait on suspension too, even if the app resumes before the reply.
-    if (!_foreground &&
-        (app.scan.listening || _guiding && app.scan.releasing)) {
+    if (!_foreground && _hasPendingWait) {
       unawaited(_stopWaiting());
     }
     if ((state == AppLifecycleState.paused ||
@@ -2410,12 +2458,22 @@ List<GalleryRecord> _withCashPurchases(
 /// Index rows allow scrolling and navigation immediately. Only mounted wallet
 /// rows request their capture's balance interpretation and imported brands.
 class _WalletIndexCard extends GalleryCard {
+  static String _indexName(SavedCard row) =>
+      row.cardType == CardTypes.amusementIc
+      ? tuReaderText(row.customName) ?? cardTypeLabel(row.cardType)
+      : row.displayName;
+
   _WalletIndexCard(SavedCard row)
-    : _lastReadAt = row.lastReadAt,
+    : _fingerprint = row.cardFingerprint,
+      _updatedAt = row.updatedAt,
+      _lastReadAt = row.lastReadAt,
       super.live(
         id: row.id,
         saved: true,
-        name: row.displayName,
+        name: _indexName(row),
+        amusementIc: row.cardType == CardTypes.amusementIc
+            ? AmusementIcArchiveIdentity.fromCapturedData(null)
+            : null,
         pan: row.cardNumber ?? '未提供',
         tail: '——',
         rawBalance: '——',
@@ -2428,6 +2486,19 @@ class _WalletIndexCard extends GalleryCard {
         applications: const [],
         face: 'blue',
       );
+
+  final String _fingerprint;
+  final int _updatedAt;
+
+  bool matchesIndexRow(SavedCard row) =>
+      row.id == id &&
+      row.cardFingerprint == _fingerprint &&
+      row.updatedAt == _updatedAt &&
+      row.lastReadAt == _lastReadAt &&
+      _indexName(row) == name &&
+      (row.cityName ?? '未知') == city &&
+      cardTypeLabel(row.cardType) == type &&
+      (row.cardNumber ?? '未提供') == pan;
 
   // Keep only the raw index values. A mounted row or a direct preview is
   // the first consumer of these labels, even when the whole index refreshes.
@@ -2493,7 +2564,11 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
   Future<GalleryCard?> _load(AppDependencies app, String id) async {
     final repo = app.cardRepository;
     try {
-      final header = await repo.displayIndex.header(id);
+      // The display index has no validated AIC identity. Only a mounted row
+      // needs to check one card's batches, including a possible older capture.
+      final header = widget.card.amusementIc == null
+          ? await repo.displayIndex.header(id)
+          : null;
       if (header != null) {
         return _ArchiveDisplayCodec.readHeader(
           id,
@@ -2516,16 +2591,16 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
     final needsEarlierBalance =
         saved.balanceFen != null &&
         latest?.snapshot?.context.observedFields['balanceFen'] != true;
-    if (needsEarlierBalance) {
+    if (needsEarlierBalance || saved.cardType == CardTypes.amusementIc) {
       final payload = await repo.readArchivePayload(id);
       final input = (payload, saved, app.includeShanghaiOverdraft);
       if (payload == null || payload.length <= 8 * 1024) {
-        return _retainedBalanceHeader(input);
+        return _retainedHeader(input);
       }
       return compute(
-        _retainedBalanceHeader,
+        _retainedHeader,
         input,
-        debugLabel: 'TrafArch wallet balance',
+        debugLabel: 'TrafArch wallet header',
       );
     }
     final history = ArchiveHistoryResult(
@@ -2541,7 +2616,7 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
     );
   }
 
-  static GalleryCard _retainedBalanceHeader((String?, SavedCard, bool) input) {
+  static GalleryCard _retainedHeader((String?, SavedCard, bool) input) {
     final (payload, saved, includeOverdraft) = input;
     final document = payload == null
         ? null
@@ -2699,6 +2774,16 @@ class _LiveArchiveCard extends _WalletCardView {
     ArchiveHistoryResult history,
     int? count,
   ) {
+    if (saved.cardType == CardTypes.amusementIc) {
+      final projection = projectAmusementIcArchive(history);
+      return _amusementIcCard(
+        id: saved.id,
+        saved: true,
+        identity: AmusementIcArchiveIdentity.fromCapturedData(projection.data),
+        customName: saved.customName,
+        readAt: projection.readAt,
+      );
+    }
     final raw =
         history.latestCapture?.snapshot?.extensions['applicationEvidence'];
     final evidence = ApplicationEvidence.parseList(raw);
@@ -2864,10 +2949,37 @@ String? _suicaEditingIssue(SavedCard saved, ArchiveHistoryResult history) {
   return null;
 }
 
+GalleryCard _amusementIcCard({
+  required String id,
+  required bool saved,
+  required AmusementIcArchiveIdentity identity,
+  required String? customName,
+  required DateTime? readAt,
+  String? face,
+}) => GalleryCard.live(
+  id: id,
+  saved: saved,
+  name: tuReaderText(customName) ?? identity.displayName,
+  amusementIc: identity,
+  tail: _tail(identity.accessCode),
+  pan: '未提供',
+  rawBalance: '——',
+  currencyCode: null,
+  city: '未知',
+  type: cardTypeLabel(CardTypes.amusementIc),
+  valid: '未知',
+  when: _readTime(readAt),
+  count: '——',
+  face: face ?? _AicBrand.presetId,
+  applications: const [],
+);
+
 GalleryCard _liveCard({
   required String id,
   required bool saved,
   required String name,
+  AmusementIcArchiveIdentity? amusementIc,
+  String? customName,
   required String? cardNumber,
   Map<String, String> applicationNumbers = const {},
   required List<ApplicationEvidence> evidence,
@@ -2881,29 +2993,38 @@ GalleryCard _liveCard({
   required int? count,
   required List<String> applications,
   String? face,
-}) => GalleryCard.live(
-  id: id,
-  saved: saved,
-  name: name,
-  tail: _tail(cardNumber),
-  pan: cardNumber ?? '未提供',
-  applicationNumbers: applicationNumbers,
-  rawBalance: balance,
-  octopusInclusiveBalanceMinor: octopusInclusiveBalanceMinor,
-  tftBalances:
-      (currencyCode == null || currencyCode == 'CNY') &&
-          !applications.contains('octopus')
-      ? TftBalances.fromApplications(evidence, readAt)
-      : null,
-  city: city.isEmpty ? '未知' : city,
-  type: type,
-  valid: valid,
-  when: _readTime(readAt),
-  count: count == null ? '未加载' : '$count 条',
-  face: face ?? _faceFor(type, applications),
-  applications: applications,
-  currencyCode: currencyCode,
-);
+}) => amusementIc != null
+    ? _amusementIcCard(
+        id: id,
+        saved: saved,
+        identity: amusementIc,
+        customName: customName,
+        readAt: readAt,
+        face: face,
+      )
+    : GalleryCard.live(
+        id: id,
+        saved: saved,
+        name: name,
+        tail: _tail(cardNumber),
+        pan: cardNumber ?? '未提供',
+        applicationNumbers: applicationNumbers,
+        rawBalance: balance,
+        octopusInclusiveBalanceMinor: octopusInclusiveBalanceMinor,
+        tftBalances:
+            (currencyCode == null || currencyCode == 'CNY') &&
+                !applications.contains('octopus')
+            ? TftBalances.fromApplications(evidence, readAt)
+            : null,
+        city: city.isEmpty ? '未知' : city,
+        type: type,
+        valid: valid,
+        when: _readTime(readAt),
+        count: count == null ? '未加载' : '$count 条',
+        face: face ?? _faceFor(type, applications),
+        applications: applications,
+        currencyCode: currencyCode,
+      );
 
 String _tail(String? number) {
   final digits = number?.replaceAll(RegExp(r'[^0-9A-Za-z]'), '') ?? '';
@@ -3224,18 +3345,27 @@ List<GalleryRecord> _galleryRecords(
     if (annual != null &&
         !entry.info.isRecharge &&
         entry.mode != TripModeFilter.other) {
+      // The presenter excludes unknown and inferred clocks, including
+      // instants outside DateTime after the Chengdu offset is applied.
+      final clock = entry.journeyEvent?.endpoint.time;
       annual.local(
         row,
         local,
         mode: entry.mode,
-        provenDebit: entry.info.isConsume || (trip.tripDelta ?? 0) < 0,
-        clock:
-            profile == LocalTripProfile.lingnan ||
-                trip.timestamp.millisecondsSinceEpoch == 0
-            ? null
-            : tft && trip.timestamp.isUtc
-            ? trip.timestamp.add(const Duration(hours: 8))
-            : entry.journeyEvent?.endpoint.time,
+        // A signed display delta alone cannot validate an unknown wallet
+        // operation. TFT has independent terminal and count-purse evidence.
+        provenDebit:
+            (trip.tripDelta ?? 0) < 0 ||
+            (entry.info.isConsume &&
+                (tft ||
+                    hasLocalWalletAmount(
+                      trip,
+                      profile,
+                      local.walletCurrencyCode,
+                    ))),
+        clock: tft && clock != null && clock.isUtc
+            ? clock.add(const Duration(hours: 8))
+            : clock,
         precision: profile == LocalTripProfile.wuhan
             ? AnnualFootprintTimePrecision.minute
             : AnnualFootprintTimePrecision.second,
@@ -3548,6 +3678,28 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
           ? event?.role == JourneyEventRole.entry
           : journey.state == JourneyState.inProgress);
   final line = start?.line ?? observed?.line ?? info.line ?? end?.line;
+  // A completed journey uses the charged exit. Prefer the actual station
+  // map over the issuing city. A missing city is common on older cards.
+  bool businessSeat() {
+    if (kind != 'rail' || entryOnly || (!completed && adjustment)) return false;
+    final seat = journey == null ? event?.seatLabel : journey.seatLabel;
+    if (seat != daxingBusinessSeat) return false;
+    final charged = storedEvents
+        .where(
+          (item) =>
+              item.seatLabel == seat && item.role != JourneyEventRole.entry,
+        )
+        .lastOrNull;
+    final code = mappedJourneyCityCode(
+      charged?.displayCityCode ?? event?.displayCityCode,
+    );
+    final city = journeyCityLabel(
+      journeyText(charged?.displayCityLabel ?? event?.displayCityLabel),
+    );
+    if (code != null) return code == '1000';
+    return city == null || city == '北京';
+  }
+
   final title = switch (kind) {
     'recharge' => '充值',
     'bus' when facility != null => facility.nameLabel,
@@ -3643,6 +3795,7 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   return <String, dynamic>{
     'kind': kind,
     'facility': ?facility,
+    if (businessSeat()) 'seatLabel': daxingBusinessSeat,
     'date': clock.date,
     'isoDate': ?clock.isoDate,
     if (startDay != null && endDay != null && startDay != endDay)
@@ -4009,7 +4162,7 @@ extension _GalleryLivePages on _GalleryViewState {
     }
     final tabs = [
       ExpertReadTab.information,
-      ExpertReadTab.transit,
+      if (c.current.amusementIc == null) ExpertReadTab.transit,
       if (CardParserIds.isTUnionFamily(live.app.parsedCard?.parserId))
         ExpertReadTab.compliance,
       ExpertReadTab.raw,
@@ -4090,8 +4243,20 @@ extension _GalleryLivePages on _GalleryViewState {
         children.add(_kv(row[0], row[1]));
       }
     }
+    if (section['amusementIc'] case final AmusementIcArchiveIdentity identity) {
+      children.addAll(_amusementIcFields(identity));
+    }
     return children;
   }
+
+  List<Widget> _amusementIcFields(AmusementIcArchiveIdentity identity) => [
+    _kv('发行品牌', identity.issuer),
+    _kv('Access Code', identity.formattedAccessCode ?? '未读取', mono: true),
+    if (identity.accessCode case final code?) ...[
+      _gap(12),
+      _copyAccessCode(code),
+    ],
+  ];
 
   Widget _liveExpertGroupHeader(String title, {required bool first}) => Padding(
     padding: EdgeInsets.only(top: first ? 0 : 18, bottom: 6),
@@ -4103,6 +4268,7 @@ extension _GalleryLivePages on _GalleryViewState {
   );
 
   String _expertCurrency(AppDependencies app) =>
+      _balanceCurrency(c.current) ??
       c.current.currencyCode ??
       (app.recoveredCapture != null ||
               app.parsedCard?.parserId == CardParserIds.tunionCash
@@ -4121,6 +4287,45 @@ extension _GalleryLivePages on _GalleryViewState {
     if (tab == ExpertReadTab.information) {
       final capture = app.recoveredCapture;
       final decoded = live.recoveredDecoded;
+      if (c.current.amusementIc case final identity?) {
+        final systems =
+            felica?.systemCodes ??
+            switch (decoded?['systemCodes']) {
+              final List codes =>
+                codes
+                    .whereType<int>()
+                    .where((code) => code >= 0 && code <= 0xFFFF)
+                    .toList(),
+              _ => const <int>[],
+            };
+        final data =
+            felica?.amusementIc ??
+            AmusementIcData.fromJson(decoded?['amusementIc']);
+        return [
+          {
+            'title': '卡片识别',
+            'open': true,
+            'rows': <List<String>>[
+              ['卡片名称', c.current.name],
+              ['协议', 'FeliCa'],
+              ['IDm', felica?.idm ?? tuReaderText(decoded?['idm']) ?? '未知'],
+              if (systems.isNotEmpty)
+                ['系统码', FelicaHex.systemCodeText(systems)],
+              if (data?.dataFormatCode case final dfc?)
+                ['数据格式码', FelicaHex.wordCode(dfc)],
+              if (data?.note case final note?) ['说明', note],
+              [
+                '识别状态',
+                felica?.stateText ??
+                    tuReaderText(decoded?['stateText']) ??
+                    '未知',
+              ],
+              ['读取时间', c.current.when],
+            ],
+            'amusementIc': identity,
+          },
+        ];
+      }
       final parser =
           parsed?.parserName ??
           felica?.displayName ??
@@ -4214,6 +4419,16 @@ extension _GalleryLivePages on _GalleryViewState {
             () => [
               _kv('IDm', fields['idm']?.toString() ?? '未知'),
               _kv('识别状态', fields['stateText']?.toString() ?? '未知'),
+              // A secondary 88B4 result belongs to its own system. Never
+              // promote it over the primary transit card or fill its PAN.
+              if (entry.key == '88B4' &&
+                  c.current.amusementIc == null &&
+                  fields['productType'] == FelicaCardType.amusementIc.name)
+                ..._amusementIcFields(
+                  AmusementIcArchiveIdentity.fromRead(
+                    AmusementIcData.fromJson(fields['amusementIc']),
+                  ),
+                ),
               if (fields['wallets'] case final List wallets)
                 for (final wallet in wallets.whereType<Map>())
                   _kv(

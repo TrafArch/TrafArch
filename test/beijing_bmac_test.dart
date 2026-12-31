@@ -5,6 +5,7 @@ import 'package:transit_card_analyzer/features/archive/application/card_identifi
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
+import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/home/presentation/result_labels.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
@@ -22,6 +23,7 @@ import 'support/local_wallet_history.dart';
 LocalCardReader _legacyReader(
   _Link link, {
   List<int>? expiry,
+  String clock = '20261021123020',
   (int, int)? Function(List<int> command)? rowFor,
 }) => LocalCardReader((cmd) async {
   final response = await link.call(cmd);
@@ -37,7 +39,7 @@ LocalCardReader _legacyReader(
       amount: 100,
       kind: row.$2,
       terminal: '100000010203',
-      timestamp: '20261021123020',
+      timestamp: clock,
     ),
   );
 });
@@ -50,6 +52,25 @@ Future<Map<String, dynamic>> _beijing(List<(int, int)> rows) async {
         : null,
   ).scan();
   return scan.applications.singleApp('df1001').toJson();
+}
+
+Future<CardSessionSnapshot> beijingWalletSnapshot(
+  List<(int, int)> rows, {
+  bool primary = false,
+}) async => _capture(await _beijing(rows), primary: primary);
+
+Future<CardSessionSnapshot> beijingNewYearSnapshot() async {
+  final scan = await _legacyReader(
+    _Link(),
+    clock: '20260101001500',
+    rowFor: (cmd) => toHex(cmd) == '00B201C417' ? (19, 6) : null,
+  ).scan();
+  final app = scan.applications.singleApp('df1001').toJson();
+  final rows = app['payload']['records'] as List;
+  final trip = rows.singleWhere((row) => row['type'] == 2);
+  // Emulate the original device at UTC+08, regardless of the test runner.
+  trip['timestamp'] = DateTime.utc(2025, 12, 31, 16, 15).millisecondsSinceEpoch;
+  return _capture(app);
 }
 
 CardSessionSnapshot _capture(
@@ -193,6 +214,42 @@ void main() {
       final imported = await reimportArchiveFields(snapshot.encode());
       expect(projectGalleryArchiveSpending(imported).total, spending.total);
     }
+  });
+
+  test('北京互通卡跨年时只采用能核对完整流水的卡内时钟', () async {
+    final snapshot = await beijingNewYearSnapshot();
+    final history = localHistory([localBatch('read', snapshot)]);
+    final fields = history.localCardRecords.single.fields;
+    final raw = (fields['rawBody'] as List).cast<int>();
+    final saved = DateTime.fromMillisecondsSinceEpoch(fields['timestamp']);
+    DateTime restored(Map<String, dynamic> row) =>
+        restoreLocalTripRecord(row, profile: .beijing)!.timestamp;
+    expect(restored(fields), DateTime.utc(2026, 1, 1, 0, 15));
+    expect(fields['timestamp'], saved.millisecondsSinceEpoch);
+    for (final changes in [
+      {'fileSelector': 0x4c},
+      {'posType': 0x09},
+      {'statusCode': 20},
+      {'balanceDelta': -99},
+      {'terminalHex': '100000010204'},
+      {'timeZoneOffsetMinutes': 0},
+      {
+        'capturedTimes': {
+          'timestamp': {'civil': '2025-12-31T16:15:00'},
+        },
+      },
+      {'rawBody': raw.sublist(1)},
+      {'rawBody': raw.toList()..[5] = 256},
+      {'rawBody': raw.toList()..[19] = 0x32},
+      {'rawBody': raw.toList()..[22] = 0x15},
+    ]) {
+      expect(restored({...fields, ...changes}), saved, reason: '$changes');
+    }
+    expect(restored({...fields, 'utc': true}), saved.toUtc());
+    final old = DateTime(2024, 1, 1);
+    expect(restored({...fields, 'timestamp': old.millisecondsSinceEpoch}), old);
+    expect(restored({...fields, 'timestamp': 0}).millisecondsSinceEpoch, 0);
+    expect(restoreLocalTripRecord(fields, profile: .general)!.timestamp, saved);
   });
 
   test('北京互通卡的复合消费计入支出，充值保留正数', () async {

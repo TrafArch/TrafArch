@@ -224,7 +224,9 @@ class ArchiveDocumentStore {
       batches: batches,
       fieldObservationTimes: times,
       importedRecords: preserved?.importedRecords ?? const [],
-      retainedSummaries: preserved?.retainedSummaries ?? const [],
+      retainedSummaries: preserved == null
+          ? const []
+          : _preserveSummarySources(preserved, batches),
       extensions: preserved?.extensions ?? const {},
       cardExtensions: preserved?.cardExtensions ?? const {},
       batchExtensions: {
@@ -667,7 +669,12 @@ class ArchiveDocumentStore {
           batches: combinedBatches.values.toList(),
           fieldObservationTimes: summary.times,
           importedRecords: rows,
-          retainedSummaries: _mergeSummaries(existing, source, summary.card),
+          retainedSummaries: _mergeSummaries(
+            existing,
+            source,
+            summary.card,
+            combinedBatches.values,
+          ),
           extensions: _mergeExtras(
             existing.extensions,
             source.extensions,
@@ -770,24 +777,83 @@ bool _isFirstTuReaderCapturePair(
   );
 }
 
+Map<String, dynamic> _summaryBatchLink(CardReadBatch batch) => {
+  'version': 1,
+  'id': batch.id,
+  'readAt': batch.readAt,
+  'parseVersion': batch.parseVersion,
+};
+
+// Older backups can already contain displaced summaries. Only the original
+// document can still prove which batch held their exact payload before a
+// replay. Never infer ownership from another backup or replace a future link.
+List<Map<String, dynamic>> _preserveSummarySources(
+  CardArchiveDocument source,
+  Iterable<CardReadBatch> current,
+) {
+  final summaries = source.retainedSummaries;
+  if (summaries.every((s) => s.containsKey('sourceBatch'))) return summaries;
+  late final byId = {for (final batch in current) batch.id: batch};
+  final unique = <String, CardReadBatch?>{};
+  for (final batch in source.batches) {
+    unique.update(batch.payloadJson, (_) => null, ifAbsent: () => batch);
+  }
+  return summaries.map((summary) {
+    if (summary.containsKey('sourceBatch')) return summary;
+    if (summary['card'] case {
+      'lastReadAt': final int at,
+      'sessionDataJson': final String raw,
+    }) {
+      final batch = unique[raw];
+      if (batch == null || batch.readAt > at) return summary;
+      final updated = byId[batch.id];
+      if (updated != null &&
+          updated.payloadJson != raw &&
+          updated.readAt == batch.readAt &&
+          updated.parseVersion == batch.parseVersion) {
+        return {...summary, 'sourceBatch': _summaryBatchLink(batch)};
+      }
+    }
+    return summary;
+  }).toList();
+}
+
 List<Map<String, dynamic>> _mergeSummaries(
   CardArchiveDocument previous,
   CardArchiveDocument incoming,
   SavedCard merged,
+  Iterable<CardReadBatch> batches,
 ) {
   final summaries = <String, Map<String, dynamic>>{};
+  final linked = <String>{};
   void retain(Map<String, dynamic> summary) {
-    summaries.putIfAbsent(_canonical(summary), () => summary);
+    final key = _canonical(summary);
+    // An older writer can return the very same summary without the link.
+    // Only subsume an exact copy, including all unknown metadata. Distinct
+    // batch links remain distinct even if their summary fields coincide.
+    if (CardArchiveDocument.summarySourceBatch(summary) != null) {
+      final bare = _canonical(Map.of(summary)..remove('sourceBatch'));
+      linked.add(bare);
+      summaries.remove(bare);
+    }
+    if (!linked.contains(key)) summaries.putIfAbsent(key, () => summary);
   }
 
-  previous.retainedSummaries.forEach(retain);
-  incoming.retainedSummaries.forEach(retain);
+  _preserveSummarySources(previous, batches).forEach(retain);
+  _preserveSummarySources(incoming, batches).forEach(retain);
   for (final source in [previous, incoming]) {
     if (source.card.sessionDataJson != null &&
         source.card.sessionDataJson != merged.sessionDataJson) {
+      // A later replay can replace the batch envelope. Record its identity
+      // while this source still proves ownership by the exact captured text.
+      final batch = source.batches
+          .where((b) => b.payloadJson == source.card.sessionDataJson)
+          .singleOrNull;
       retain({
         'format': 'trafarch.card-summary',
         'version': 1,
+        if (batch != null && source.card.lastReadAt != null)
+          'sourceBatch': _summaryBatchLink(batch),
         'card': {...source.cardExtensions, ...source.card.toJson()},
         'fieldObservationTimes': source.fieldObservationTimes,
       });

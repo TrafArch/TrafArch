@@ -7,7 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_card_info.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/archive_display_index.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_balance.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
@@ -328,6 +330,66 @@ void main() {
     );
   });
 
+  test('未建索引的旧八达通卡包和详情只从本卡唯一有效的 0117 块还原含额度金额', () async {
+    final block = {
+      'label': '0117 / 0',
+      'bytes': [0, 0, 1, 0x5e, ...List.filled(12, 0)],
+    };
+    final blank = {...block, 'bytes': List.filled(16, 0)};
+    final failed = {...block, 'error': 'failed'};
+    int? inclusive(SavedCard card) => archivedOctopusInclusiveBalanceMinor(
+      card,
+      CardSessionSnapshot.decode(card.sessionDataJson!),
+    );
+    for (final (index, (otherCard, blocks, expected)) in [
+      (false, [block], 3500),
+      (true, [block], null),
+      (false, [block, block], null),
+      (false, [blank], null),
+      (false, [failed], null),
+      (false, [failed, block], 3500),
+    ].indexed) {
+      final id = 'legacy-octopus-$index';
+      final idm = '010101020304050$index';
+      final payload = CardSessionSnapshot(
+        context: const ArchiveContext(systemId: 'felica_octopus'),
+        extensions: {
+          'felicaSystems': {
+            '8008': {
+              'idm': otherCard ? '0101010203040599' : idm,
+              'rawBlocks': [
+                ...blocks,
+                {'label': 'unneeded-block'},
+              ],
+              'frames': ['unneeded-frame'],
+            },
+          },
+        },
+      ).encode();
+      final doc = _document(id, cardType: CardTypes.octopus);
+      await repository.importDocuments([
+        doc.copyWith(
+          card: doc.card.copyWith(
+            cardFingerprint: 'felica:octopus:idm:$idm',
+            sessionDataJson: Value(payload),
+          ),
+        ),
+      ]);
+      final saved = (await repository.getArchiveRows(id)).card!;
+      expect(inclusive(saved), expected);
+      read.values.clear();
+      read.selects = 0;
+      final preview = (await repository.walletPreview(id))!.card;
+      expect(inclusive(preview), expected);
+      expect(read.selects, 1);
+      expect(preview.sessionDataJson, isNot(contains('unneeded-')));
+      expect(
+        (await repository.getArchiveRows(id)).card!.sessionDataJson,
+        payload,
+      );
+    }
+  });
+
   // These fixtures deliberately give several cards the same source ID.
   Future<void> importSeparateOwners(List<CardArchiveDocument> cards) async {
     final preview = await repository.previewImportDocuments(cards);
@@ -552,6 +614,77 @@ void main() {
     expect((await open())!.card!.customName, '新卡名');
     await repository.deleteCard('selected');
     expect(await open(), null);
+  });
+
+  test('年度足迹不复用旧乘车口径，重建前仍可打开兼容的卡片详情', () async {
+    final doc = _document('stored', fingerprint: 'test:stored');
+    await repository.importDocuments([doc]);
+    final index = repository.displayIndex;
+    final key = (await index.pending()).single;
+    final data = ArchiveDisplayData(
+      identities: {doc.card.cardFingerprint},
+      header: 'preview',
+      body: Uint8List.fromList([1, 2]),
+      annual: Uint8List.fromList([3, 4]),
+    );
+    expect(await index.publish(key, data), isTrue);
+    for (var version = 1; version < ArchiveDisplayIndex.format; version++) {
+      await db.customStatement('UPDATE archive_display_index SET format=?', [
+        version,
+      ]);
+      expect((await index.read(key.id))!.body, [1, 2]);
+      final report = await repository.reportInput();
+      expect(report.indexed, isEmpty);
+      expect(report.decodeRows().single.card!.id, key.id);
+      expect(await index.pending(), [key]);
+    }
+    await db.customStatement('UPDATE archive_display_index SET format=2.5');
+    expect(await index.read(key.id), null);
+    expect(await index.publish(key, data), isTrue);
+    expect((await repository.reportInput()).indexed.single.body, [3, 4]);
+  });
+
+  test('北京互通卡跨年校正前的旧展示索引需回原档案取时钟', () async {
+    final secondary = _document('secondary');
+    final payload = CardSessionSnapshot(
+      extensions: const {
+        'applicationEvidence': [
+          {'appId': 'df1001', 'confirmed': true},
+        ],
+      },
+    ).encode();
+    await repository.importDocuments([
+      _document('stored', cardType: CardTypes.localCard),
+      secondary.copyWith(
+        card: secondary.card.copyWith(sessionDataJson: Value(payload)),
+      ),
+    ]);
+    final index = repository.displayIndex;
+    final keys = await index.pending();
+    expect(keys, hasLength(2));
+    for (final key in keys) {
+      await index.publish(
+        key,
+        ArchiveDisplayData(
+          identities: {'legacy-${key.id}'},
+          header: 'preview',
+          body: Uint8List.fromList([1]),
+          annual: Uint8List.fromList([2]),
+        ),
+      );
+      expect((await index.read(key.id))!.body, [1]);
+    }
+    // The next annual-only change does not invalidate corrected local clocks.
+    await db.customStatement('UPDATE archive_display_index SET format=7');
+    for (final key in keys) {
+      expect((await index.read(key.id))!.body, [1]);
+    }
+    expect((await repository.reportInput()).indexed, isEmpty);
+    await db.customStatement('UPDATE archive_display_index SET format=6');
+    for (final key in keys) {
+      expect(await index.read(key.id), null);
+    }
+    expect(await index.pending(), keys);
   });
 
   test('年度输入冷开只取一次 SQLite 快照，未建索引的档案仍完整可读', () async {

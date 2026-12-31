@@ -1,6 +1,7 @@
 import '../../../protocols/felica/models/amusement_ic_data.dart';
 import '../domain/card_fingerprint.dart';
 import '../domain/card_types.dart';
+import '../domain/pending_card_save.dart';
 import 'archive_history.dart';
 
 /// A complete identity from one frozen capture, never assembled from separate
@@ -22,10 +23,15 @@ class AmusementIcArchiveProjection {
 }
 
 AmusementIcArchiveProjection projectAmusementIcArchive(
-  ArchiveHistoryResult history,
-) {
+  ArchiveHistoryResult history, {
+  PendingCardSave? pending,
+}) {
+  // A recovery checkpoint contains only its own snapshot and pending identity.
+  // Never try to find the missing fields in another read of the same card.
   final card = history.card;
-  if (card == null || card.cardType != CardTypes.amusementIc) {
+  final type = card?.cardType ?? pending?.identity.cardType;
+  final expected = card?.cardFingerprint ?? pending?.fingerprint;
+  if (type != CardTypes.amusementIc || expected == null) {
     return const AmusementIcArchiveProjection();
   }
 
@@ -71,7 +77,7 @@ AmusementIcArchiveProjection projectAmusementIcArchive(
       issues.add('${batch.id}: Amusement IC 身份字段不完整，原始快照已保留');
       continue;
     }
-    if (fingerprint != card.cardFingerprint) {
+    if (fingerprint != expected) {
       issues.add('${batch.id}: Amusement IC 身份与卡片指纹不一致，原始快照已保留');
       continue;
     }

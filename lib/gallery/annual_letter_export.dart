@@ -56,7 +56,7 @@ void paintAnnualLetterCard({
   required ui.Picture art,
   required ui.Image icon,
   required AnnualLetterSnapshot snapshot,
-  Color cutout = const Color(0xFFFFFFFF),
+  Color? cutout = const Color(0xFFFFFFFF),
 }) {
   final colors = layout.colors;
   final card = RRect.fromRectAndRadius(
@@ -359,7 +359,7 @@ void _paintTicketCuts(
   Canvas canvas,
   AnnualLetterCardLayout layout,
   AnnualLetterCardColors colors,
-  Color cutout,
+  Color? cutout,
 ) {
   final y = layout.dividerY;
   final dash = Paint()
@@ -376,7 +376,11 @@ void _paintTicketCuts(
     x += dashWidth + gap;
   }
 
-  final cut = Paint()..color = cutout;
+  // Clear only on the standalone PNG canvas. A preview shares its canvas
+  // with the sheet and paints the surrounding surface into the notches.
+  final cut = cutout == null
+      ? (Paint()..blendMode = BlendMode.clear)
+      : (Paint()..color = cutout);
   final ring = Paint()
     ..color = colors.border
     ..style = PaintingStyle.stroke
@@ -441,6 +445,7 @@ Future<Uint8List> encodeAnnualLetterPng({
     art: art.picture(night),
     icon: art.icon,
     snapshot: snapshot,
+    cutout: null,
   );
   final picture = recorder.endRecording();
   try {

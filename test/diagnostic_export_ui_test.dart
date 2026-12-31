@@ -246,6 +246,52 @@ void main() {
     });
   }
 
+  for (final change in ['暂时不可读', '空文件', '已移除']) {
+    testWidgets('导出发现所选日志有变化时同步列表，其他记录保留勾选（$change）', (tester) async {
+      final store = _UnreadableLog(false)..blocked = false;
+      final logger = AppLogger(store: store)..enabled = true;
+      logger.startSession('blocked').end(DiagnosticOutcome.partial);
+      logger.startSession('ready').end(DiagnosticOutcome.success);
+      final exporter = _Exporter();
+      await _mountManager(tester, logger, exporter: exporter);
+      await tester.tapAndSettle(find.text('全选记录'));
+      switch (change) {
+        case '暂时不可读':
+          store.blocked = true;
+        case '空文件':
+          store.sessions['blocked'] = '';
+        case '已移除':
+          store.sessions.remove('blocked');
+      }
+      final export = find.widgetWithText(FilledButton, '导出');
+      final beforeExport = store.listings;
+      await tester.tapAndSettle(export);
+      expect(store.listings, beforeExport + 1);
+      expect(exporter.content, isNull);
+      expect(find.textContaining('部分读取'), findsNothing);
+      expect(find.text('取消全选'), findsOneWidget);
+      switch (change) {
+        case '暂时不可读':
+          _expectExportDisabled(tester);
+          expect(find.textContaining('暂时无法读取'), findsOneWidget);
+          store.blocked = false;
+          await tester.tapAndSettle(find.text('重试读取'));
+          expect(find.textContaining('部分读取'), findsOneWidget);
+        case '空文件':
+          _expectExportDisabled(tester);
+          await tester.tapAndSettle(find.textContaining('没有可导出的内容'));
+        case '已移除':
+          _expectSelected(tester, isTrue);
+      }
+      await tester.tapAndSettle(export);
+      final exported = jsonDecode(exporter.content!)['sessions'] as List;
+      expect(
+        exported.map((entry) => entry['sessionId']),
+        unorderedEquals(['ready', if (change == '暂时不可读') 'blocked']),
+      );
+    });
+  }
+
   testWidgets('不可读日志不会自动勾选或导出空内容，用户仍可明确选择清理', (tester) async {
     final store = _UnreadableLog(false);
     final logger = AppLogger(store: store)..enabled = true;
@@ -317,6 +363,51 @@ void main() {
       await tester.tapAndSettle(find.text('打开日志'));
       await tester.tapAndSettle(find.text('取消'));
       expect(message, findsNothing);
+    });
+  }
+
+  for (final deleting in [false, true]) {
+    testWidgets('日志列表较长时失败提示直接可见，保留选择供重试 deleting=$deleting', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final store = _PartialDelete();
+      final logger = AppLogger(store: store)..enabled = true;
+      for (var index = 0; index < 20; index++) {
+        logger.startSession('session-$index').end(DiagnosticOutcome.success);
+      }
+      final exporter = _Exporter()..fail = true;
+      await _mountManager(tester, logger, exporter: exporter);
+      if (deleting) {
+        await tester.tapAndSettle(find.text('全选记录'));
+        await _removeSelected(tester);
+      } else {
+        await tester.tapAndSettle(find.widgetWithText(FilledButton, '导出'));
+      }
+      final error = find.textContaining(deleting ? '部分日志' : '导出失败');
+      expect(error, findsOneWidget);
+      expect(error.hitTestable(), findsOneWidget);
+      expect(find.byType(CheckboxListTile).first.hitTestable(), findsOneWidget);
+      tester.view.physicalSize = const Size(720, 360);
+      await tester.pumpAndSettle();
+      expect(error.hitTestable(), findsOneWidget);
+      final rows = tester.widgetList<CheckboxListTile>(
+        find.byType(CheckboxListTile),
+      );
+      expect(
+        rows.where((row) => row.value == true),
+        hasLength(deleting ? 19 : 1),
+      );
+      if (deleting) {
+        await _removeSelected(tester);
+        expect(find.text('暂无日志记录'), findsOneWidget);
+      } else {
+        exporter.fail = false;
+        await tester.tapAndSettle(find.widgetWithText(FilledButton, '导出'));
+        expect(find.byType(AlertDialog), findsNothing);
+      }
+      expect(error, findsNothing);
     });
   }
 
@@ -486,8 +577,15 @@ class _UnreadableLog extends MemoryLogStore {
   _UnreadableLog(this.legacyBlocked);
   final bool legacyBlocked;
   bool blocked = true;
+  int listings = 0;
   Completer<void>? retry;
   bool retryStarted = false;
+
+  @override
+  Future<List<LogStoreEntry>> entries() {
+    listings++;
+    return super.entries();
+  }
 
   @override
   Future<String> read(String id) async {

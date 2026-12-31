@@ -1775,7 +1775,10 @@ class _ArchiveEvent {
           : archiveRecordBalanceFen(record),
       walletDeltaFen: confirmedBalance == null ? null : _walletDeltaFen,
       processBalance: processBalanceEvidence(processPositions),
-      seatLabel: mode == TripModeFilter.rail
+      seatLabel:
+          mode == TripModeFilter.rail &&
+              !record.isTunionRecharge &&
+              (record.context.minorUnitDigits ?? 2) == 2
           ? journeySeatLabel(
               line: journeyIdentifier(line),
               amountFen: seatAmount is int ? seatAmount : null,

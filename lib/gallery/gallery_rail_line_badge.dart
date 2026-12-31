@@ -34,6 +34,7 @@ class _GalleryRailLineBadge extends StatelessWidget {
     this.cityName,
     this.citySystem,
     this.labelFallback,
+    this.darkTicket = false,
   });
 
   final String line;
@@ -41,6 +42,7 @@ class _GalleryRailLineBadge extends StatelessWidget {
   final String? cityName;
   final String? citySystem;
   final Widget? labelFallback;
+  final bool darkTicket;
 
   Widget _label(Color background, Color foreground) => DecoratedBox(
     decoration: BoxDecoration(
@@ -69,7 +71,10 @@ class _GalleryRailLineBadge extends StatelessWidget {
     final theme = Theme.of(context);
     final tokens = theme.extension<GalleryTokens>()!;
     late final neutral =
-        labelFallback ?? _label(tokens.tripBadgeRail, tokens.tripBadgeOnRail);
+        labelFallback ??
+        (darkTicket
+            ? _label(_BusinessInk.smoke, _BusinessInk.gold)
+            : _label(tokens.tripBadgeRail, tokens.tripBadgeOnRail));
     if (cityCode == null && cityName == null) return neutral;
     final catalog = _GalleryRailLineCatalogScope.of(context);
     if (catalog == null) return neutral;
@@ -86,7 +91,7 @@ class _GalleryRailLineBadge extends StatelessWidget {
 
     final icon = catalog.icon(code, label);
     if (icon == null) return fallback();
-    final path = theme.brightness == Brightness.dark
+    final path = darkTicket || theme.brightness == Brightness.dark
         ? icon.darkPath ?? icon.path
         : icon.path;
     return LayoutBuilder(

@@ -300,6 +300,27 @@ void main() {
     );
   });
 
+  test('切换视觉库只清理旧包，保留前一版和摘要前缀相同的其他文件', () async {
+    final first = visualFixture(work);
+    final second = visualFixture(work, secondLine: true);
+    final third = visualFixture(work, cityName: '新城市');
+    await install(1, first);
+    final backup = File.fromUri(
+      cache.uri.resolve('${fixtureHash(first)}.backup.sqlite'),
+    );
+    await backup.writeAsString('保留副本');
+    await install(2, second);
+    await install(3, third);
+
+    File payload(Uint8List bytes) =>
+        File.fromUri(cache.uri.resolve('${fixtureHash(bytes)}.sqlite'));
+    expect(await payload(first).exists(), isFalse);
+    expect(await payload(second).exists(), isTrue);
+    expect((await openStore().load())?.revision, 3);
+    expect(await backup.exists(), isTrue);
+    expect(await backup.readAsString(), '保留副本');
+  });
+
   test('视觉库检查更新时核对已载入的下载原件，并保留本次仍可用的图标', () async {
     useSupportPath((_) async => work.path);
     final bytes = visualFixture(work);
@@ -484,6 +505,38 @@ void main() {
     await pointer.writeAsBytes(saved);
     expect((await restarted.cachedRevision()).available, isTrue);
   });
+
+  for (final verifyFile in [false, true]) {
+    test('冷启动视觉原件缺失，同版恢复后复用本地文件并通知图标 verifyFile=$verifyFile', () async {
+      final bytes = visualFixture(work);
+      final digest = fixtureHash(bytes);
+      await install(12, bytes);
+      final payload = File.fromUri(cache.uri.resolve('$digest.sqlite'));
+      await payload.delete();
+      var reads = 0;
+      final restarted = DownloadedVisualPackStore(() async {
+        reads++;
+        return cache;
+      });
+      final revisions = <int>[];
+      restarted.changes.addListener(
+        () => revisions.add(restarted.changes.value),
+      );
+      expect(await restarted.load(), isNull);
+      expect(await restarted.load(), isNull);
+      expect(reads, 1);
+      expect(revisions, isEmpty);
+
+      await install(12, bytes);
+      final check = restarted.cachedRevision(verifyFile: verifyFile);
+      final other = restarted.cachedRevision(verifyFile: !verifyFile);
+      expectCached(await check, 12, digest, available: true);
+      expectCached(await other, 12, digest, available: true);
+      expect((await restarted.load())?.systemSvg('下载城市'), isNotNull);
+      expect(revisions, [12]);
+      expect(reads, 2);
+    });
+  }
 
   test('启动时临时无法访问视觉目录，后续加载重试并刷新已显示的线路图标', () async {
     await installDefault();

@@ -5,6 +5,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_record_count.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/application/suica_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
@@ -284,6 +285,212 @@ void main() {
     expect(updated.card.balanceText, 'JP￥850');
   });
 
+  test('同批次重读前后两份备份往返合并，不完整块只展示和导出一次', () async {
+    final app = felicaArchiveApp(testDatabase());
+    await app.init();
+    final repo = app.cardRepository;
+    await _saveSuica(app, 100, 900, truncated: true);
+    final older = (await repo.exportDocuments()).single;
+    await _saveSuica(app, 200, 900, truncated: true);
+    final newer = (await repo.exportDocuments()).single;
+    expect(newer.batches.single.id, older.batches.single.id);
+    expect(newer.card.sessionDataJson, isNot(older.card.sessionDataJson));
+    for (final (first, next) in [(older, newer), (newer, older)]) {
+      await repo.deleteCard(newer.card.id);
+      await repo.importDocuments([first]);
+      await repo.importDocuments([next]);
+      final merged = (await repo.exportDocuments()).single;
+      expect(merged.batches, newer.batches);
+      final retained = merged.retainedSummaries.single;
+      expect(retained['card']['sessionDataJson'], older.card.sessionDataJson);
+      final roundTrip = CardArchiveDocument.decode(merged.encode());
+      await repo.importDocuments([roundTrip]);
+      await repo.importDocuments([next]);
+      expect((await repo.exportDocuments()).single.encode(), merged.encode());
+      final history = await ArchiveHistory(repo).load(merged.card.id);
+      expect(projectArchiveRecords([history]), hasLength(1));
+      expect(ArchiveRecordCount.fromHistory(history).savedRecordCount, 1);
+      expect(history.batches.single.id, newer.batches.single.id);
+      expect(history.balanceText, 'JP￥900');
+
+      final batch = merged.batches.single;
+      for (final other in [
+        batch.copyWith(id: 'independent'),
+        batch.copyWith(readAt: 99),
+        batch.copyWith(parseVersion: batch.parseVersion + 1),
+        batch.copyWith(
+          payloadJson: jsonEncode({
+            ...jsonDecode(batch.payloadJson) as Map,
+            'futureEvidence': 'kept',
+          }),
+        ),
+      ]) {
+        final distinct = ArchiveHistory.project(
+          ArchiveRows(
+            card: merged.card,
+            batches: [other],
+            retainedSummaries: [retained],
+          ),
+        );
+        expect(
+          distinct.batches.where((b) => b.origin == 'imported_summary'),
+          hasLength(1),
+        );
+      }
+    }
+  });
+
+  test('同批次重读后再次合并，旧摘要需要原批次凭证和自身实测时间', () async {
+    final app = felicaArchiveApp(testDatabase());
+    await app.init();
+    final repo = app.cardRepository;
+    await _saveSuica(app, 100, 900, truncated: true);
+    await _saveSuica(app, 200, 900, truncated: true);
+    final previous = (await repo.exportDocuments()).single;
+    await _saveSuica(app, 300, 900, truncated: true);
+    await repo.importDocuments([previous]);
+    final merged = (await repo.exportDocuments()).single;
+    final history = await ArchiveHistory(repo).load(merged.card.id);
+    expect(projectArchiveRecords([history]), hasLength(1));
+    final retained = merged.retainedSummaries.single;
+    final link = retained['sourceBatch'] as Map;
+    final legacy = Map.of(retained)..remove('sourceBatch');
+    for (final uncertain in [
+      legacy,
+      {
+        ...retained,
+        'sourceBatch': {...link, 'version': 2},
+      },
+      {
+        ...retained,
+        'sourceBatch': {...link, 'future': true},
+      },
+      {
+        ...retained,
+        'fieldObservationTimes': {
+          ...retained['fieldObservationTimes'] as Map,
+          'balanceFen': 199,
+        },
+      },
+    ]) {
+      final history = ArchiveHistory.project(
+        ArchiveRows.fromDocument(
+          merged.copyWith(retainedSummaries: [uncertain]),
+        ),
+      );
+      expect(projectArchiveRecords([history]), hasLength(2));
+    }
+    // An older app stored the summary without the link. Restoring the source
+    // backup again supplies the proof regardless of which one arrives first.
+    final unlinked = merged.copyWith(retainedSummaries: [legacy]);
+    for (final (first, next) in [(unlinked, previous), (previous, unlinked)]) {
+      await repo.deleteCard(merged.card.id);
+      await repo.importDocuments([first]);
+      await repo.importDocuments([next]);
+      await repo.importDocuments([unlinked]);
+      final restored = await ArchiveHistory(repo).load(merged.card.id);
+      expect(projectArchiveRecords([restored]), hasLength(1));
+      expect((await repo.exportDocuments()).single.retainedSummaries, [
+        retained,
+      ]);
+    }
+    final extended = {
+      ...legacy,
+      'extra': {'unknown': '0012'},
+    };
+    await repo.importDocuments([
+      merged.copyWith(retainedSummaries: [extended]),
+    ]);
+    final preserved = (await repo.exportDocuments()).single;
+    expect(preserved.retainedSummaries, unorderedEquals([retained, extended]));
+  });
+
+  for (final local in [true, false]) {
+    test('旧备份中已有的保留摘要在${local ? '本地重读' : '再次合并'}后仍只计一次', () async {
+      final app = felicaArchiveApp(testDatabase());
+      await app.init();
+      final repo = app.cardRepository;
+      await _saveSuica(app, 100, 900, truncated: true);
+      final original = (await repo.exportDocuments()).single;
+      await _saveSuica(app, 200, 800, truncated: true);
+      await repo.importDocuments([original]);
+      final saved = (await repo.exportDocuments()).single;
+      final summary = Map.of(saved.retainedSummaries.single)
+        ..remove('sourceBatch')
+        ..['legacy'] = '0001';
+      final legacy = saved.copyWith(retainedSummaries: [summary]);
+      final id = saved.card.id;
+
+      Future<void> verify() async {
+        final doc = (await repo.exportDocuments()).single;
+        expect(doc.batches, hasLength(2));
+        final history = await ArchiveHistory(repo).load(id);
+        expect(projectArchiveRecords([history]).length, 2);
+        expect(ArchiveRecordCount.fromHistory(history).savedRecordCount, 2);
+        final retained = doc.retainedSummaries.singleWhere(
+          (s) => s['legacy'] == '0001',
+        );
+        expect(Map.of(retained)..remove('sourceBatch'), summary);
+      }
+
+      await repo.deleteCard(id);
+      await repo.importDocuments([legacy]);
+      await verify();
+      if (local) {
+        await _saveSuica(app, 300, 900, truncated: true);
+        await verify();
+        return;
+      }
+
+      await repo.deleteCard(id);
+      await repo.importDocuments([original]);
+      await _saveSuica(app, 400, 900, truncated: true);
+      final replay = (await repo.exportDocuments()).single;
+      for (final (first, next) in [(legacy, replay), (replay, legacy)]) {
+        await repo.deleteCard(id);
+        await repo.importDocuments([first]);
+        await repo.importDocuments([next]);
+        await verify();
+        await repo.importDocuments([legacy]);
+        await verify();
+      }
+      final batch = original.batches.single;
+      for (final uncertain in [
+        legacy.copyWith(
+          batches: [
+            ...legacy.batches,
+            batch.copyWith(id: 'independent', readAt: 101),
+          ],
+        ),
+        legacy.copyWith(
+          batches: [
+            for (final b in legacy.batches)
+              if (b.id != batch.id) b,
+          ],
+        ),
+        legacy.copyWith(
+          retainedSummaries: [
+            {
+              ...summary,
+              'sourceBatch': {'version': 2, 'unrecognized': '0012'},
+            },
+          ],
+        ),
+      ]) {
+        await repo.deleteCard(id);
+        await repo.importDocuments([uncertain]);
+        await repo.importDocuments([replay]);
+        final doc = (await repo.exportDocuments()).single;
+        expect(
+          doc.retainedSummaries.singleWhere((s) => s['legacy'] == '0001'),
+          uncertain.retainedSummaries.single,
+        );
+        final history = await ArchiveHistory(repo).load(id);
+        expect(projectArchiveRecords([history]).length, doc.batches.length + 1);
+      }
+    });
+  }
+
   test('交替读出和漏读相同余额时，来源重读不增加部分读取批次', () async {
     final app = felicaArchiveApp(testDatabase());
     await app.init();
@@ -324,6 +531,8 @@ void main() {
     final merged = (await repo.exportDocuments()).single;
     expect(merged.batches, replay.batches);
     expect(merged.card.sessionDataJson, replay.card.sessionDataJson);
+    final restored = await ArchiveHistory(repo).load(merged.card.id);
+    expect(projectArchiveRecords([restored]), hasLength(2));
     await _saveSuica(app, 500, 850, truncated: true);
     await _saveSuica(app, 600, null, truncated: true);
     final changed = (await repo.exportDocuments()).single;

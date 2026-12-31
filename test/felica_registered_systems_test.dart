@@ -90,6 +90,42 @@ void main() {
     });
   }
 
+  test('Suica 090F 返回 FFFF 时不读块，零版本和零余额仍有效', () async {
+    final block = FelicaHex.hexToBytes('12070000351600000000000000000100');
+    for (final version in [0xFFFF, 0, 0x00FF, 0xFF00]) {
+      final commands = <int>[];
+      final reply = felicaFrame([
+        3,
+        ...sampleIdm,
+        1,
+        version & 255,
+        version >> 8,
+      ]);
+      final view = await _readF((cmd) async {
+        commands.add(cmd[1]);
+        return switch (cmd[1]) {
+          0 => pollReply(sampleIdm),
+          12 => systemsReply(sampleIdm, [3]),
+          2 => reply,
+          6 when version == 0xFFFF => felicaFrame([7, ...sampleIdm, 1, 0xA1]),
+          6 => _blocks(cmd, sampleIdm, block),
+          _ => fail('非预期命令 $cmd'),
+        };
+      }, system: '0003');
+      final card = view.felicaResult!;
+      expect(card.frames[2].response, reply);
+      if (version == 0xFFFF) {
+        expect(commands, [0, 12, 2]);
+        expect(card.cardProductType, FelicaCardType.unknown);
+        expect(card.wallets, isEmpty);
+      } else {
+        expect(commands, [0, 12, 2, 6, 6, 6, 6]);
+        expect(card.cardProductType, FelicaCardType.suica);
+        expect(card.wallets.single.balanceMinorUnits, 0);
+      }
+    }
+  });
+
   test('通配发现仅列出 8008 也须重新确认系统并使用该系统的 IDm', () async {
     const wildcard = [1, 2, 3, 4, 5, 6, 7, 8];
     const selected = [1, 1, 3, 4, 5, 6, 7, 8];
@@ -287,6 +323,75 @@ void main() {
     expect(card.wallets.single.balanceMinorUnits, 500);
     expect(card.frames.last.response!.sublist(18), [0, 3]);
   });
+
+  for (final (first, system) in [(0x8008, '8008'), (3, '0003')]) {
+    test('多系统优先读已定向选择的 $system，不重复 Polling 或借用其他系统的 IDm', () async {
+      const codes = [3, 0x8008];
+      final next = codes.singleWhere((code) => code != first);
+      final block = FelicaHex.hexToBytes('12070000351600000000F40100000100');
+      const idms = {
+        3: sampleIdm,
+        0x8008: [1, 1, 3, 4, 5, 6, 7, 8],
+      };
+      for (final lost in [true, false]) {
+        final polls = <int>[];
+        var selected = 0;
+        final view = await _readF((cmd) async {
+          if (cmd[1] == 0) {
+            selected = cmd[2] << 8 | cmd[3];
+            polls.add(selected);
+            if (lost && selected == next) {
+              throw const TransportFailure(
+                kind: TransportFailureKind.tagLost,
+                message: 'removed',
+              );
+            }
+            return pollReply(
+              idms[selected]!,
+              ic: 0x043B,
+              system: cmd[4] == 1 ? 0x8008 : null,
+            );
+          }
+          final idm = idms[selected]!;
+          return switch (cmd[1]) {
+            12 => systemsReply(idm, codes),
+            2 => serviceReply(idm),
+            6 when selected == 0x8008 => blocksReply(idm, [octopusBlock(350)]),
+            6 => _blocks(cmd, idm, block),
+            _ => fail('非预期命令 $cmd'),
+          };
+        }, system: system);
+        final card = view.felicaResult!;
+        final systems = card.systemResults;
+        expect(polls, [first, next]);
+        expect(systems.keys, [first, next]);
+        for (final code in codes) {
+          final frames = systems[code]!.frames;
+          expect(frames.first.pollingSystemCode, code);
+          for (final frame in frames.skip(1)) {
+            expect(frame.command.sublist(2, 10), idms[code]);
+          }
+        }
+        expect(systems.values.expand((s) => s.frames), card.frames);
+        expect(
+          systems[first]!.wallets.single.balanceMinorUnits,
+          first == 3 ? 500 : 0,
+        );
+        if (lost) {
+          expect(systems[next]!.state, FelicaReadState.tagLost);
+          expect(card.cardType, systems[first]!.cardType);
+        } else {
+          expect(card.cardProductType, FelicaCardType.suica);
+          expect(card.wallets.single.balanceMinorUnits, 500);
+          expect(view.octopusBalance?.balanceMinor, 0);
+        }
+        expect(
+          view.applications.single.readSucceeded,
+          first == 0x8008 || !lost,
+        );
+      }
+    });
+  }
 
   test('多系统同内容重读只更新采集时钟，其他钱包或交易时刻变化仍可区分', () async {
     final repository = CardRepository(testDatabase());

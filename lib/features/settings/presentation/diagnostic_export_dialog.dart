@@ -130,23 +130,22 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
     if (ended.isNotEmpty) _reload(ended);
   }
 
+  void _applySnapshot(Set<String> ids, List<DiagnosticSession> snapshot) {
+    if (!mounted) return;
+    final latest = {for (final session in snapshot) session.id: session};
+    setState(() {
+      sessions = [
+        for (final s in sessions)
+          if (ids.contains(s.id)) ?latest[s.id] else s,
+      ];
+      selected.removeWhere((id) => ids.contains(id) && !latest.containsKey(id));
+    });
+  }
+
   Future<void> _reload(Set<String> ids, {bool afterDelete = false}) async {
     _refreshing.addAll(ids);
     try {
-      final latest = {
-        for (final s in await widget.app.diagnostics.sessions(ids: ids))
-          s.id: s,
-      };
-      if (!mounted) return;
-      setState(() {
-        sessions = [
-          for (final s in sessions)
-            if (ids.contains(s.id)) ?latest[s.id] else s,
-        ];
-        selected.removeWhere(
-          (id) => ids.contains(id) && !latest.containsKey(id),
-        );
-      });
+      _applySnapshot(ids, await widget.app.diagnostics.sessions(ids: ids));
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -202,7 +201,11 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
 
   Future<void> _export() async {
     _beginAction();
-    final result = await widget.app.exportLog(sessionIds: Set.of(selected));
+    final ids = Set.of(selected);
+    final result = await widget.app.diagnostics.exportLog(
+      sessionIds: ids,
+      onInvalidSelection: (snapshot) => _applySnapshot(ids, snapshot),
+    );
     if (!mounted) return;
     if (result == null || result.failed) {
       setState(() {
@@ -385,30 +388,50 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
                 const Center(child: Text('暂无日志记录'))
               else
                 for (final session in sessions) _sessionTile(session),
-              if (error != null)
-                Text(
-                  error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
             ],
           ),
         ),
         actions: [
-          Wrap(
-            alignment: WrapAlignment.end,
-            spacing: 8,
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              TextButton(
-                onPressed: busy || !canDelete ? null : _delete,
-                child: const Text('清理所选'),
-              ),
-              TextButton(
-                onPressed: busy ? null : () => Navigator.pop(context),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: busy || !canExport ? null : _export,
-                child: Text(busy ? '正在处理…' : '导出'),
+              // Keep failures next to the retry actions, even when the
+              // selected session is many screens from the end of the list.
+              if (error != null)
+                Semantics(
+                  liveRegion: true,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height / 5,
+                    ),
+                    child: SingleChildScrollView(
+                      child: Text(
+                        error!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: busy || !canDelete ? null : _delete,
+                    child: const Text('清理所选'),
+                  ),
+                  TextButton(
+                    onPressed: busy ? null : () => Navigator.pop(context),
+                    child: const Text('取消'),
+                  ),
+                  FilledButton(
+                    onPressed: busy || !canExport ? null : _export,
+                    child: Text(busy ? '正在处理…' : '导出'),
+                  ),
+                ],
               ),
             ],
           ),

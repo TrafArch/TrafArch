@@ -569,6 +569,13 @@ class _AnnualLedgerCapture {
     );
   }
 
+  // A bus terminal also records cancellations, card issuance and ticket
+  // purchases. Only the captured 090F process establishes a ride.
+  static const _suicaRideProcesses = {
+    0x01, 0x13, // Railway fare, Shinkansen fare
+    0x0c, 0x0d, 0x0f, 0x1b, 0x1d, // Tram and bus rides
+  };
+
   void suica(GalleryRecord row, SuicaArchiveRecord record) {
     final trip = record.presentation;
     final event = trip.entry.journeyEvent;
@@ -576,6 +583,7 @@ class _AnnualLedgerCapture {
     if (trip.entry.info.isRecharge ||
         event == null ||
         details is! Map ||
+        !_suicaRideProcesses.contains(record.processCode) ||
         (details['kind'] != 'rail' && details['kind'] != 'bus')) {
       return;
     }

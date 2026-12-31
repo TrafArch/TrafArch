@@ -17,9 +17,17 @@ extension _GalleryPages on _GalleryViewState {
     late final disposition = recovery != null
         ? recovery.saveDisposition
         : live?.app.archive.saveDisposition;
+    late final incompleteAic =
+        card.amusementIc != null &&
+        card.amusementIc!.formattedAccessCode == null;
     late final canSave =
-        live == null ||
-        (recovery?.canSave ?? (live.app.pendingCardSave != null));
+        !incompleteAic &&
+        (live == null ||
+            (recovery?.canSave ?? (live.app.pendingCardSave != null)));
+    // A failed wait can leave the previous completed capture intact. A
+    // summary retained after a new tag was acquired has no such save action.
+    late final canSavePrevious =
+        recovery?.canSave ?? (live?.hasFreshCurrent == true && canSave);
     late final saveBadge = switch (disposition) {
       CaptureSaveDisposition.skipped => '已跳过',
       CaptureSaveDisposition.discarded => '已放弃',
@@ -54,6 +62,7 @@ extension _GalleryPages on _GalleryViewState {
         applications.any((app) => app.listedWalletRejected) &&
         applications.any((app) => app.appId == 'tuCash' && app.confirmed);
     final partial =
+        (showResult && incompleteAic) ||
         missingWallet ||
         applications.any(
           (app) => app.confirmed && app.state == ApplicationProbeState.partial,
@@ -140,7 +149,7 @@ extension _GalleryPages on _GalleryViewState {
             : 28,
       ),
       if (!reading)
-        if (!hasRead || (failed && recovery?.canSave != true))
+        if (!hasRead || (failed && !canSavePrevious))
           Center(
             child: SizedBox(
               width: 240,
@@ -211,7 +220,13 @@ extension _GalleryPages on _GalleryViewState {
         _gap(12),
         _face(card),
       ],
-      if (showResult) ...[
+      if (showResult && card.amusementIc != null) ...[
+        _gap(12),
+        if (card.amusementIc!.accessCode case final code?)
+          _copyAccessCode(code)
+        else
+          _caption('未读到 Access Code，请保持贴卡后再次读取。', color: t.warn),
+      ] else if (showResult) ...[
         _gap(16),
         if (recent != null)
           _panel(
@@ -234,6 +249,7 @@ extension _GalleryPages on _GalleryViewState {
               ),
               _gap(8),
               _trip(recent, card: card, transitionId: 'recent'),
+              if (_isBusinessTicket(recent)) _gap(12),
             ]),
             padding: const EdgeInsets.fromLTRB(14, 14, 14, 0),
           )
@@ -331,6 +347,16 @@ extension _GalleryPages on _GalleryViewState {
   Widget _trips() {
     final live = _GalleryLiveScope.of(context);
     final hasResult = live?.hasTripResult ?? c.hasRead;
+    if (hasResult && c.current.amusementIc != null) {
+      return _list([
+        _empty(
+          c.current.name,
+          'Amusement IC 不提供交通行程',
+          icon: Icons.sports_esports_outlined,
+          action: _goHomeButton(),
+        ),
+      ]);
+    }
     final trips = c.filteredTrips;
     final rows = _tripGroupRows(trips);
     final empty = c.tripPageRecords.isEmpty;
@@ -370,7 +396,18 @@ extension _GalleryPages on _GalleryViewState {
                     _gap(12),
                     _caption('Suica 履历仅含日期时不会补造进出站时刻。'),
                   ],
-                  if (!c.hasRead)
+                  if (trips.isEmpty && live?._tripRecordsPending == true)
+                    _ArchiveLoadFeedback(
+                      key: const ValueKey('pending-trip-records'),
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: _mutedLabel('正在整理行程', align: TextAlign.center),
+                        ),
+                      ),
+                    )
+                  else if (!c.hasRead)
                     _empty(
                       '尚未读取卡片',
                       '请先在首页读取一张交通卡',
@@ -442,6 +479,19 @@ extension _GalleryPages on _GalleryViewState {
   }) {
     const padding = EdgeInsets.symmetric(horizontal: 14);
     final ticket = _trip(trip, card: card, transitionId: transitionId);
+    if (_isBusinessTicket(trip)) {
+      return Padding(
+        padding: EdgeInsets.only(top: first ? 0 : 6, bottom: last ? 0 : 6),
+        child: _stretchColumn([
+          ticket,
+          if (footer != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+              child: footer,
+            ),
+        ]),
+      );
+    }
     final content = footer == null ? ticket : _stretchColumn([ticket, footer]);
     if (first && last) {
       return _panel(content, padding: padding, radius: 24);
@@ -678,6 +728,9 @@ extension _GalleryPages on _GalleryViewState {
     String? transitionId,
   }) {
     final rail = trip['kind'] == 'rail';
+    final business = _isBusinessTicket(trip);
+    final clockInk = business ? _BusinessInk.gold : null;
+    final stationInk = business ? _BusinessInk.station : null;
     final bus = trip['kind'] == 'bus';
     final facility = trip['facility'] as TuTransitFacility?;
     final event = trip['kind'] == 'event';
@@ -752,17 +805,22 @@ extension _GalleryPages on _GalleryViewState {
             ? city
             : null,
         labelFallback: rail ? null : busLabel(),
+        darkTicket: business,
       );
     }
 
     Widget stationLabel(String name, {required bool isEntry}) {
-      final text = _text(name, role: GalleryJourneyTypography.station);
+      final text = _text(
+        name,
+        role: GalleryJourneyTypography.station,
+        color: stationInk,
+      );
       if (!adjustment || !isEntry) return text;
       return Wrap(
         spacing: 4,
         children: [
           text,
-          _caption('补票', color: t.onTone),
+          _caption('补票', color: clockInk ?? t.onTone),
         ],
       );
     }
@@ -776,6 +834,7 @@ extension _GalleryPages on _GalleryViewState {
       final clock = _text(
         _tripClock(time),
         role: GalleryJourneyTypography.time,
+        color: clockInk,
         lines: 1,
       );
       final badge = line.trim().isEmpty
@@ -787,7 +846,10 @@ extension _GalleryPages on _GalleryViewState {
           ? (isEntry ? '进站' : '出站')
           : (isEntry ? '上车' : '下车');
       final content = _leadingColumn([
-        if (summaryOnly) ...[_caption(label), _gap(6)],
+        if (summaryOnly) ...[
+          _caption(label, color: business ? _BusinessInk.secondary : null),
+          _gap(6),
+        ],
         if (rail)
           Wrap(
             spacing: 8,
@@ -829,6 +891,7 @@ extension _GalleryPages on _GalleryViewState {
               child: _text(
                 _tripClock(boarding),
                 role: GalleryJourneyTypography.oneWayTime,
+                color: clockInk,
                 lines: 1,
               ),
             ),
@@ -848,13 +911,15 @@ extension _GalleryPages on _GalleryViewState {
               key: const ValueKey('trip-direction-arrow'),
               padding: const EdgeInsets.all(5),
               decoration: BoxDecoration(
-                color: t.tone.withValues(alpha: .5),
+                color: business
+                    ? _BusinessInk.smoke
+                    : t.tone.withValues(alpha: .5),
                 shape: BoxShape.circle,
               ),
               child: Icon(
                 Icons.arrow_forward_rounded,
                 size: 20,
-                color: t.muted,
+                color: business ? _BusinessInk.gold : t.muted,
               ),
             ),
           ),
@@ -867,6 +932,143 @@ extension _GalleryPages on _GalleryViewState {
             ),
           ),
         ],
+      );
+    }
+
+    final anchorId =
+        'trip-${_entry.id}-${identityHashCode(trip)}-${transitionId ?? 'single'}';
+    void openTrip() => c.showOverlay(
+      GalleryOverlay.trip,
+      trip: trip,
+      anchorId: anchorId,
+      anchor: widget.anchors.boundsOf(anchorId),
+      card:
+          card ??
+          (_entry.kind == GalleryRouteKind.page &&
+                  _entry.page == GalleryPage.detail
+              ? _selectedCard
+              : c.current),
+    );
+
+    final foreign = trip['foreign'] == true;
+    Widget identity({Widget? inlineFare}) {
+      final transport = [
+        _tripTransportIcon(trip),
+        _text(
+          facility?.modeLabel ??
+              (trip['mode'] == '快速公交（BRT）'
+                  ? '快速公交（BRT）'
+                  : rail
+                  ? '轨道交通'
+                  : '公交'),
+          role: GalleryJourneyTypography.mode,
+          color: stationInk,
+        ),
+      ];
+      final foreignMark = foreign
+          ? _chip('异地用卡', weight: FontWeight.w400)
+          : null;
+      final badges = business
+          ? _BusinessMarks(foreignMark: foreignMark)
+          : foreignMark;
+      final location = [
+        if (city.isNotEmpty) ...[
+          SizedBox(
+            height: 14,
+            child: VerticalDivider(
+              width: 1,
+              color: business ? _BusinessInk.secondary : t.muted,
+            ),
+          ),
+          _text(
+            city,
+            role: GalleryJourneyTypography.city,
+            color: business ? _BusinessInk.secondary : t.muted,
+          ),
+        ],
+        ?badges,
+      ];
+      final crossDay = dateRange != null
+          ? _caption('跨日', color: clockInk)
+          : null;
+      Widget line(double spacing, List<Widget> labels) => Wrap(
+        spacing: spacing,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: labels,
+      );
+      if (!business) return line(8, [...transport, ...location, ?crossDay]);
+
+      // Keep the city with its badges when the header needs to wrap.
+      return LayoutBuilder(
+        builder: (_, bounds) {
+          final gap = bounds.maxWidth < 320 ? 4.0 : 8.0;
+          final labels = [line(gap, transport), line(gap, location), ?crossDay];
+          if (inlineFare == null) return line(gap, labels);
+          return _BusinessFareLine(
+            spacing: gap,
+            children: [...labels, inlineFare],
+          );
+        },
+      );
+    }
+
+    Widget fare() {
+      if (entryOnly) return _mutedLabel(summary);
+      if (adjustmentAmount != null) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            _text(
+              '出站 $amount',
+              role: GalleryJourneyTypography.amount,
+              color: clockInk,
+            ),
+            business
+                ? _caption(
+                    '补票 $adjustmentAmount',
+                    color: _BusinessInk.secondary,
+                  )
+                : _mutedLabel('补票 $adjustmentAmount'),
+          ],
+        );
+      }
+      return _text(
+        amount,
+        role: GalleryJourneyTypography.amount,
+        color: clockInk,
+      );
+    }
+
+    Widget heading() => Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [identity(), fare()],
+    );
+
+    if (business) {
+      final ticket = _BusinessTicket(
+        key: ValueKey(summaryOnly ? 'trip-vip-summary' : 'trip-vip-ticket'),
+        highContrast: t.highContrast,
+        onTap: summaryOnly ? null : openTrip,
+        heading: identity(inlineFare: foreign ? null : fare()),
+        fareBelow: foreign ? fare() : null,
+        route: journeyPath(),
+      );
+      if (summaryOnly) return ticket;
+      return _GalleryTripSource(
+        key: ValueKey('trip-source-$anchorId'),
+        registry: widget.anchors,
+        controller: c,
+        id: anchorId,
+        child: Semantics(
+          button: true,
+          label:
+              '轨道交通，${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary$days',
+          child: ticket,
+        ),
       );
     }
 
@@ -893,68 +1095,12 @@ extension _GalleryPages on _GalleryViewState {
           : !rail && !bus
           ? _transactionRow(trip, amount)
           : _stretchColumn([
-              if (!summaryOnly)
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  spacing: 8,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        _tripTransportIcon(trip),
-                        _text(
-                          facility?.modeLabel ??
-                              (trip['mode'] == '快速公交（BRT）'
-                                  ? '快速公交（BRT）'
-                                  : rail
-                                  ? '轨道交通'
-                                  : '公交'),
-                          role: GalleryJourneyTypography.mode,
-                        ),
-                        if (city.isNotEmpty) ...[
-                          SizedBox(
-                            height: 14,
-                            child: VerticalDivider(width: 1, color: t.muted),
-                          ),
-                          _text(
-                            city,
-                            role: GalleryJourneyTypography.city,
-                            color: t.muted,
-                          ),
-                        ],
-                        if (trip['foreign'] == true)
-                          _chip('异地用卡', weight: FontWeight.w400),
-                        if (dateRange != null) _caption('跨日'),
-                      ],
-                    ),
-                    if (entryOnly)
-                      _mutedLabel(summary)
-                    else if (adjustmentAmount != null)
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          _text(
-                            '出站 $amount',
-                            role: GalleryJourneyTypography.amount,
-                          ),
-                          _mutedLabel('补票 $adjustmentAmount'),
-                        ],
-                      )
-                    else
-                      _text(amount, role: GalleryJourneyTypography.amount),
-                  ],
-                ),
+              if (!summaryOnly) heading(),
               if (!summaryOnly) _gap(12),
               journeyPath(),
             ]),
     );
     if (summaryOnly) return body;
-    final anchorId =
-        'trip-${_entry.id}-${identityHashCode(trip)}-${transitionId ?? 'single'}';
     return _GalleryTripSource(
       key: ValueKey('trip-source-$anchorId'),
       registry: widget.anchors,
@@ -971,27 +1117,14 @@ extension _GalleryPages on _GalleryViewState {
             : bus || rail
             ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary$days'
             : '${trip['title']}，${trip['sub']}，$summary',
-        child: InkWell(
-          onTap: () => c.showOverlay(
-            GalleryOverlay.trip,
-            trip: trip,
-            anchorId: anchorId,
-            anchor: widget.anchors.boundsOf(anchorId),
-            card:
-                card ??
-                (_entry.kind == GalleryRouteKind.page &&
-                        _entry.page == GalleryPage.detail
-                    ? _selectedCard
-                    : c.current),
-          ),
-          child: body,
-        ),
+        child: InkWell(onTap: openTrip, child: body),
       ),
     );
   }
 
   Widget _tripTransportIcon(GalleryRecord trip) {
     final rail = trip['kind'] == 'rail';
+    final business = _isBusinessTicket(trip);
     final facility = trip['facility'] as TuTransitFacility?;
     return Container(
       width: 34,
@@ -1015,7 +1148,11 @@ extension _GalleryPages on _GalleryViewState {
                   TuTransitFacility.crownEscalator => Icons.escalator_outlined,
                   null => Icons.directions_bus_outlined,
                 },
-          fallbackColor: rail ? t.text : t.onSecondaryContainer,
+          fallbackColor: business
+              ? _BusinessInk.gold
+              : rail
+              ? t.text
+              : t.onSecondaryContainer,
         ),
       ),
     );
@@ -1121,7 +1258,7 @@ extension _GalleryPages on _GalleryViewState {
     Widget handle(GalleryCard card, int index, Color color) => Semantics(
       container: true,
       excludeSemantics: true,
-      label: '${card.name}，长按拖动排序',
+      label: '${_aicTitle(card)}，长按拖动排序',
       customSemanticsActions: {
         if (canReorder && index > 0)
           CustomSemanticsAction(label: '上移'): () =>
@@ -1232,7 +1369,7 @@ extension _GalleryPages on _GalleryViewState {
                             return _GalleryWalletItem(
                               key: ValueKey('wallet-item-${card.id}'),
                               id: card.id,
-                              name: card.name,
+                              name: _aicTitle(card),
                               reduceMotion: _reduceMotion,
                               inserted: _walletArrival == card.id,
                               onFace: () => c.showOverlay(
@@ -1423,7 +1560,7 @@ extension _GalleryPages on _GalleryViewState {
       return;
     }
     final controller = c;
-    final position = controller.savedCards.indexWhere((c) => c.id == cardId);
+    final position = controller.manualWalletPosition(cardId);
     final repository = live.app.cardRepository;
     final preferences = _preferences;
     final faceRevision = preferences.faceRevision(cardId);

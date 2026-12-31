@@ -88,6 +88,25 @@ class CardArchiveDocument {
     }
   }
 
+  /// Optional provenance of a displaced summary. An extension to this link
+  /// may change its meaning. Keep unfamiliar shapes opaque, like old backups.
+  static ({String id, int readAt, int parseVersion})? summarySourceBatch(
+    Map<String, dynamic> summary,
+  ) {
+    if (summary['sourceBatch']
+        case final Map link &&
+            {
+              'version': 1,
+              'id': final String id,
+              'readAt': final int readAt,
+              'parseVersion': final int parser,
+            }
+        when link.length == 4 && id.isNotEmpty && parser > 0) {
+      return (id: id, readAt: readAt, parseVersion: parser);
+    }
+    return null;
+  }
+
   factory CardArchiveDocument.fromJson(Map<String, dynamic> json) {
     if (json['format'] != format || json['version'] != version) {
       throw const FormatException('不支持的卡片 JSON 档案格式或版本');

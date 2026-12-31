@@ -329,6 +329,12 @@ void main() {
     expect(result, findsOneWidget);
     expect(result.hitTestable(), findsNothing);
     expect(updates.pendingManualCheck, isNotNull);
+    // A sliver can expose the bottom padding of the last line before any
+    // actual text is visible. This must not consume the user's report.
+    scroll.jumpTo(scroll.offset + tester.getBottomLeft(result).dy - 1);
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(result).dy, closeTo(1, 0.1));
+    expect(updates.pendingManualCheck, isNotNull);
     scroll.jumpTo(0);
     await tester.pumpAndSettle();
     expect(result.hitTestable(), findsOneWidget);

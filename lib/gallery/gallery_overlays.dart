@@ -171,6 +171,7 @@ extension _GalleryOverlays on _GalleryViewState {
     GalleryOverlay.save => _GalleryNameForm(
       key: ValueKey('save-${c.generation}'),
       initialName: c.current.name,
+      accessCode: c.current.amusementIc?.formattedAccessCode,
       onCancel: c.back,
       onSubmit: (name) async {
         final live = _GalleryLiveScope.of(context);
@@ -643,6 +644,7 @@ extension _GalleryOverlays on _GalleryViewState {
     if (card == null || (session != null && session.cardId != card.id)) {
       return _text('未找到这张卡片');
     }
+    final brand = _AicBrand.of(card);
     final preview = session == null
         ? card
         : GalleryCard.preview(
@@ -663,7 +665,10 @@ extension _GalleryOverlays on _GalleryViewState {
       _gap(12),
       Row(
         children: [
-          for (final preset in GalleryCardFace.values)
+          for (final preset in [
+            if (brand != null) brand.preset,
+            ...GalleryCardFace.values,
+          ])
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 3),
@@ -688,12 +693,21 @@ extension _GalleryOverlays on _GalleryViewState {
                     children: [
                       Container(
                         height: 42,
+                        clipBehavior: preset.id == _AicBrand.presetId
+                            ? Clip.antiAlias
+                            : Clip.none,
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
                             colors: [preset.start, preset.end],
                           ),
                           borderRadius: BorderRadius.circular(8),
                         ),
+                        child: preset.id == _AicBrand.presetId && brand != null
+                            ? CustomPaint(
+                                size: Size.infinite,
+                                painter: _AicArtwork(brand),
+                              )
+                            : null,
                       ),
                       _gap(8),
                       _caption(preset.name),
@@ -1152,10 +1166,12 @@ class _GalleryNameForm extends StatefulWidget {
   const _GalleryNameForm({
     super.key,
     required this.initialName,
+    this.accessCode,
     required this.onCancel,
     required this.onSubmit,
   });
   final String initialName;
+  final String? accessCode;
   final VoidCallback onCancel;
   final Future<void> Function(String) onSubmit;
   @override
@@ -1199,6 +1215,13 @@ class _GalleryNameFormState extends State<_GalleryNameForm> {
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      if (widget.accessCode case final code?) ...[
+        Text(
+          'Access Code\n$code',
+          style: GalleryTypography.field.copyWith(fontFamily: 'monospace'),
+        ),
+        const SizedBox(height: 12),
+      ],
       Semantics(
         label: '卡片名称',
         child: TextField(

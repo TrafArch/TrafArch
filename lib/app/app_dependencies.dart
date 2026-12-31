@@ -176,6 +176,10 @@ class AppDependencies extends OwnedNotifier {
       child.addListener(notifyListeners);
     }
     _memory = memoryPlatform ?? MemoryPlatform.create();
+    _recoveryStoreKey = _memory is AndroidMemoryPlatform
+        ? AndroidMemoryPlatform.channel
+        : _memory;
+    _recoveryOwners[_recoveryStoreKey] = _recoveryOwner;
     _memory.listen(handleMemoryPressure);
     _nfcAdapterSubscription = (nfcAdapterStates ?? watchNfcAdapterState())
         .listen(_onNfcAdapterState);
@@ -218,6 +222,11 @@ class AppDependencies extends OwnedNotifier {
   NfcAdapterState? _nfcAdapterState;
   int _nfcAdapterRevision = 0;
   late final MemoryPlatform _memory;
+  // Android wrappers share one file. Keep only an opaque token so the last
+  // accepted save can clean it up after disposal, until another app takes over.
+  static final _recoveryOwners = Expando<Object>();
+  final _recoveryOwner = Object();
+  late final Object _recoveryStoreKey;
   PendingCardSave? _completedCapture;
   RecoveryCapture? recoveredCapture;
   String? recoveryNotice;
@@ -250,11 +259,40 @@ class AppDependencies extends OwnedNotifier {
     return result;
   }
 
-  void _discardRecoveryFile() {
+  bool get _ownsRecoveryStore =>
+      identical(_recoveryOwners[_recoveryStoreKey], _recoveryOwner);
+
+  Future<void> _clearOwnedRecovery({PendingCardSave? committed}) async {
+    if (!_ownsRecoveryStore) return;
+    if (disposed && committed != null) {
+      // The write outlived the UI. Only consume its original pending read.
+      // A new instance may claim the file during either asynchronous step.
+      final saved = await _memory.readRecovery();
+      if (saved == null || !_ownsRecoveryStore) return;
+      final capture = (await _decodeRecovery(saved))?.capture;
+      final item = capture?.pending;
+      if (!_ownsRecoveryStore ||
+          capture?.canSave != true ||
+          item == null ||
+          committed.pendingSaveId.isEmpty ||
+          committed.fingerprint.isEmpty ||
+          item.pendingSaveId != committed.pendingSaveId ||
+          item.fingerprint != committed.fingerprint ||
+          item.readAt?.microsecondsSinceEpoch !=
+              committed.readAt?.microsecondsSinceEpoch ||
+          item.sessionDataJson != committed.sessionDataJson) {
+        return;
+      }
+    }
+    await _memory.clearRecovery();
+  }
+
+  void _discardRecoveryFile({PendingCardSave? committed}) {
     _unreadRecovery = false;
     unawaited(
-      _withRecoveryStore(() => _retryRecoveryIo(_memory.clearRecovery))
-          .catchError((Object _) {}),
+      _withRecoveryStore(
+        () => _retryRecoveryIo(() => _clearOwnedRecovery(committed: committed)),
+      ).catchError((Object _) {}),
     );
   }
 
@@ -284,9 +322,9 @@ class AppDependencies extends OwnedNotifier {
         conflictPolicy: conflictPolicy ?? settings.archiveConflictPolicy,
         initialCustomName: initialCustomName,
         expectedCardId: expectedCardId,
-        onClaim: _discardRecoveryFile,
+        onCommitted: () => _discardRecoveryFile(committed: item),
       );
-      if (identical(capture, recoveredCapture)) {
+      if (!disposed && identical(capture, recoveredCapture)) {
         if (result.succeeded) {
           recoveredCapture = capture.withoutPendingSave(
             result == ArchiveSaveResult.skipped
@@ -348,23 +386,34 @@ class AppDependencies extends OwnedNotifier {
   Future<void> _restoreStartupSession() async {
     final preferences = settings.initialize();
     final restored = _withRecoveryStore(_restoreRecovery);
-    final ready = Future.wait<void>([preferences, restored]).then((_) {
-      if (disposed) return;
-      recoveryReady = true;
-      notifyListeners();
-    });
-    // Reserve cleanup before QR edits or a KILL triggered by the notification.
-    // Keep the file until a new checkpoint can be written, but never make
-    // discovery wait for deletion. An empty store can release the queue now.
-    final cleanup = _withRecoveryStore(() async {
-      if (!await restored) return;
-      await ready;
+    Future<void> consume() async {
       if (disposed) return;
       try {
-        await _retryRecoveryIo(_memory.clearRecovery);
+        await _retryRecoveryIo(_clearOwnedRecovery);
       } catch (_) {
         // Cleanup cannot invalidate a successfully restored capture.
       }
+    }
+
+    var deferCleanup = false;
+    final ready = Future.wait<void>([preferences, restored]).then((_) async {
+      if (disposed) return;
+      // Reserve cleanup before a listener can queue a fresh checkpoint.
+      final deferred = deferCleanup ? _withRecoveryStore(consume) : null;
+      recoveryReady = true;
+      notifyListeners();
+      await deferred;
+    });
+    final cleanup = _withRecoveryStore(() async {
+      if (!await restored) return;
+      // Keep the only copy while settings load, but release the queue so
+      // clearing or replacing its QR can persist before a possible restart.
+      if (!settings.initialized) {
+        deferCleanup = true;
+        return;
+      }
+      await ready;
+      await consume();
     });
     await Future.wait([ready, cleanup]);
   }
@@ -404,6 +453,15 @@ class AppDependencies extends OwnedNotifier {
     }
   }
 
+  static Future<RecoveryState?> _decodeRecovery(String saved) async {
+    if (saved.length <= 32 * 1024) return _decodeCheckpoint(saved);
+    return compute(
+      _decodeCheckpoint,
+      saved,
+      debugLabel: 'TrafArch restore checkpoint',
+    );
+  }
+
   // A successfully read checkpoint is consumed even if invalid or expired.
   // A missing file or a failed read must never schedule a deletion.
   Future<bool> _restoreRecovery() async {
@@ -411,13 +469,7 @@ class AppDependencies extends OwnedNotifier {
     try {
       final saved = await _retryRecoveryIo(_memory.readRecovery);
       if (saved == null || disposed) return false;
-      state = saved.length > 32 * 1024
-          ? await compute(
-              _decodeCheckpoint,
-              saved,
-              debugLabel: 'TrafArch restore checkpoint',
-            )
-          : _decodeCheckpoint(saved);
+      state = await _decodeRecovery(saved);
     } on MissingPluginException {
       return false;
     } catch (_) {
@@ -500,8 +552,8 @@ class AppDependencies extends OwnedNotifier {
     // A choice can already fail while waiting for a save or a QR clear.
     final consentFailures = settings.consentFailureRevision?.call();
     try {
-      // The save may clear the old checkpoint when it claims the pending read.
-      // Only encode the retry flag once the transaction has settled.
+      // Queue a fresh checkpoint after the save's post-commit cleanup. A
+      // rolled-back transaction must leave the previous checkpoint usable.
       if (_recoveredSave case final save?) {
         await save.future.timeout(budget);
       }
@@ -901,7 +953,9 @@ class AppDependencies extends OwnedNotifier {
     bool isCurrent() => !disposed && revision == _qrAcquisitionRevision;
     notifyListeners();
     try {
-      await stop();
+      // Local processing starts only after a confirmed NFC close. Cancelling
+      // it here would discard the card when the camera or picker opens.
+      if (!finishingReadLocally) await stop();
       if (_killPreparation case final preparing?) await preparing;
       if (!isCurrent() || nfcReleaseFailed) return false;
       await acquire(isCurrent);
@@ -1128,12 +1182,13 @@ class AppDependencies extends OwnedNotifier {
   }) {
     if (_preparingRecovery) return Future.value(ArchiveSaveResult.stale);
     final policy = conflictPolicy ?? settings.archiveConflictPolicy;
+    final item = archive.pending;
     return archive.savePending(
       id,
       conflictPolicy: policy,
       initialCustomName: initialCustomName,
       expectedCardId: expectedCardId,
-      onClaim: _discardRecoveryFile,
+      onCommitted: () => _discardRecoveryFile(committed: item),
     );
   }
 
@@ -1206,7 +1261,7 @@ class AppDependencies extends OwnedNotifier {
     appUpdate?.dispose();
     referenceUpdates.dispose();
     unawaited(_nfcAdapterSubscription.cancel());
-    _memory.dispose();
+    if (_ownsRecoveryStore) _memory.dispose();
     for (final child in _children) {
       child.removeListener(notifyListeners);
     }

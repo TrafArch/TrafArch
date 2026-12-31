@@ -18,7 +18,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart'
-    show RenderAbstractViewport, RenderProxyBox, BoxHitTestResult;
+    show
+        RenderAbstractViewport,
+        RenderProxyBox,
+        BoxHitTestResult,
+        RenderWrap,
+        WrapParentData;
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
@@ -30,6 +35,7 @@ import '../app/app_info.dart';
 import '../app/app_dependencies.dart';
 import '../app/legal_consent_gate.dart';
 import '../app/startup_placeholder.dart';
+import '../features/archive/application/amusement_ic_archive_projection.dart';
 import '../features/archive/application/archive_card_expiry.dart';
 import '../features/archive/application/archive_history.dart';
 import '../features/archive/application/archive_transfer_controller.dart';
@@ -44,6 +50,7 @@ import '../features/archive/data/app_database.dart';
 import '../features/archive/data/archive_display_index.dart';
 import '../features/archive/data/archive_projection_pages.dart';
 import '../features/archive/data/card_repository.dart';
+import '../features/archive/domain/amusement_ic_archive_identity.dart';
 import '../features/archive/domain/archive_balance.dart';
 import '../features/archive/domain/archive_export_options.dart';
 import '../features/archive/domain/card_archive_document.dart';
@@ -98,6 +105,8 @@ import '../platform/nfc/nfc_models.dart';
 import '../platform/qr/qr_image_picker.dart';
 import '../platform/storage/archive_document_store.dart';
 import '../platform/storage/image_document_store.dart';
+import '../protocols/felica/felica_hex.dart';
+import '../protocols/felica/models/amusement_ic_data.dart';
 import '../protocols/felica/models/felica_card_type.dart';
 import '../protocols/felica/models/felica_capture.dart';
 import '../protocols/felica/models/jpy_amount_formatter.dart';
@@ -139,6 +148,7 @@ import 'gallery_system_gesture.dart';
 import 'gallery_archive_spending.dart';
 
 part 'gallery_components.dart';
+part 'gallery_amusement_card.dart';
 part 'gallery_pages.dart';
 part 'gallery_rail_line_badge.dart';
 part 'gallery_inspection.dart';
@@ -146,6 +156,7 @@ part 'gallery_knowledge_search.dart';
 part 'gallery_overlays.dart';
 part 'gallery_modal.dart';
 part 'gallery_trip_detail.dart';
+part 'gallery_business_ticket.dart';
 part 'gallery_trip_transition.dart';
 part 'gallery_information.dart';
 part 'gallery_navigation.dart';
@@ -978,19 +989,27 @@ class _GalleryViewState extends State<_GalleryView>
           // 无可用浏览器时以气泡提示链接已复制。
           _toast(error.message, type: GalleryFeedbackType.info);
         } else {
-          setState(() => _linkError = error.message);
+          _showContactError(error.message);
         }
       }
     } catch (_) {
       if (_ownsPageAction(revision)) {
-        setState(
-          () => _linkError = email
-              ? '无法打开邮件应用，请安装或启用邮件应用。'
-              : '无法打开页面，请安装或启用浏览器后重试。',
+        _showContactError(
+          email ? '无法打开邮件应用，请安装或启用邮件应用。' : '无法打开页面，请安装或启用浏览器后重试。',
         );
       }
     } finally {
       if (mounted) setState(() => _openingLink = null);
+    }
+  }
+
+  void _showContactError(String message) {
+    // Contact pages have an inline error panel. Sheets own a separate route
+    // and cannot display an error written to the page behind them.
+    if (_entry.overlay != null) {
+      _toast(message, type: GalleryFeedbackType.error);
+    } else {
+      setState(() => _linkError = message);
     }
   }
 

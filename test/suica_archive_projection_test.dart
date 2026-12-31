@@ -14,6 +14,55 @@ import 'support/archive_captures.dart';
 import 'support/test_database.dart';
 
 void main() {
+  test('Suica 处理码缺失时只从完整 090F 原块恢复，不修改快照', () {
+    for (final (raw, expected) in [
+      ('16010000335401010103840300000200', 0x01),
+      ('051b0000335401010103840300000200', 0x1b),
+      ('05330000335401010103840300000200', 0x33),
+      ('16010000', null),
+      ('160100003354010101038403000002zz', null),
+    ]) {
+      final row = _record()..['rawHex'] = raw;
+      (row['details'] as Map).remove('processCode');
+      final saved = projectSuicaArchive(
+        _history([
+          [row],
+        ]),
+      ).records.single;
+      expect(saved.processCode, expected);
+      expect(saved.fields['details'], isNot(contains('processCode')));
+    }
+  });
+
+  test('Suica 完整原块和保存的处理码或流水证据矛盾时不推断乘车', () {
+    for (final (hex, process, expected) in [
+      ('16330000335401010103840300000200', 1, null),
+      ('16010000335401010103840300000200', 0x33, null),
+      ('16010000335401010103840300000300', null, null),
+      ('16010000335401010103850300000200', null, null),
+      ('16 01 0000335401010103840300000200', 1, 1),
+      ('1601', 1, 1),
+    ]) {
+      final row = _record()..['rawHex'] = hex;
+      final details = row['details'] as Map;
+      if (process == null) {
+        details.remove('processCode');
+      } else {
+        details['processCode'] = process;
+      }
+      final projection = projectSuicaArchive(
+        _history([
+          [row],
+        ]),
+      );
+      final saved = projection.records.single;
+      expect(saved.processCode, expected, reason: hex);
+      expect(saved.fields, row);
+      expect(saved.sources, hasLength(1));
+      expect(projection.issues, isEmpty);
+    }
+  });
+
   test('旧快照没有读取标识时，合并首笔余额只补来源，后续保存不另造旧批次', () async {
     final repo = CardRepository(testDatabase());
     Future<void> save(int at, int? balance) => repo.saveIdentity(

@@ -376,20 +376,15 @@ class CommonUnitTu {
       final data = await readAt(i);
       if (data == null || data.isEmpty) break;
       final payload = _transactionPayload(data);
-      // A short slot or a clipped template is not an end-of-file signal.
-      // Count only this P1 and keep the original body, including any header.
-      final header = payload == null
-          ? TUnionCodec.recordTemplateAt(data, 0)?.$1
-          : null;
-      if (data.length - (header ?? 0) < _transactionRecordSize) {
+      // Short and ambiguous replies establish only the requested P1.
+      // Neither proves end of file or the alignment of a transaction.
+      if (payload == null || payload.length < _transactionRecordSize) {
         observations['SFI 0x18 #$i'] = TUnionCodec.hexBytes(data)!;
-        transactionIssue ??= 'TU 0x18 第 $i 槽未取得完整交易';
+        transactionIssue ??= 'TU 0x18 第 $i 槽未能确认完整交易';
         i++;
         continue;
       }
-      if (payload == null) break;
       final slots = payload.length ~/ _transactionRecordSize;
-      if (slots == 0) break;
       if (payload.length % _transactionRecordSize == 0) {
         _transactionFileObserved = true;
       }
@@ -411,7 +406,7 @@ class CommonUnitTu {
       out.add(_buildVarProcessRecord(i, data));
     }
     if (out.isEmpty) {
-      final blob = await _readWholeRecordFile(_processVarFileSfi);
+      final blob = await _readWholeRecordFile(_processVarFileSfi, out);
       if (blob != null) {
         // A truncated next record does not invalidate a complete prefix.
         // Keep the original response as evidence, without inventing a slot
@@ -516,9 +511,10 @@ class CommonUnitTu {
   }
 
   Future<void> _readCycleProcessRecords(List<TUnionProcessRecord> out) async {
-    final blob = await _readWholeRecordFile(_processCycleFileSfi);
+    final blob = await _readWholeRecordFile(_processCycleFileSfi, out);
     var nextRecord = 1;
     List<int>? firstData;
+    List<int>? previousShort;
     final unconfirmed = <TUnionProcessRecord>[];
     if (blob != null) {
       final split = _splitCycleRecords(blob.raw);
@@ -549,14 +545,19 @@ class CommonUnitTu {
         final data = _recordData(await _readRecord(_processCycleFileSfi, i));
         if (data == null || data.isEmpty) break;
         final payload = _singleCyclePayload(data);
-        if (payload == null) {
-          // A malformed or multi-record response does not prove a single
-          // physical slot. Retain it for diagnostics and stop this scan.
+        if (payload == null || payload.length < _cycleRecordSize) {
           out.add(
             _cycleRecord(i, data, null, reliable: false, suffix: '（响应长度异常）'),
           );
-          break;
+          // A short value occupies this P1 only. Stop on unframed or multiple
+          // records, or a chip returning the same short reply for every P1.
+          if (payload == null) break;
+          transactionIssue ??= 'TU 0x1E 第 $i 槽未取得完整循环记录';
+          if (previousShort != null && bytesEqual(previousShort, data)) break;
+          previousShort = data;
+          continue;
         }
+        previousShort = null;
         if (isPaddingOnly(payload)) continue;
         final confirmed = unconfirmed.indexWhere((bulk) {
           final body = _singleCyclePayload(bulk.raw);
@@ -600,16 +601,22 @@ class CommonUnitTu {
     trip: trip,
   );
 
+  /// Keeps a short slot distinct from an ambiguous or oversized response.
+  /// Only a full 48-byte payload can confirm a candidate or produce a trip.
   static List<int>? _singleCyclePayload(List<int> data) {
     for (var depth = 0; depth <= 3; depth++) {
       if (data.isEmpty) return null;
       if (data.first != 0x70) {
-        return data.length == _cycleRecordSize ? data : null;
+        return data.length <= _cycleRecordSize ? data : null;
       }
-      final info = TUnionCodec.recordTemplateAt(data, 0);
+      final info = TUnionCodec.recordTemplateAt(data, 0, allowEmpty: true);
       if (info == null) return null;
       final (header, length) = info;
+      if (length == _cycleRecordSize && header + length > data.length) {
+        return data.sublist(header);
+      }
       if (header + length != data.length) return null;
+      if (length == 0) return const [];
       data = data.sublist(header);
     }
     return null;
@@ -627,7 +634,11 @@ class CommonUnitTu {
       final out = <TUnionProcessRecord>[];
       var pos = 0;
       while (pos < blob.length) {
-        final info = TUnionCodec.recordTemplateAt(blob, pos);
+        final info = TUnionCodec.recordTemplateAt(
+          blob,
+          pos,
+          allowEmpty: keepPrefix,
+        );
         if (info == null) {
           if (keepPrefix) break;
           return null;
@@ -635,6 +646,12 @@ class CommonUnitTu {
         final (header, length) = info;
         final start = pos + header;
         final end = start + length;
+        if (length == 0) {
+          // A definite empty child has no payload, but its header identifies
+          // the next sibling even when the empty child ends the response.
+          pos = end;
+          continue;
+        }
         final truncated = end > blob.length;
         if (truncated) {
           if (!keepPrefix) return null;
@@ -649,11 +666,16 @@ class CommonUnitTu {
         final records = _splitCycleRecords(
           blob.sublist(start, truncated ? blob.length : end),
           depth: depth + 1,
-          keepPrefix: truncated,
+          // A complete nested envelope can still contain a malformed child.
+          // Never truncate a complete flat value to a multiple of 48 bytes.
+          keepPrefix: truncated || (keepPrefix && blob[start] == 0x70),
         );
         if (records == null) {
+          if (!keepPrefix) return null;
           if (truncated) break;
-          return null;
+          // A valid TLV boundary isolates this bad child from its siblings.
+          pos = end;
+          continue;
         }
         for (final record in records) {
           out.add(
@@ -704,8 +726,29 @@ class CommonUnitTu {
     return out;
   }
 
-  Future<TUnionProcessRecord?> _readWholeRecordFile(int sfi) async {
-    final data = _recordData(await _readRecord(sfi, 1, bulk: true));
+  Future<TUnionProcessRecord?> _readWholeRecordFile(
+    int sfi,
+    List<TUnionProcessRecord> out,
+  ) async {
+    final List<int>? data;
+    try {
+      data = _recordData(await _readRecord(sfi, 1, bulk: true));
+    } on ApduTransportException catch (error) {
+      final prefix = error.interruptedPrefix;
+      if (prefix != null) {
+        observations['SFI 0x${TUnionCodec.hexByte(sfi)} 批量（续帧中断）'] =
+            TUnionCodec.hexBytes(prefix)!;
+        // Only complete children can survive an interrupted transfer. Do not
+        // expose an unfinished bulk response as a standalone rail record.
+        final records = switch (sfi) {
+          _processVarFileSfi => _splitVarProcessBlob(prefix),
+          _processCycleFileSfi => _splitCycleRecords(prefix, keepPrefix: true),
+          _ => null,
+        };
+        if (records != null) out.addAll(records);
+      }
+      rethrow;
+    }
     if (data == null || isPaddingOnly(data)) return null;
     return TUnionProcessRecord(
       sfi: sfi,

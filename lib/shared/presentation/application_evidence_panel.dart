@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../features/archive/domain/archive_context.dart';
 import '../../gallery/gallery_popup.dart';
+import '../../protocols/transit/local/cards/tft_local_card.dart';
 import '../../protocols/transit/multiapp/application_evidence.dart';
 import '../../protocols/transit/local/local_card_models.dart';
 
@@ -54,21 +55,19 @@ List<String> applicationObservationText(ApplicationEvidence application) {
       if (slots?['tft.statsAmountFen'] case final int amount)
         '使用金额 ${const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2).formatAmount(amount)}',
     ],
-    if (slots?['tft.monthlyCounts'] case final Map counts)
-      ..._tftMonthlyTripBalances(counts),
+    if (application.appId == 'tft' && application.confirmed)
+      ..._tftMonthlyTripBalances(slots?['tft.monthlyCounts']),
     if (application.recordCount > 0) '${application.recordCount} 条记录',
     if (application.state == ApplicationProbeState.confirmed) '尚未读到应用数据',
     if (application.state == ApplicationProbeState.selectRejected) '选择被拒绝',
   ];
 }
 
-Iterable<String> _tftMonthlyTripBalances(Map counts) sync* {
-  final months = counts.keys.whereType<String>().toList()
-    ..sort((a, b) => b.compareTo(a));
+Iterable<String> _tftMonthlyTripBalances(Object? source) sync* {
+  final counts = TftLocalCard.capturedPassCounts(source);
+  final months = counts.keys.toList()..sort((a, b) => b.compareTo(a));
   for (final month in months) {
-    if (counts[month] case final int remaining) {
-      yield '$month 次卡剩余 $remaining 次（当月有效）';
-    }
+    yield '$month 次卡剩余 ${counts[month]} 次（当月有效）';
   }
 }
 

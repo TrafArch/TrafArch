@@ -1,3 +1,4 @@
+import '../../protocols/transit/local/cards/tft_local_card.dart';
 import '../../protocols/transit/local/local_card_models.dart';
 import '../../protocols/transit/multiapp/application_evidence.dart';
 import '../../shared/domain/tft_balance_source.dart';
@@ -29,27 +30,53 @@ class TftBalances {
         .singleOrNull;
     final payload = local.payload;
     final wallet = payload is ReadResult ? payload : null;
-    final currency = wallet?.info.currencyCode;
+    final info = wallet?.info;
+    final currency = info?.currencyCode;
+    final localFen = local.balanceFen ?? info?.observedBalance;
+    final months = TftLocalCard.capturedPassCounts(
+      wallet?.extras.slots['tft.monthlyCounts'],
+    );
+    // SELECT alone is still useful probe evidence. It must not replace a
+    // different wallet when nothing was observed in the TFT application.
+    final hasObservation =
+        localFen != null ||
+        local.cardNumber?.trim().isNotEmpty == true ||
+        info?.cardNumber.isNotEmpty == true ||
+        info?.displayCardNumber?.isNotEmpty == true ||
+        local.recordCount > 0 ||
+        wallet?.records.any((record) => record.type == 2) == true ||
+        months.isNotEmpty;
+    if (!hasObservation &&
+        applications.any((app) => app.confirmed && app.appId != 'tft')) {
+      return null;
+    }
     return TftBalances(
       kind: tu == null ? TftCardKind.standalone : TftCardKind.tunion,
       tuFen: tu?.balanceFen,
-      localFen: currency == null || currency == 'CNY'
-          ? local.balanceFen ?? wallet?.info.observedBalance
-          : null,
-      remainingTrips: _tripsAtRead(
-        wallet?.extras.slots['tft.monthlyCounts'],
-        readAt,
-      ),
+      localFen: currency == null || currency == 'CNY' ? localFen : null,
+      remainingTrips: _tripsAtRead(months, readAt),
     );
   }
 
   // Directory 1002 holds a separate unsigned 16-bit balance per month.
   // An archived reading must keep its Chengdu month across device time zones.
-  static int? _tripsAtRead(Object? months, DateTime? readAt) {
-    if (months is! Map || readAt == null) return null;
-    final local = readAt.toUtc().add(const Duration(hours: 8));
+  static const _chengduOffset = Duration(hours: 8);
+  static final _firstPass = DateTime.utc(TftLocalCard.firstPassYear)
+      .subtract(_chengduOffset);
+  static final _endPass = DateTime.utc(TftLocalCard.lastPassYear + 1)
+      .subtract(_chengduOffset);
+
+  static int? _tripsAtRead(Map<String, int> months, DateTime? readAt) {
+    // Check the instant before adding the offset. An otherwise valid archive
+    // timestamp may be at the upper boundary of DateTime.
+    if (months.isEmpty ||
+        readAt == null ||
+        readAt.isBefore(_firstPass) ||
+        !readAt.isBefore(_endPass)) {
+      return null;
+    }
+    final local = readAt.toUtc().add(_chengduOffset);
     final key = '${local.year}-${local.month.toString().padLeft(2, '0')}';
-    final count = months[key];
-    return count is int && count >= 0 && count <= 0xffff ? count : null;
+    return months[key];
   }
 }

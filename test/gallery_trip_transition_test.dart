@@ -26,6 +26,24 @@ void main() {
   });
   tearDown(() => controller.dispose());
 
+  void showBusinessTicket({required bool foreign}) {
+    controller.trips = [
+      {
+        ...controller.trips.first,
+        'city': '北京',
+        'kind': 'rail',
+        'entryLine': '大兴机场线',
+        'exitLine': '大兴机场线',
+        'entryStation': '草桥',
+        'exitStation': '大兴机场',
+        'amount': '-¥50.00',
+        'seatLabel': '商务座',
+        'foreign': foreign,
+        'isCrossCity': false,
+      },
+    ];
+  }
+
   Future<void> pumpTrips(
     WidgetTester tester, {
     bool reduceMotion = false,
@@ -79,6 +97,65 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final foreign in [false, true]) {
+    testWidgets('黑金票从原位展开，手势取消和收起均保留席别（异地=$foreign）', (tester) async {
+      showBusinessTicket(foreign: foreign);
+      await pumpTrips(tester);
+      final card = find.byValueKey('trip-vip-ticket');
+      final summary = find.byValueKey('trip-vip-summary');
+      final flight = find.byValueKey('trip-flight-ticket');
+      final original = tester.getRect(card);
+      await tester.tapAndPump(card);
+      final id = controller.navigationStack.last.anchorId;
+      final source = find.byValueKey('trip-source-$id');
+      double sourceOpacity() => tester
+          .widget<Opacity>(source.descendant(find.byType(Opacity)).first)
+          .opacity;
+      expect(paintedSurface(tester), original);
+      expect(sourceOpacity(), 0);
+      expect(flight.descendant(card), findsOneWidget);
+      expect(flight.descendant(find.text('商务座')), findsOneWidget);
+      expect(
+        flight.descendant(find.text('异地用卡')),
+        foreign ? findsOneWidget : findsNothing,
+      );
+      await tester.pump(const Duration(milliseconds: 90));
+      final opening = paintedSurface(tester);
+      await tester.pumpAndSettle();
+      final opened = paintedSurface(tester);
+      expect(opening.height, greaterThan(original.height));
+      expect(opening.height, lessThan(opened.height));
+      expect(summary.descendant(find.text('商务座')), findsOneWidget);
+      expect(
+        summary.descendant(find.text('异地用卡')),
+        foreign ? findsOneWidget : findsNothing,
+      );
+      expect(flight, findsNothing);
+      expect(sourceOpacity(), 0);
+
+      await tester.previewBackSwipe(.4);
+      expect(paintedSurface(tester).height, lessThan(opened.height));
+      await tester.cancelBackSwipeAndSettle();
+      expect(paintedSurface(tester), opened);
+      expect(sourceOpacity(), 0);
+      if (foreign) {
+        await tester.previewBackSwipe(1);
+        expect(paintedSurface(tester), original);
+        expect(flight.descendant(card), findsOneWidget);
+        await sendBackGesture(tester, 'commitBackGesture');
+      } else {
+        final handle = find.byValueKey('gallery-sheet-handle');
+        await tester.dragAndSettle(handle, const Offset(0, 25));
+        expect(paintedSurface(tester).top, closeTo(opened.top, 1));
+        await tester.dragAndSettle(handle, const Offset(0, 220));
+      }
+      expect(transform, findsNothing);
+      expect(sourceOpacity(), 1);
+      expect(tester.getRect(card.hitTestable()), original);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'drag cancellation restores and committed drag joins reverse flight',
@@ -287,4 +364,22 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('宽屏黑金票在减弱动效时直接显示抽屉摘要', (tester) async {
+    showBusinessTicket(foreign: true);
+    await pumpTrips(tester, reduceMotion: true, size: const Size(1200, 900));
+    final ticket = find.byValueKey('trip-vip-ticket');
+    await tester.tapAndPump(ticket);
+    final initial = tester.getRect(surface);
+    expect(transform, findsNothing);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(surface), initial);
+    expect(initial.right, closeTo(1200, 1));
+    expect(find.byValueKey('trip-vip-summary'), findsOneWidget);
+    controller.back();
+    await tester.pumpAndSettle();
+    expect(surface, findsNothing);
+    expect(ticket.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

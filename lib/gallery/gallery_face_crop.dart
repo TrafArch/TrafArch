@@ -690,71 +690,108 @@ extension _GalleryFaceCropper on _GalleryViewState {
     String id,
     Widget Function(Color)? trailing,
     VoidCallback? onTap,
-  ) => Container(
-    key: ValueKey('$id-card-${card.id}'),
-    clipBehavior: Clip.antiAlias,
-    decoration: card.image == null
-        ? BoxDecoration(
-            color: t.cardSurface,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: t.cardDivider),
-          )
-        : _faceDecoration(card, radius: 24, border: false),
-    child: Stack(
-      children: [
-        if (card.image != null)
-          Positioned.fill(
-            child: _FaceCropImage(card: card, ink: ink!, crop: card.listCrop),
-          ),
-        Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(24),
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-              child: _stretchColumn([
-                Row(
-                  children: [
-                    _cardBadge(card, ink, id: id),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _stretchColumn([
-                        _faceRegion(
-                          ink,
-                          _FaceField.title,
-                          _text(
-                            card.name,
-                            role: GalleryTypography.card,
-                            size: 18,
-                            height: 24 / 18,
-                            color: ink?.primary ?? t.cardTextPrimary,
-                          ),
-                        ),
-                        _gap(1),
-                        _faceRegion(
-                          ink,
-                          _FaceField.amount,
-                          _walletAmount(card, ink),
-                        ),
-                      ]),
-                    ),
-                    if (trailing != null) ...[
-                      const SizedBox(width: 8),
-                      _faceRegion(
-                        ink,
-                        _FaceField.handle,
-                        trailing(ink?.secondary ?? t.cardTextSecondary),
-                      ),
-                    ],
-                  ],
+  ) {
+    final art = _AicBrand.artwork(card);
+    return Container(
+      key: ValueKey('$id-card-${card.id}'),
+      clipBehavior: Clip.antiAlias,
+      decoration: card.image == null
+          ? BoxDecoration(
+              color: art == null ? t.cardSurface : Color(art.start),
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: art?.foreground.withValues(alpha: .16) ?? t.cardDivider,
+              ),
+            )
+          : _faceDecoration(card, radius: 24, border: false),
+      child: Stack(
+        children: [
+          if (art != null)
+            Positioned.fill(
+              child: CustomPaint(
+                key: ValueKey('aic-wallet-${art.issuer}'),
+                painter: _AicArtwork(art, wallet: true),
+              ),
+            ),
+          if (card.image != null)
+            Positioned.fill(
+              child: _FaceCropImage(card: card, ink: ink!, crop: card.listCrop),
+            ),
+          Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(24),
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 16,
                 ),
-                _cardMetadata(card, ink, id: id),
-              ]),
+                child: _stretchColumn([
+                  Row(
+                    children: [
+                      _cardBadge(card, ink, id: id),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: _stretchColumn([
+                          _faceRegion(
+                            ink,
+                            _FaceField.title,
+                            _text(
+                              _aicTitle(card),
+                              role: GalleryTypography.card,
+                              size: 18,
+                              height: 24 / 18,
+                              color:
+                                  ink?.primary ??
+                                  art?.foreground ??
+                                  t.cardTextPrimary,
+                            ),
+                          ),
+                          if (card.amusementIc == null) ...[
+                            _gap(1),
+                            _faceRegion(
+                              ink,
+                              _FaceField.amount,
+                              _walletAmount(card, ink),
+                            ),
+                          ],
+                        ]),
+                      ),
+                      if (trailing != null) ...[
+                        const SizedBox(width: 8),
+                        _faceRegion(
+                          ink,
+                          _FaceField.handle,
+                          art == null
+                              ? trailing(ink?.secondary ?? t.cardTextSecondary)
+                              : Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: Color(art.start)
+                                            .withValues(alpha: .9),
+                                      ),
+                                      child: const SizedBox.square(
+                                        dimension: 34,
+                                      ),
+                                    ),
+                                    trailing(art.foreground),
+                                  ],
+                                ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  _cardMetadata(card, ink, id: id),
+                ]),
+              ),
             ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }
