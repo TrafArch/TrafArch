@@ -117,6 +117,8 @@ class FelicaReader {
           knownSystems,
           systemCodes,
           statuses,
+          selectedCode: preferredSystemCode,
+          selected: polling,
         );
       }
 
@@ -181,14 +183,21 @@ class FelicaReader {
     FelicaProtocol protocol,
     List<int> knownSystems,
     List<int> advertised,
-    List<FelicaReadStatus> discovery,
-  ) async {
+    List<FelicaReadStatus> discovery, {
+    required int? selectedCode,
+    required FelicaPollingResult selected,
+  }) async {
     final results = <int, FelicaScanResult>{};
-    // Preserve the existing Suica / Octopus / Lite preference for the top-level
-    // summary. Each adapter sees only what the current Polling selected.
-    FelicaScanResult? primary;
-    for (final code in knownSystems) {
-      final start = protocol.frames.length;
+    // Request System Code leaves a directed Polling selection active. Read it
+    // before switching systems. Wildcard discovery cannot supply this IDm.
+    final order = <int>{
+      if (selectedCode != null && knownSystems.contains(selectedCode))
+        selectedCode,
+      ...knownSystems,
+    };
+    for (final code in order) {
+      final reuse = code == selectedCode;
+      final start = reuse ? 0 : protocol.frames.length;
       FelicaPollingResult? polling;
       FelicaScanResult result;
       var stopAfterSystem = false;
@@ -196,7 +205,7 @@ class FelicaReader {
         onStage?.call(
           'FeliCa 系统 ${code.toRadixString(16).padLeft(4, '0').toUpperCase()}',
         );
-        polling = await _poll(protocol, code);
+        polling = reuse ? selected : await _poll(protocol, code);
         final context = _context(protocol, polling, [code]);
         final adapter = await _registry.select(context);
         result = await adapter.read(context);
@@ -210,15 +219,17 @@ class FelicaReader {
         frames: List.unmodifiable(protocol.frames.skip(start)),
       );
       results[code] = result;
-      if (primary == null ||
-          (primary.cardType == FelicaCardProfiles.generic.cardType &&
-              result.cardType != FelicaCardProfiles.generic.cardType)) {
-        primary = result;
-      }
       if (stopAfterSystem || protocol.terminalFailure != null) break;
     }
+    // Keep the existing Suica / Octopus / Lite summary preference independent
+    // of the physical order, including when a later system could not be read.
+    final ranked = [for (final code in knownSystems) ?results[code]];
+    final primary = ranked.firstWhere(
+      (result) => result.cardType != FelicaCardProfiles.generic.cardType,
+      orElse: () => ranked.first,
+    );
     onProgress?.call(95);
-    return primary!.copyWith(
+    return primary.copyWith(
       systemCodes: advertised,
       systemResults: Map.unmodifiable(results),
       frames: protocol.frames,
