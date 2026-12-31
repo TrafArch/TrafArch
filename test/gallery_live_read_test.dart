@@ -4731,6 +4731,63 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('天府通单条超限时钟不妨碍卡包与年度足迹读取其余乘车', (tester) async {
+    final fixture = await _showGallery(
+      tester,
+      reader: _TftReader.partial(_CardKind.tu, _TftFragment.debit),
+      now: () => DateTime(2026, 12, 14),
+    );
+    await _read(tester, '开始读取');
+    final capture = fixture.app.pendingCardSave!;
+    final snapshot = jsonDecode(capture.sessionDataJson!) as Map;
+    final app = (snapshot['applicationEvidence'] as List)
+        .whereType<Map>()
+        .singleWhere((e) => e['appId'] == 'tft');
+    final rides = (app['payload']['records'] as List)
+        .whereType<Map>()
+        .where((r) => r['type'] == 2)
+        .toList();
+    expect(rides, hasLength(2));
+    // Restore a valid Chengdu ride and a legacy clock at DateTime's limit.
+    for (final ride in rides) {
+      ride['terminalCarrier'] = 1;
+      ride['cityCode'] = 6100;
+      ride['utc'] = true;
+    }
+    rides.first['timestamp'] = 8640000000000000;
+    rides.last['timestamp'] = DateTime.utc(
+      2026,
+      11,
+      30,
+      17,
+    ).millisecondsSinceEpoch;
+    final repo = fixture.repository;
+    await tester.runAsync(
+      () => repo.saveIdentity(
+        identity: capture.identity,
+        fingerprint: capture.fingerprint,
+        sessionDataJson: jsonEncode(snapshot),
+        readAt: capture.readAt,
+      ),
+    );
+    final saved = (await tester.savedCards(repo))!.single;
+    final history = await tester.runAsync(
+      () => ArchiveHistory(repo).load(saved.id),
+    );
+    expect(history!.localCardRecords, hasLength(2));
+    await _awaitStoredView(tester, repo.db, saved.id);
+    await tester.tap(find.byTooltip('年度总结'));
+    await tester.waitForAnnualTicket('单条异常日期不能中断年度足迹');
+    await tester.pumpAndSettle();
+    expect(find.text('12 月乘车最多，共 1 趟'), findsOneWidget);
+    expect(find.text('2026 年'), findsOneWidget);
+    expect(
+      (await tester.savedCards(repo))!.single.sessionDataJson,
+      saved.sessionDataJson,
+    );
+    await _unmount(tester);
+  });
+
   testWidgets('北京互通卡跨年乘车按卡内日期归入新年，明细日期一致', (tester) async {
     final fixture = await _showGallery(tester, now: () => DateTime(2026, 1, 3));
     final capture = await beijingNewYearSnapshot();
@@ -12664,7 +12721,7 @@ class _GatedProgressReader extends _Reader {
   }
 }
 
-enum _TftFragment { empty, credit, zeroPass }
+enum _TftFragment { empty, credit, zeroPass, debit }
 
 class _TftReader extends _Reader {
   _TftReader({required bool withTu})
@@ -12694,6 +12751,12 @@ class _TftReader extends _Reader {
     }
     if (fragment != null) {
       return switch ((fragment, _directory, toHex(frame))) {
+        (_TftFragment.debit, 'TFT', '00B201C417') => _Reader._ok(
+          fromHex('0001000000000001500900010021240120261206090000'),
+        ),
+        (_TftFragment.debit, 'TFT', '00B202C417') => _Reader._ok(
+          fromHex('0002000000000001000911223344556620261201010000'),
+        ),
         (_TftFragment.credit, 'TFT', '00B201C417') => _Reader._ok(
           _Reader._transaction.toList()..[9] = 2,
         ),

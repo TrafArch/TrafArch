@@ -3251,6 +3251,9 @@ List<GalleryRecord> _galleryRecords(
     if (annual != null &&
         !entry.info.isRecharge &&
         entry.mode != TripModeFilter.other) {
+      // The presenter excludes unknown and inferred clocks, including
+      // instants outside DateTime after the Chengdu offset is applied.
+      final clock = entry.journeyEvent?.endpoint.time;
       annual.local(
         row,
         local,
@@ -3266,13 +3269,9 @@ List<GalleryRecord> _galleryRecords(
                       profile,
                       local.walletCurrencyCode,
                     ))),
-        clock:
-            profile == LocalTripProfile.lingnan ||
-                trip.timestamp.millisecondsSinceEpoch == 0
-            ? null
-            : tft && trip.timestamp.isUtc
-            ? trip.timestamp.add(const Duration(hours: 8))
-            : entry.journeyEvent?.endpoint.time,
+        clock: tft && clock != null && clock.isUtc
+            ? clock.add(const Duration(hours: 8))
+            : clock,
         precision: profile == LocalTripProfile.wuhan
             ? AnnualFootprintTimePrecision.minute
             : AnnualFootprintTimePrecision.second,
