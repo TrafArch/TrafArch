@@ -279,6 +279,38 @@ void main() {
     }
   });
 
+  test('昼夜卡片导出的 PNG 两侧票孔和圆角透出同一背景', () async {
+    const snapshot = AnnualLetterSnapshot(
+      year: 2026,
+      tripCount: 1,
+      railCount: 1,
+      cities: [AnnualLetterCity(label: '上海', named: true)],
+    );
+    final assets = await loadAnnualLetterArtPair();
+    addTearDown(assets.dispose);
+    for (final night in [true, false]) {
+      final bytes = await encodeAnnualLetterPng(
+        snapshot: snapshot,
+        nickname: '小满',
+        night: night,
+        art: assets,
+      );
+      final codec = await ui.instantiateImageCodec(bytes);
+      addTearDown(codec.dispose);
+      final image = (await codec.getNextFrame()).image;
+      addTearDown(image.dispose);
+      final pixels = (await image.toByteData())!;
+      int sample(int x, int y) => pixels.getUint32((y * image.width + x) * 4);
+      final dividerY = image.height - annualLetterFooterHeight.round();
+      expect(sample(2, 2), 0);
+      for (final x in [10, image.width - 10]) {
+        expect(sample(x, dividerY), sample(2, 2), reason: '夜间 $night，票孔 x=$x');
+        expect(sample(x, dividerY - 48) & 0xff, 255);
+        expect(sample(x, dividerY + 48) & 0xff, 255);
+      }
+    }
+  });
+
   test('纪念车票插画等比居中裁切', () async {
     const snapshot = AnnualLetterSnapshot(
       year: 2026,
