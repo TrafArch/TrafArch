@@ -38,6 +38,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_session_snaps
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/card_provider_registry_asset.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tft_balances.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/updates/cnb_release.dart';
@@ -484,6 +485,9 @@ void main() {
     // The shared catalog future must outlive each widget test's fake clock.
     await loadDownloadedVisualPack();
   });
+  // Memory pressure clears rootBundle. A later launch can cache the registry
+  // Future on a widget's fake clock, which the next runAsync cannot advance.
+  tearDown(() => rootBundle.evict(CardProviderRegistryAsset.path));
 
   group('首页读卡与自动保存', () {
     testWidgets('旧卡策略读取失败时先询问，不改原卡和偏好，允许明确选择询问', (tester) async {
