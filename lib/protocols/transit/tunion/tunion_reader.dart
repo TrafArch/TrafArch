@@ -406,7 +406,7 @@ class CommonUnitTu {
       out.add(_buildVarProcessRecord(i, data));
     }
     if (out.isEmpty) {
-      final blob = await _readWholeRecordFile(_processVarFileSfi);
+      final blob = await _readWholeRecordFile(_processVarFileSfi, out);
       if (blob != null) {
         // A truncated next record does not invalidate a complete prefix.
         // Keep the original response as evidence, without inventing a slot
@@ -511,7 +511,7 @@ class CommonUnitTu {
   }
 
   Future<void> _readCycleProcessRecords(List<TUnionProcessRecord> out) async {
-    final blob = await _readWholeRecordFile(_processCycleFileSfi);
+    final blob = await _readWholeRecordFile(_processCycleFileSfi, out);
     var nextRecord = 1;
     List<int>? firstData;
     final unconfirmed = <TUnionProcessRecord>[];
@@ -699,8 +699,29 @@ class CommonUnitTu {
     return out;
   }
 
-  Future<TUnionProcessRecord?> _readWholeRecordFile(int sfi) async {
-    final data = _recordData(await _readRecord(sfi, 1, bulk: true));
+  Future<TUnionProcessRecord?> _readWholeRecordFile(
+    int sfi,
+    List<TUnionProcessRecord> out,
+  ) async {
+    final List<int>? data;
+    try {
+      data = _recordData(await _readRecord(sfi, 1, bulk: true));
+    } on ApduTransportException catch (error) {
+      final prefix = error.interruptedPrefix;
+      if (prefix != null) {
+        observations['SFI 0x${TUnionCodec.hexByte(sfi)} 批量（续帧中断）'] =
+            TUnionCodec.hexBytes(prefix)!;
+        // Only complete children can survive an interrupted transfer. Do not
+        // expose an unfinished bulk response as a standalone rail record.
+        final records = switch (sfi) {
+          _processVarFileSfi => _splitVarProcessBlob(prefix),
+          _processCycleFileSfi => _splitCycleRecords(prefix, keepPrefix: true),
+          _ => null,
+        };
+        if (records != null) out.addAll(records);
+      }
+      rethrow;
+    }
     if (data == null || isPaddingOnly(data)) return null;
     return TUnionProcessRecord(
       sfi: sfi,

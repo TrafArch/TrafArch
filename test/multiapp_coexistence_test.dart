@@ -1649,6 +1649,53 @@ void main() {
     return '27027D${'00' * 11}${toHex(raw)}';
   }
 
+  for (final (name, p2, prefix, amount) in [
+    ('完整轨道和公交残片', 'D5', '${railApplication()}27027D01', 300),
+    ('合装模板内的公交', 'D5', '70820100${busApplication()}27017D', 200),
+    ('未收完整的轨道', 'D5', railApplication().substring(0, 222), null),
+    ('定长记录和残片', 'F5', '${cycleRecord('41')}040000', 500),
+    ('合装模板内的循环记录', 'F5', '7060${cycleRecord('41')}040000', 500),
+    ('未收完整的循环记录', 'F5', cycleRecord('41').substring(0, 94), null),
+    ('循环记录时钟无效', 'F5', cycleRecord('99'), null),
+  ]) {
+    test('TU 过程文件批量续帧中断保留已收完整记录，$name', () async {
+      final link = _ChipLink(cashPresent: true);
+      final scan = await link.intercept((hex) {
+        if (link.selected != 'tu') return null;
+        if (hex == '00B201${p2}00') {
+          return fromHex(
+            '${prefix.substring(0, 12)}61${hexByte(prefix.length ~/ 2 - 6)}',
+          );
+        }
+        if (hex == '00C0000017') throw _tagLost;
+        if (hex.startsWith('00C00000')) {
+          return fromHex('${prefix.substring(12)}6117');
+        }
+        return null;
+      }).scan();
+      final card = scan.result!.parsedCard;
+      expect(card.info.balanceFen, 10000);
+      expect(card.transactions.single.rawHex, _tuFare);
+      final records = card.transitProcessRecords.where((r) => r.isDecoded);
+      expect(records, hasLength(amount == null ? 0 : 1));
+      if (amount != null) {
+        final record = records.single;
+        expect(
+          record.trip?.amountFen ??
+              record.busTransit?.transactionAmountFen ??
+              record.railTransit?.exitAmountFen,
+          amount,
+        );
+        if (p2 == 'F5') expect(record.recordNumberIsReliable, isFalse);
+      }
+      final tu = scan.applications.singleApp('tu');
+      expect(tu.observations.values, contains(prefix));
+      expect(tu.transportFailure?.kind, TransportFailureKind.tagLost);
+      expect(link.sent.last, '00C0000017');
+      expect(scan.applications.last.probed, isFalse);
+    });
+  }
+
   test('TU 0x1A 合装模板外层截断时只解码边界完整的内层记录', () async {
     final rail = railApplication();
     final bus = busApplication();
