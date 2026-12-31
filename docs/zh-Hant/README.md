@@ -1,12 +1,12 @@
-![TrafArch 途光 — 歸途有數，餘程微光](assets/TrafArch-Banner-3x1-light.svg)
+![TrafArch 途光 — 歸途有數，餘程微光](../../assets/TrafArch-Banner-3x1-light.svg)
 
-[简体中文](README.md) · **繁體中文** · [English](README_EN.md)
+[简体中文](../../README.md) · **繁體中文** · [English](../../README_EN.md)
 
-![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3D5A80?style=for-the-badge&logo=android&logoColor=white&labelColor=1E293B) ![Flutter Dart](https://img.shields.io/badge/Flutter-Dart-3D5A80?style=for-the-badge&logo=flutter&logoColor=white&labelColor=1E293B) [![License MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-3D5A80?style=for-the-badge&labelColor=1E293B)](LICENSE) [![Last Commit](https://img.shields.io/github/last-commit/TrafArch/TrafArch?style=for-the-badge&label=Last%20Commit&logo=git&logoColor=white&labelColor=1E293B&color=3D5A80)](https://github.com/TrafArch/TrafArch/commits/main)
+![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3D5A80?style=for-the-badge&logo=android&logoColor=white&labelColor=1E293B) ![Flutter Dart](https://img.shields.io/badge/Flutter-Dart-3D5A80?style=for-the-badge&logo=flutter&logoColor=white&labelColor=1E293B) [![License MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-3D5A80?style=for-the-badge&labelColor=1E293B)](../../LICENSE) [![Last Commit](https://img.shields.io/github/last-commit/TrafArch/TrafArch?style=for-the-badge&label=Last%20Commit&logo=git&logoColor=white&labelColor=1E293B&color=3D5A80)](https://github.com/TrafArch/TrafArch/commits/main)
 
 [![Google Play 下載](https://img.shields.io/badge/Google_Play-%E4%B8%8B%E8%BC%89-188038?style=for-the-badge&logo=googleplay&logoColor=white&labelColor=1E293B)][play] [![CNB 下載][cnb-badge]][cnb] [![GitHub Releases](https://img.shields.io/badge/GitHub-Releases-475569?style=for-the-badge&logo=github&logoColor=white&labelColor=1E293B)][releases]
 
-[卡片支援範圍][cards] · [更新紀錄](CHANGELOG.md) · [開發文件](docs/README.md) · [問題回饋][feedback]
+[卡片支援範圍][cards] · [更新紀錄](../../CHANGELOG.md) · [開發文件](../README.md) · [問題回饋][feedback]
 
 # TrafArch
 
@@ -86,7 +86,7 @@ TrafArch 是一款開放原始碼的 Android 應用程式，可透過 NFC 讀取
 <details>
 <summary>獨立版安裝、驗證與更新</summary>
 
-不確定手機的處理器架構時，請下載 `Universal` 通用版。各架構安裝套件共用一份 [SHA-256 檢查碼清單](docs/CNB.md#现场安装)。
+不確定手機的處理器架構時，請下載 `Universal` 通用版。各架構安裝套件共用一份 [SHA-256 檢查碼清單](../CNB.md#现场安装)。
 
 獨立版會在冷啟動時向 CNB 檢查是否有新版本，也可以在「設定 → 關於 TrafArch → 檢查更新」手動檢查。確認後才會下載安裝套件。驗證通過後，依照 Android 提示授權並確認安裝。
 
@@ -106,7 +106,7 @@ TrafArch 是一款開放原始碼的 Android 應用程式，可透過 NFC 讀取
 
 每個 JSON 檔案上限為 32 MiB，超出時可按卡片分別匯出。完整備份含有原始讀卡資料，請妥善保管。
 
-[查看範例 JSON](docs/examples/trafarch-records.example.json) · [了解欄位與檔案格式](docs/JSON_ARCHIVE_FORMAT.md)
+[查看範例 JSON](../examples/trafarch-records.example.json) · [了解欄位與檔案格式](../JSON_ARCHIVE_FORMAT.md)
 
 ## 隱私與資料安全
 
@@ -181,16 +181,16 @@ TrafArch 是一款開放原始碼的 Android 應用程式，可透過 NFC 讀取
 
 ## 開發與貢獻
 
-TrafArch 使用 Flutter 與 Dart 開發介面、協定解析和檔案管理，使用 Kotlin 處理 Android NFC 通訊等平台功能。應用程式的進入點為 [lib/main.dart](lib/main.dart)。
+TrafArch 使用 Flutter 與 Dart 開發介面、協定解析和檔案管理，使用 Kotlin 處理 Android NFC 通訊等平台功能。應用程式的進入點為 [lib/main.dart](../../lib/main.dart)。
 
-可以先閱讀[技術架構與專案實作](docs/TECH_STACK.md)，或透過[選卡 APDU 與讀卡流程](docs/APDU.md)了解一次完整的讀卡過程。在 [CNB 儲存庫](https://cnb.cool/TrafArch/TrafArch)也可以向專案助手 `transit` 詢問實作細節。
+可以先閱讀[技術架構與專案實作](../TECH_STACK.md)，或透過[選卡 APDU 與讀卡流程](../APDU.md)了解一次完整的讀卡過程。在 [CNB 儲存庫](https://cnb.cool/TrafArch/TrafArch)也可以向專案助手 `transit` 詢問實作細節。
 
 歡迎協助支援新卡種、修正問題、設計介面或改善文件。新增卡種時，請透過逐一偵測卡片應用的流程加入迴歸測試，使用合成或已去識別化的範例，並註明哪些結果已用實體卡驗證。
 
 <details>
 <summary>開發環境與本機檢查</summary>
 
-目前 [CNB 建置環境](.cnb/android.Dockerfile)使用 Flutter 3.47.6、Dart 3.13.5 和 JDK 17。專案文件與發布腳本檢查使用 Python 3.12。
+目前 [CNB 建置環境](../../.cnb/android.Dockerfile)使用 Flutter 3.47.6、Dart 3.13.5 和 JDK 17。專案文件與發布腳本檢查使用 Python 3.12。
 
 在儲存庫根目錄執行以下指令進行檢查，不會產生安裝套件：
 
@@ -201,46 +201,46 @@ flutter test
 python -X utf8 -m unittest discover -s .cnb
 ```
 
-交通聯合、城市一卡通、視覺資料及交通聯合公車資料庫由應用程式分別下載，儲存庫不包含這四類正式資料及發布清單。Suica 站名庫隨應用程式提供。詳見[交通資料更新與離線使用](docs/CITY_DATABASE_UPDATE.md)。
+交通聯合、城市一卡通、視覺資料及交通聯合公車資料庫由應用程式分別下載，儲存庫不包含這四類正式資料及發布清單。Suica 站名庫隨應用程式提供。詳見[交通資料更新與離線使用](../CITY_DATABASE_UPDATE.md)。
 
 </details>
 
 ### 開發文件
 
-- [架構與模組](docs/ARCHITECTURE.md) · [NFC 工作階段契約](docs/NATIVE_SESSION_CONTRACT.md) · [2.x 設計](design.md) · [檔案移轉](docs/MIGRATION.md)
-- [城市資料更新](docs/CITY_DATABASE_UPDATE.md) · [路線圖示與來源](docs/LINE_ASSETS.md) · [CNB 發布與 transit 維護](docs/CNB.md) · [專案協作約束](AGENTS.md)
+- [架構與模組](../ARCHITECTURE.md) · [NFC 工作階段契約](../NATIVE_SESSION_CONTRACT.md) · [2.x 設計](../../design.md) · [檔案移轉](../MIGRATION.md)
+- [城市資料更新](../CITY_DATABASE_UPDATE.md) · [路線圖示與來源](../LINE_ASSETS.md) · [CNB 發布與 transit 維護](../CNB.md) · [專案協作約束](../../AGENTS.md)
 
 ## 貢獻者
 
 | 頭像 | 貢獻者 | 介紹 |
 | :---: | --- | --- |
-| <img src="assets/contributors/kajolno.jpg" width="56" alt="kajolno"> | [kajolno](https://github.com/kajolno) | TrafArch 發起人、主開發者 |
-| <img src="assets/contributors/nightingale0504.jpg" width="56" alt="Nightingale0504"> | [Nightingale0504](https://github.com/Nightingale0504) | 鑽石贊助商、TrafArch 主開發者 |
-| <img src="assets/contributors/makitoid.jpg" width="56" alt="Makitoid"> | [Makitoid](https://makitoid.github.io/) | 2.0 介面主設計者、主開發者 |
-| <img src="assets/contributors/lintianyi.jpg" width="56" alt="林天仪"> | [林天仪](https://github.com/wanghao-create) | 鑽石贊助商，為專案開發提供了大量 AI 推理資源支援 |
-| <img src="assets/contributors/mitkimi.jpg" width="56" alt="mitkimi"> | [mitkimi](https://www.mitkimi.com/) | 鑽石贊助商，澳門通與嶺南通模組開發者 |
-| <img src="assets/contributors/daoshige.png" width="56" alt="倒是哥哥BG7LLA"> | 倒是哥哥BG7LLA | 鑽石贊助商，贊助騰訊雲邊緣安全加速 EO |
-| <img src="assets/contributors/eyu.jpg" width="56" alt="鳄鱼宝宝"> | 鳄鱼宝宝 | 熱心網友、2.0 介面設計顧問 |
-| <img src="assets/contributors/dearva-profile.jpg" width="56" alt="DearVa"> | [DearVa](https://github.com/DearVa) | 全能開發者、2.0 介面設計顧問 |
+| <img src="../../assets/contributors/kajolno.jpg" width="56" alt="kajolno"> | [kajolno](https://github.com/kajolno) | TrafArch 發起人、主開發者 |
+| <img src="../../assets/contributors/nightingale0504.jpg" width="56" alt="Nightingale0504"> | [Nightingale0504](https://github.com/Nightingale0504) | 鑽石贊助商、TrafArch 主開發者 |
+| <img src="../../assets/contributors/makitoid.jpg" width="56" alt="Makitoid"> | [Makitoid](https://makitoid.github.io/) | 2.0 介面主設計者、主開發者 |
+| <img src="../../assets/contributors/lintianyi.jpg" width="56" alt="林天仪"> | [林天仪](https://github.com/wanghao-create) | 鑽石贊助商，為專案開發提供了大量 AI 推理資源支援 |
+| <img src="../../assets/contributors/mitkimi.jpg" width="56" alt="mitkimi"> | [mitkimi](https://www.mitkimi.com/) | 鑽石贊助商，澳門通與嶺南通模組開發者 |
+| <img src="../../assets/contributors/daoshige.png" width="56" alt="倒是哥哥BG7LLA"> | 倒是哥哥BG7LLA | 鑽石贊助商，贊助騰訊雲邊緣安全加速 EO |
+| <img src="../../assets/contributors/eyu.jpg" width="56" alt="鳄鱼宝宝"> | 鳄鱼宝宝 | 熱心網友、2.0 介面設計顧問 |
+| <img src="../../assets/contributors/dearva-profile.jpg" width="56" alt="DearVa"> | [DearVa](https://github.com/DearVa) | 全能開發者、2.0 介面設計顧問 |
 
 ## 致謝
 
 感謝原作者 kajolno，感謝參與卡種支援、設計與素材繪製的貢獻者，也感謝每一位提供去識別化讀卡範例、回饋問題和支持專案的使用者。
 
 - 路線與車站資料包括 [domosekai 的讀卡識途公開資料](https://github.com/domosekai/tripreader-data)與 [HaoTian22 的社群資料](https://github.com/HaoTian22/tripreader-data)。專案按城市整理，保留原碼及來源資訊，兩份資料集沿用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。
-- 部分路線色號來自 [Rail Map Generator Palette](https://github.com/railmapgen/rmg-palette)，該資料採用 GPL v3。[版本與授權](third_party/railmapgen_palette/README.md) · [卡片品牌素材](assets/gallery/BRAND_SOURCES.md)
-- Amusement IC 使用的第三方資料見[來源與授權](third_party/amusement_ic/README.md)；Suica 離線站碼庫的來源與授權狀態見[隨附清單](assets/suica/manifest.json)。
+- 部分路線色號來自 [Rail Map Generator Palette](https://github.com/railmapgen/rmg-palette)，該資料採用 GPL v3。[版本與授權](../../third_party/railmapgen_palette/README.md) · [卡片品牌素材](../../assets/gallery/BRAND_SOURCES.md)
+- Amusement IC 使用的第三方資料見[來源與授權](../../third_party/amusement_ic/README.md)；Suica 離線站碼庫的來源與授權狀態見[隨附清單](../../assets/suica/manifest.json)。
 - 浮動導覽列的外觀與拖曳選取方式參考 [BettBox Android 版](https://github.com/appshubcc/Bettbox)的 `GoogleBottomNavBar`。
 
 ## 授權條款
 
-除另有說明外，TrafArch 的自有原始碼、測試和建置腳本採用 [Mozilla Public License 2.0（MPL-2.0）](LICENSE)。在 [CNB 發布頁](https://cnb.cool/TrafArch/TrafArch/-/releases)選擇版本，點選「源碼提交」即可查看對應安裝套件的原始碼。
+除另有說明外，TrafArch 的自有原始碼、測試和建置腳本採用 [Mozilla Public License 2.0（MPL-2.0）](../../LICENSE)。在 [CNB 發布頁](https://cnb.cool/TrafArch/TrafArch/-/releases)選擇版本，點選「源碼提交」即可查看對應安裝套件的原始碼。
 
 本授權不涵蓋專案文件、交通資料庫、品牌標誌、頭像等資料和素材。第三方程式碼與資料的授權和來源見上方致謝及各自的聲明。
 
 [play]: https://play.google.com/store/apps/details?id=com.kajolno.TrafArch
 [cnb]: https://cnb.cool/TrafArch/TrafArch/-/releases/latest
 [releases]: https://github.com/TrafArch/TrafArch/releases
-[cards]: SUPPORTEDCARDS.md
+[cards]: ../../SUPPORTEDCARDS.md
 [feedback]: https://trafarch.feishu.cn/share/base/form/shrcniZ6QaPgqGazU1bpdmZyNPh
 [cnb-badge]: https://img.shields.io/badge/CNB-%E4%B8%8B%E8%BC%89-2563EB?style=for-the-badge&labelColor=1E293B&logo=data:image/svg%2Bxml;base64,PHN2ZyB3aWR0aD0iMzIwIiBoZWlnaHQ9IjMyMCIgdmlld0JveD0iMCAwIDMyMCAzMjAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI%2BCjxwYXRoIGQ9Ik0yMjguOTA2IDQwLjI0MTJDMjI5Ljg4MiAzNy41MTA4IDIyOC45MDYgMzQuMzkwMyAyMjYuNzU5IDMyLjQ0QzIxOS4zNDIgMjYuMDA0IDIwMC43OTkgMTIuMzUxOSAxNzMuMDgyIDEwLjQwMTZDMTQxLjg1MiA4LjA2MTIxIDEyMi41MjggMTYuNDQ3NSAxMTIuNzY5IDIyLjY4ODVDMTA4LjQ3NCAyNS40MTg5IDEwOC4yNzkgMzEuNDY0OSAxMTIuMTgzIDM0LjM5MDNMMTkxLjYyNSA5Ni4yMTQ5QzE5OC42NTIgMTAxLjY3NiAyMDguOTk3IDk4LjU1NTMgMjExLjcyOSA5MC4xNjlMMjI4LjcxMSA0MC4yNDEySDIyOC45MDZaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik0zMi45MzgxIDIyMy41NjRDMjkuNjE5OSAyMjUuNzEgMjguMjUzNiAyMjkuODA1IDI5LjIyOTUgMjMzLjUxMUMzMi4xNTczIDI0NC40MzIgNDEuMzMxMiAyNjYuODYxIDY2LjkwMDkgMjg3LjUzNEM5Mi40NzA2IDMwOC4wMTIgMTIyLjcyNSAzMTAuMzUzIDEzNS42MDcgMzA5Ljk2M0MxMzkuNTExIDMwOS45NjMgMTQyLjgyOSAzMDcuNDI3IDE0NCAzMDMuNzIyTDE5NC45NDUgMTQyLjYyN0MxOTguNjUzIDEzMC45MjUgMTg1LjU3NiAxMjEuMTczIDE3NS40MjYgMTI3Ljk5OUwzMi45MzgxIDIyMy41NjRaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik03MC4yMTY5IDUzLjQ5NTVDNjcuNjc5NCA1Mi41MjAzIDY0Ljk0NjggNTIuNzE1MyA2Mi42MDQ1IDUzLjg4NTVDNTMuMjM1NSA1OC45NTYzIDI5LjAzMiA3NC43NTM4IDE2LjU0IDEwNy4zMjRDNi43ODA1NCAxMzIuMjg4IDEwLjA5ODcgMTU5Ljk4MiAxMi44MzE0IDE3My40MzlDMTMuNjEyMSAxNzcuOTI1IDE4LjI5NjcgMTgwLjQ2IDIyLjU5MDggMTc4LjcwNUwxNzUuNDI0IDExOS4wMjZDMTg2LjM1NCAxMTQuNzM1IDE4Ni4zNTQgOTkuMzI3NiAxNzUuNDI0IDk1LjAzNjlMNzAuMjE2OSA1My40OTU1WiIgZmlsbD0iI2ZmZiIvPgo8cGF0aCBkPSJNMjk3LjAzIDE2OC45NjhDMzAxLjUxOSAxNzEuODkzIDMwNy41NyAxNjkuMzU4IDMwOC4zNTEgMTY0LjA5MkMzMTAuMzAzIDE1MC4wNSAzMTIuMDYgMTI1Ljg2NiAzMDQuMDU3IDEwNy4zMzhDMjkzLjMyMSA4Mi45NTkxIDI3NC45NzQgNjcuNzQ2OCAyNjYuMTkgNjEuNzAwOEMyNjMuNDU4IDU5Ljc1MDUgMjU5Ljc0OSA1OS45NDU2IDI1Ny4yMTIgNjIuMjg1OUwyMTguNTY0IDk2LjQxNjJDMjEyLjMxOCAxMDIuMDcyIDIxMi45MDQgMTEyLjAxOSAyMTkuOTMxIDExNi42OTlMMjk3LjAzIDE2OC45NjhaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik0xODkuMDg5IDI5OS40MjhDMTg4LjY5OSAzMDMuOTE0IDE5Mi42MDMgMzA3LjgxNCAxOTcuMDkyIDMwNy4yMjlDMjExLjczMSAzMDUuNjY5IDI0MS43OSAyOTkuODE4IDI2NC4yMzcgMjc4LjM2NUMyODYuMDk4IDI1Ny40OTYgMjkzLjMyIDIzMi43MjggMjk1LjI3MiAyMjIuNzgxQzI5NS44NTggMjIwLjA1MSAyOTUuMjcyIDIxNy4zMiAyOTMuNTE1IDIxNS4xNzVMMjI1Ljk4IDEzMS44OTdDMjE4Ljc1OCAxMjIuOTI1IDIwNC4xMTkgMTI3LjQxMSAyMDMuMTQzIDEzOC45MThMMTg5LjA4OSAyOTkuMjMzVjI5OS40MjhaIiBmaWxsPSIjZmZmIi8%2BCjwvc3ZnPgo%3D

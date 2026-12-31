@@ -1,6 +1,6 @@
 ![TrafArch — Every journey counts. A gentle glow ahead.](assets/TrafArch-Banner-3x1-light.svg)
 
-[简体中文](README.md) · [繁體中文](README_ZH_HANT.md) · **English**
+[简体中文](README.md) · [繁體中文](docs/zh-Hant/README.md) · **English**
 
 ![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3D5A80?style=for-the-badge&logo=android&logoColor=white&labelColor=1E293B) ![Flutter Dart](https://img.shields.io/badge/Flutter-Dart-3D5A80?style=for-the-badge&logo=flutter&logoColor=white&labelColor=1E293B) [![License MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-3D5A80?style=for-the-badge&labelColor=1E293B)](LICENSE) [![Last Commit](https://img.shields.io/github/last-commit/TrafArch/TrafArch?style=for-the-badge&label=Last%20Commit&logo=git&logoColor=white&labelColor=1E293B&color=3D5A80)](https://github.com/TrafArch/TrafArch/commits/main)
 
