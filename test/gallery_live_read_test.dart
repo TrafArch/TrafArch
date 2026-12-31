@@ -6491,6 +6491,50 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final reorder in [false, true]) {
+    testWidgets('撤回未手动排序的新卡不改变其余卡片的顺序，删除期间重排=$reorder', (tester) async {
+      final store = MemorySettingsStore({
+        SettingsKeys.galleryWalletOrder: '["d","c"]',
+      });
+      final database = testDatabase();
+      Future<_Fixture> launch() =>
+          _showGallery(tester, settingsStore: store, database: database);
+      final repo = (await launch()).repository;
+      await tester.runAsync(
+        () => repo.importDocuments([
+          for (final id in ['a', 'b', 'c', 'd']) walletCard(id),
+        ]),
+      );
+      await _navigate(tester, 'cards');
+      List<String> ids() => [
+        for (final card in tester.gallery.savedCards) card.id,
+      ];
+      expect(ids(), ['a', 'b', 'd', 'c']);
+      final c = tester.gallery;
+      c.showOverlay(GalleryOverlay.delete, card: c.savedCards[1]);
+      await tester.pumpAndSettle();
+      await tester.tapAndLoad(find.text('删除卡片'));
+      expect(ids(), ['a', 'd', 'c']);
+      if (reorder) {
+        c.reorderSavedCards(0, 2);
+        await tester.pumpAndSettle();
+        expect(ids(), ['d', 'c', 'a']);
+      }
+      await tester.tapAndLoad(find.text('撤回'));
+      final restored = reorder ? ['d', 'b', 'c', 'a'] : ['a', 'b', 'd', 'c'];
+      expect(ids(), restored);
+      expect(
+        store.values[SettingsKeys.galleryWalletOrder],
+        reorder ? '["d","c","a"]' : '["d","c"]',
+      );
+      await _unmount(tester);
+      await launch();
+      await _navigate(tester, 'cards');
+      expect(ids(), restored);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('连续删除后调整余下卡片顺序，逐张撤回时原卡回到手动排序的位置', (tester) async {
     final repo = (await _showGallery(tester)).repository;
     await tester.runAsync(

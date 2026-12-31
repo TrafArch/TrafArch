@@ -844,8 +844,11 @@ class GalleryController extends ChangeNotifier {
     }, '调整卡包顺序');
   }
 
-  /// A card deleted before the first manual reorder has no reserved slot.
-  /// Leave the natural archive order alone when no manual order is active.
+  /// Newly added cards keep their archive position until manually ranked.
+  /// Their visible index is not a slot in the saved order.
+  int manualWalletPosition(String id) => _walletOrder.indexOf(id);
+
+  /// Only restore a previously assigned slot that has since disappeared.
   void restoreWalletPosition(String id, int index) {
     if (_disposed ||
         index < 0 ||

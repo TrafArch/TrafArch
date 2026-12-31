@@ -1427,7 +1427,7 @@ extension _GalleryPages on _GalleryViewState {
       return;
     }
     final controller = c;
-    final position = controller.savedCards.indexWhere((c) => c.id == cardId);
+    final position = controller.manualWalletPosition(cardId);
     final repository = live.app.cardRepository;
     final preferences = _preferences;
     final faceRevision = preferences.faceRevision(cardId);
