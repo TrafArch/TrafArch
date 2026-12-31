@@ -27,6 +27,7 @@ import 'package:transit_card_analyzer/features/archive/application/tu_reader_imp
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_location.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/archive_display_index.dart';
+import 'package:transit_card_analyzer/features/archive/data/archive_projection_pages.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/data/tu_reader_backup.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
@@ -10588,6 +10589,99 @@ void main() {
     expect(tester.takeException(), isNull);
     await _unmount(tester);
   });
+
+  for (final ghost in [true, false]) {
+    testWidgets('旧详情只在尾页有空白轨道槽时核对原档，保留正常行程 ghost=$ghost', (tester) async {
+      final reads = _WalletDetailReads();
+      final db = AppDatabase(
+        DatabaseConnection(
+          NativeDatabase.memory().interceptWith(reads),
+          closeStreamsSynchronously: true,
+        ),
+      );
+      addTearDown(db.close);
+      final fixture = await _showGallery(tester, database: db);
+      const id = 'legacy-rail';
+      final card = _journeyCard(id, 25, numberSuffix: 42);
+      final blank = '27017D${'00' * 11}${'FF' * 85}${'01' * 29}';
+      final earlier = CardSessionSnapshot(
+        rails: [
+          TransitRecord(
+            statusCode: 255,
+            entryBalanceFen: 0xFFFFFFFF,
+            exitAmountFen: 0xFFFFFFFF,
+            rawHex: blank,
+          ),
+        ],
+      ).encode();
+      final document = card.copyWith(
+        extensions: {'futureData': 'x' * (2 * 1024 * 1024)},
+        batches: [
+          ...card.batches,
+          card.batches.single.copyWith(
+            id: 'old',
+            readAt: 2,
+            payloadJson: earlier,
+          ),
+        ],
+      );
+      final repo = fixture.app.cardRepository;
+      await tester.runAsync(() => repo.importDocuments([document]));
+      await _awaitStoredView(tester, db, id);
+      final current = (await tester.runAsync(
+        () => repo.displayIndex.read(id),
+      ))!;
+      final pages = ArchiveProjectionPages.open(current.body);
+      final records = pages.rows('records', (e) => e as Map);
+      expect(records, hasLength(25));
+      // Simulate an earlier projection that treated the fill bytes as a ride.
+      final writer = ArchiveProjectionWriter();
+      writer.add('records', records.length + 1, (i) {
+        if (i < records.length) return records[i];
+        return {
+          ...records.first,
+          'date': '日期未记录',
+          'isoDate': null,
+          'source': '0x1A 轨道记录',
+          'sources': ['0x1A 轨道记录'],
+          'rawHex': blank,
+        };
+      });
+      final currencies = pages.metadata['currencies'] as List;
+      for (var i = 0; i < currencies.length; i++) {
+        final group = 'debits$i';
+        final rows = pages.rows(group, (e) => e);
+        writer.add(group, rows.length, (j) => rows[j]);
+      }
+      final stale = writer.finish({
+        ...pages.metadata,
+        'dayStarts': [...pages.metadata['dayStarts'] as List, records.length],
+      });
+      await tester.runAsync(
+        () => db.customStatement(
+          'UPDATE archive_display_index SET format=3,body=? WHERE card_id=?',
+          [ghost ? stale : current.body, id],
+        ),
+      );
+      reads.largeTransfers = 0;
+      final c = tester.gallery;
+      tester.binding.handleMemoryPressure();
+      await _navigate(tester, 'cards');
+      await tester.tapKeyAndLoad(const ValueKey('wallet-card-$id'));
+      expect(c.liveLedgers[id], hasLength(25));
+      expect(
+        c.liveLedgers[id]!.where((row) => row['rawHex'] == blank),
+        isEmpty,
+      );
+      if (!ghost) expect(reads.largeTransfers, 0);
+      final saved = await tester.runAsync(() => repo.getArchiveRows(id));
+      expect(
+        saved!.batches.singleWhere((b) => b.id == 'old').payloadJson,
+        earlier,
+      );
+      await _unmount(tester);
+    });
+  }
 
   testWidgets('大卡归档后冷开详情与年度足迹均不取回完整档案', (tester) async {
     final folder = Directory.systemTemp.createTempSync('trafarch-index-');

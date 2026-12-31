@@ -928,8 +928,9 @@ class _GalleryLiveRead extends ChangeNotifier
       if (entry != null) {
         allowSectionChoice();
         final item = await opening.view;
-        if (item == null) {
-          // An unreadable derived value cannot hide a valid document.
+        if (item == null && !opening.rebuilding) {
+          // An old entry is already queued. Don't discard its replacement
+          // if repacking finished while the detail worker was running.
           await _indexer.discard(entry.key);
         }
         if (_disposed || request != _detailRequest) return;

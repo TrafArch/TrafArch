@@ -1200,14 +1200,13 @@ class ArchiveHistory {
                   section.value == ArchiveRecordKind.rail) &&
               archiveRecordEpoch(original, 'entryTime') == null &&
               archiveRecordEpoch(original, 'exitTime') == null) {
-            final hex = _evidenceHex(original['rawHex']);
-            if (hex != null) {
-              final body = LocalHex.hexToBytes(hex);
-              final empty = section.value == ArchiveRecordKind.bus
-                  ? TUnionProcessParser.isBusTailOnly(body)
-                  : TUnionProcessParser.isEmptyRailApplication(body);
-              if (empty) continue;
-            }
+            final empty = section.value == ArchiveRecordKind.bus
+                ? _emptyApplication(
+                    original['rawHex'],
+                    TUnionProcessParser.isBusTailOnly,
+                  )
+                : isEmptyArchiveRail(original['rawHex']);
+            if (empty) continue;
           }
           final fields = section.value == ArchiveRecordKind.transaction
               ? _projectWalletDirection(original, snapshot, cycle)
@@ -1625,6 +1624,15 @@ Object _withPhysicalProcessSlot(
       'frameIndex': slot.frameIndex,
     },
   });
+}
+
+/// Full snapshots and older display rows carry the same captured 1A bytes.
+bool isEmptyArchiveRail(Object? rawHex) =>
+    _emptyApplication(rawHex, TUnionProcessParser.isEmptyRailApplication);
+
+bool _emptyApplication(Object? raw, bool Function(List<int>) check) {
+  final hex = _evidenceHex(raw);
+  return hex != null && check(LocalHex.hexToBytes(hex));
 }
 
 String? _evidenceHex(Object? value) {

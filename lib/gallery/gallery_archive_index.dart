@@ -1,21 +1,38 @@
 part of 'gallery_app.dart';
 
-_WalletCardView _indexedDetail((ArchiveDisplayEntry, bool) request) =>
-    _ArchiveDisplayCodec.detail(request.$1, overdraft: request.$2);
+_WalletCardView? _indexedDetail((ArchiveDisplayEntry, bool, int) request) {
+  final (entry, overdraft, format) = request;
+  final view = _ArchiveDisplayCodec.detail(entry, overdraft: overdraft);
+  if (format < 7) {
+    // Older indexes could include a padding-only rail slot. Undated rows
+    // sort last. Inspect just that tail on the detail worker, without
+    // reading all captures or expanding the intervening ticket pages.
+    final rows = view.records;
+    for (var i = rows.length - 1; i >= 0; i--) {
+      final row = rows[i];
+      if (row['isoDate'] != null) break;
+      if (isEmptyArchiveRail(row['rawHex'])) return null;
+    }
+  }
+  return view;
+}
 
 /// One physical press only. The tap owns this read if it is confirmed.
 /// The same revision check is still required even if the finger was held.
 class _WalletOpen {
   _WalletOpen(ArchiveDisplayIndex index, this.id, this.overdraft) {
-    entry = index.read(id).then((value) {
-      if (value != null && !cancelled) {
+    entry = index.readWithFormat(id).then((stored) {
+      if (stored == null) return null;
+      final (:entry, :format) = stored;
+      rebuilding = format < ArchiveDisplayIndex.format;
+      if (!cancelled) {
         view = compute(
           _indexedDetail,
-          (value, overdraft),
+          (entry, overdraft, format),
           debugLabel: 'TrafArch saved trips',
         ).then<_WalletCardView?>((v) => v, onError: (Object _) => null);
       }
-      return value;
+      return entry;
     });
     // A cancelled gesture has no consumer. A confirmed tap awaits the
     // original future and receives any database error normally.
@@ -26,6 +43,7 @@ class _WalletOpen {
   final bool overdraft;
   late final Future<ArchiveDisplayEntry?> entry;
   Future<_WalletCardView?>? view;
+  bool rebuilding = false;
   bool cancelled = false;
 }
 

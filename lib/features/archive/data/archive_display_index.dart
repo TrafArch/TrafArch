@@ -311,10 +311,23 @@ class ArchiveDisplayIndex {
     return row?.readNullable<String>('header');
   }
 
-  Future<ArchiveDisplayEntry?> read(String id) async {
-    final row = await _eligibleRow('v.card_id, v.revision, v.body', id);
+  Future<ArchiveDisplayEntry?> read(String id) async =>
+      (await readWithFormat(id))?.entry;
+
+  /// Return the format with the exact bytes it describes. Background
+  /// repacking may change it while keeping the same document revision.
+  Future<({ArchiveDisplayEntry entry, int format})?> readWithFormat(
+    String id,
+  ) async {
+    final row = await _eligibleRow(
+      'v.card_id, v.revision, v.body, v.format',
+      id,
+    );
     if (row == null) return null;
-    return (key: _key(row), body: row.read<Uint8List>('body'));
+    return (
+      entry: (key: _key(row), body: row.read<Uint8List>('body')),
+      format: row.read<int>('format'),
+    );
   }
 
   Future<bool> matches(ArchiveDisplayKey key) async =>
