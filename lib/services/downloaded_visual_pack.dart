@@ -54,7 +54,7 @@ class DownloadedVisualPackStore {
   Future<DownloadedVisualPack?>? _snapshot;
   Future<_VisualSource>? _loadingSource;
   Future<_CachedRevision>? _verification;
-  bool _retryAfterIo = false;
+  bool _notifyOnRecovery = false;
   Future<void> _pending = Future.value();
 
   ValueListenable<int> get changes => _changes;
@@ -76,9 +76,11 @@ class DownloadedVisualPackStore {
   }
 
   Future<_CachedRevision> _cachedRevision({required bool verifyFile}) async {
-    // A cold read already verifies the active file. Share it with badges
-    // regardless of which request arrived first, including a missing pack.
-    if (_snapshot == null || _loadingSource != null) {
+    final pack = _loaded.value;
+    if (pack == null) {
+      // A miss is cached for rendering, never for the next update or offline
+      // check. Re-read a restored payload once and share it with badges.
+      if (_loadingSource == null) _snapshot = null;
       final request = load();
       final source = _loadingSource!;
       final VisualPackIdentity identity;
@@ -98,8 +100,7 @@ class DownloadedVisualPackStore {
       );
     }
     // The immutable snapshot needs no file access to render its icons.
-    final pack = _loaded.value;
-    if (!verifyFile && pack != null) {
+    if (!verifyFile) {
       return (revision: pack.revision, sha256: pack._sha256, available: true);
     }
     final (:directory, :identity) = await _source();
@@ -108,8 +109,8 @@ class DownloadedVisualPackStore {
     // Keep the accepted identity even when the file needs same-revision repair.
     final available =
         digest != null &&
-        pack?.revision == identity.revision &&
-        pack?._sha256 == digest &&
+        pack.revision == identity.revision &&
+        pack._sha256 == digest &&
         await _verifyCachedFile(directory, digest);
     return (revision: identity.revision, sha256: digest, available: available);
   }
@@ -132,23 +133,21 @@ class DownloadedVisualPackStore {
         if (!identical(_snapshot, pending)) return pack;
         _loadingSource = null;
         _loaded.value = pack;
-        if (_retryAfterIo) {
-          _retryAfterIo = false;
-          if (pack != null) _changes.value = pack.revision;
-        }
+        if (pack != null && _notifyOnRecovery) _changes.value = pack.revision;
+        _notifyOnRecovery = pack == null;
         return pack;
       },
       onError: (Object error) {
-        if (identical(_snapshot, pending)) _loadingSource = null;
-        // A temporary I/O failure must not pin the fallback for this session.
-        // Never evict an intervening install or keep reopening malformed data.
-        if (identical(_snapshot, pending) &&
-            (error is PlatformException ||
-                error is MissingPlatformDirectoryException ||
-                error is FileSystemException &&
-                    error is! PathNotFoundException)) {
-          _snapshot = null;
-          _retryAfterIo = true;
+        if (identical(_snapshot, pending)) {
+          _loadingSource = null;
+          _notifyOnRecovery = true;
+          // Badges can retry a transient I/O error without waiting for an
+          // update check. Keep a stable miss cached between renders.
+          if (error is PlatformException ||
+              error is MissingPlatformDirectoryException ||
+              error is FileSystemException && error is! PathNotFoundException) {
+            _snapshot = null;
+          }
         }
         if (error is! MissingPluginException) {
           debugPrint('Unable to load downloaded visuals: $error');
@@ -181,7 +180,7 @@ class DownloadedVisualPackStore {
     final update = _pending.then((_) async {
       final path = (await _directory()).path;
       final snapshot = await _installInIsolate(path, revision, sha256, bytes);
-      _retryAfterIo = false;
+      _notifyOnRecovery = false;
       _verification = null;
       _loadingSource = null;
       _snapshot = Future.value(snapshot);

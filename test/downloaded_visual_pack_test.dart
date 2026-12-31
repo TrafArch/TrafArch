@@ -506,6 +506,38 @@ void main() {
     expect((await restarted.cachedRevision()).available, isTrue);
   });
 
+  for (final verifyFile in [false, true]) {
+    test('冷启动视觉原件缺失，同版恢复后复用本地文件并通知图标 verifyFile=$verifyFile', () async {
+      final bytes = visualFixture(work);
+      final digest = fixtureHash(bytes);
+      await install(12, bytes);
+      final payload = File.fromUri(cache.uri.resolve('$digest.sqlite'));
+      await payload.delete();
+      var reads = 0;
+      final restarted = DownloadedVisualPackStore(() async {
+        reads++;
+        return cache;
+      });
+      final revisions = <int>[];
+      restarted.changes.addListener(
+        () => revisions.add(restarted.changes.value),
+      );
+      expect(await restarted.load(), isNull);
+      expect(await restarted.load(), isNull);
+      expect(reads, 1);
+      expect(revisions, isEmpty);
+
+      await install(12, bytes);
+      final check = restarted.cachedRevision(verifyFile: verifyFile);
+      final other = restarted.cachedRevision(verifyFile: !verifyFile);
+      expectCached(await check, 12, digest, available: true);
+      expectCached(await other, 12, digest, available: true);
+      expect((await restarted.load())?.systemSvg('下载城市'), isNotNull);
+      expect(revisions, [12]);
+      expect(reads, 2);
+    });
+  }
+
   test('启动时临时无法访问视觉目录，后续加载重试并刷新已显示的线路图标', () async {
     await installDefault();
     var requests = 0;
