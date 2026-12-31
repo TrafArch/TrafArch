@@ -100,9 +100,13 @@ class TUnionCodec {
   static String hexByte(int b) => formatHexByte(b);
 
   /// JT/T 978.2 记录模板（70）的头长和声明内容长度。
-  /// 不接受不定长、超过两字节的长度头和空内容。截断及多记录
-  /// 响应的处理由各文件各自决定，不能仅凭 70 判定交易记录被封装。
-  static (int, int)? recordTemplateAt(List<int> data, int pos) {
+  /// 不接受不定长、超过两字节的长度头。默认拒绝空内容，0x1E 可用
+  /// [allowEmpty] 识别空模板的边界。不能仅凭 70 判定交易记录被封装。
+  static (int, int)? recordTemplateAt(
+    List<int> data,
+    int pos, {
+    bool allowEmpty = false,
+  }) {
     if (pos < 0 || pos >= data.length - 1 || data[pos] != 0x70) return null;
     var p = pos + 1;
     var len = data[p++];
@@ -116,7 +120,7 @@ class TUnionCodec {
     } else if (len >= 0x80) {
       return null;
     }
-    if (len == 0) return null;
+    if (len == 0 && !allowEmpty) return null;
     return (p - pos, len);
   }
 }

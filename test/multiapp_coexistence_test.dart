@@ -1581,7 +1581,14 @@ void main() {
   test('TU 0x1E 逐槽短读保留残片并继续读取下一槽的完整扣款', () async {
     final clipped = cycleRecord('40').substring(0, 94);
     final good = cycleRecord('41');
-    for (final short in ['01', clipped, '702F$clipped', '7030$clipped']) {
+    for (final short in [
+      '01',
+      clipped,
+      '702F$clipped',
+      '7030$clipped',
+      '7000',
+      '70027000',
+    ]) {
       final link = _ChipLink(cashPresent: true);
       final scan = await link.tuFiles({
         '00B201F400': short,
@@ -1607,7 +1614,12 @@ void main() {
 
   test('TU 0x1E 逐槽重复短响应或多笔合装时停止，避免反复试读', () async {
     final good = cycleRecord('41');
-    for (final (data, count) in [('0102', 2), ('$good$good', 1)]) {
+    for (final (data, count) in [
+      ('0102', 2),
+      ('7000', 2),
+      ('7080', 1),
+      ('$good$good', 1),
+    ]) {
       final link = _ChipLink();
       final scan = await link.tuFiles({
         '00B201F400': data,
@@ -1625,7 +1637,13 @@ void main() {
     final good = cycleRecord('41');
     final next = cycleRecord('42');
     final last = cycleRecord('43');
-    for (final bad in ['702F${next.substring(0, 94)}', '7031${next}00']) {
+    for (final bad in [
+      '702F${next.substring(0, 94)}',
+      '7031${next}00',
+      '7000',
+      '708100',
+      '70820000',
+    ]) {
       final body = '7030$good${bad}7030$last';
       for (final raw in [body, '7081${hexByte(body.length ~/ 2)}$body']) {
         for (final retry in [false, true]) {
@@ -1642,6 +1660,19 @@ void main() {
           expect(toHex(bulk.raw), raw);
         }
       }
+    }
+  });
+
+  test('TU 0x1E 尾部空模板保留整份响应，不越过不定长模板猜测起点', () async {
+    final good = cycleRecord('41');
+    for (final tail in ['7000', '70807030${cycleRecord('42')}']) {
+      final raw = '7030$good$tail';
+      final card = await probeCycleFile(raw);
+      final rows = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+      final trips = rows.where((r) => r.trip != null);
+      expect(trips.single.trip!.rawHex, good);
+      expect(trips.single.recordNumberIsReliable, isFalse);
+      expect(toHex(rows.singleWhere((r) => r.recordNumber == 0).raw), raw);
     }
   });
 

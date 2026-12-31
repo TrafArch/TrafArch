@@ -609,13 +609,14 @@ class CommonUnitTu {
       if (data.first != 0x70) {
         return data.length <= _cycleRecordSize ? data : null;
       }
-      final info = TUnionCodec.recordTemplateAt(data, 0);
+      final info = TUnionCodec.recordTemplateAt(data, 0, allowEmpty: true);
       if (info == null) return null;
       final (header, length) = info;
       if (length == _cycleRecordSize && header + length > data.length) {
         return data.sublist(header);
       }
       if (header + length != data.length) return null;
+      if (length == 0) return const [];
       data = data.sublist(header);
     }
     return null;
@@ -633,7 +634,11 @@ class CommonUnitTu {
       final out = <TUnionProcessRecord>[];
       var pos = 0;
       while (pos < blob.length) {
-        final info = TUnionCodec.recordTemplateAt(blob, pos);
+        final info = TUnionCodec.recordTemplateAt(
+          blob,
+          pos,
+          allowEmpty: keepPrefix,
+        );
         if (info == null) {
           if (keepPrefix) break;
           return null;
@@ -641,6 +646,12 @@ class CommonUnitTu {
         final (header, length) = info;
         final start = pos + header;
         final end = start + length;
+        if (length == 0) {
+          // A definite empty child has no payload, but its header identifies
+          // the next sibling even when the empty child ends the response.
+          pos = end;
+          continue;
+        }
         final truncated = end > blob.length;
         if (truncated) {
           if (!keepPrefix) return null;
