@@ -1223,7 +1223,7 @@ extension _GalleryPages on _GalleryViewState {
     Widget handle(GalleryCard card, int index, Color color) => Semantics(
       container: true,
       excludeSemantics: true,
-      label: '${card.name}，长按拖动排序',
+      label: '${_aicTitle(card)}，长按拖动排序',
       customSemanticsActions: {
         if (canReorder && index > 0)
           CustomSemanticsAction(label: '上移'): () =>
@@ -1334,7 +1334,7 @@ extension _GalleryPages on _GalleryViewState {
                             return _GalleryWalletItem(
                               key: ValueKey('wallet-item-${card.id}'),
                               id: card.id,
-                              name: card.name,
+                              name: _aicTitle(card),
                               reduceMotion: _reduceMotion,
                               inserted: _walletArrival == card.id,
                               onFace: () => c.showOverlay(

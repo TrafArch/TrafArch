@@ -644,6 +644,7 @@ extension _GalleryOverlays on _GalleryViewState {
     if (card == null || (session != null && session.cardId != card.id)) {
       return _text('未找到这张卡片');
     }
+    final brand = _AicBrand.of(card);
     final preview = session == null
         ? card
         : GalleryCard.preview(
@@ -664,7 +665,10 @@ extension _GalleryOverlays on _GalleryViewState {
       _gap(12),
       Row(
         children: [
-          for (final preset in GalleryCardFace.values)
+          for (final preset in [
+            if (brand != null) brand.preset,
+            ...GalleryCardFace.values,
+          ])
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 3),
@@ -689,12 +693,21 @@ extension _GalleryOverlays on _GalleryViewState {
                     children: [
                       Container(
                         height: 42,
+                        clipBehavior: preset.id == _AicBrand.presetId
+                            ? Clip.antiAlias
+                            : Clip.none,
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
                             colors: [preset.start, preset.end],
                           ),
                           borderRadius: BorderRadius.circular(8),
                         ),
+                        child: preset.id == _AicBrand.presetId && brand != null
+                            ? CustomPaint(
+                                size: Size.infinite,
+                                painter: _AicArtwork(brand),
+                              )
+                            : null,
                       ),
                       _gap(8),
                       _caption(preset.name),

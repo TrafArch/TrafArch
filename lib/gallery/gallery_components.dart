@@ -815,6 +815,14 @@ extension _GalleryComponents on _GalleryViewState {
       );
 
   Widget _cardBadge(GalleryCard card, _FaceInk? ink, {required String id}) {
+    if (_AicBrand.of(card) case final brand?) {
+      return SizedBox(
+        key: ValueKey('$id-badge-${card.id}'),
+        width: 48,
+        height: 56,
+        child: Center(child: _AicLogo(brand)),
+      );
+    }
     final brands = _faceBrands(card);
     Widget logo(String brand) => _brandLogo(card, brand, id: id, t: t);
     return SizedBox(
@@ -846,14 +854,16 @@ extension _GalleryComponents on _GalleryViewState {
   }
 
   Widget _cardMetadata(GalleryCard card, _FaceInk? ink, {required String id}) {
-    final color = ink?.secondary ?? t.cardTextSecondary;
+    final art = _AicBrand.artwork(card);
+    final color = ink?.secondary ?? art?.secondary ?? t.cardTextSecondary;
+    final issuer = card.amusementIc?.issuer;
     const caption = GalleryTypography.caption;
     return _stretchColumn([
       _gap(10),
       Divider(
         key: ValueKey('$id-divider-${card.id}'),
         height: 1,
-        color: card.image == null
+        color: card.image == null && art == null
             ? t.cardDivider
             : color.withValues(alpha: .18),
       ),
@@ -873,6 +883,8 @@ extension _GalleryComponents on _GalleryViewState {
                   _text(
                     card.amusementIc == null
                         ? '${card.city} · ${card.type}'
+                        : issuer != null && _aicTitle(card) != issuer
+                        ? 'FeliCa · $issuer'
                         : 'FeliCa · Amusement IC',
                     role: caption,
                     size: 13,
@@ -904,6 +916,7 @@ extension _GalleryComponents on _GalleryViewState {
       _withFaceInk(card, (ink) => _homeFace(card, ink));
 
   Widget _homeFace(GalleryCard card, _FaceInk? ink) {
+    if (_AicBrand.artwork(card) case final brand?) return _AicFace(card, brand);
     final foreground = ink?.primary ?? _faceForegroundOf(card);
     final balance = _balancePresentation(card);
     final numberStyle = GalleryTypography.amount.copyWith(

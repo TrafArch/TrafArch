@@ -143,6 +143,7 @@ import 'gallery_system_gesture.dart';
 import 'gallery_archive_spending.dart';
 
 part 'gallery_components.dart';
+part 'gallery_amusement_card.dart';
 part 'gallery_pages.dart';
 part 'gallery_rail_line_badge.dart';
 part 'gallery_inspection.dart';

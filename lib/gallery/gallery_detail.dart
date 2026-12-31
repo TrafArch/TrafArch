@@ -1143,6 +1143,11 @@ class _DetailCardLayout {
     GalleryBalancePresentation balance,
     double width,
   ) {
+    if (_AicBrand.artwork(card) != null) {
+      expandedHeight = _aicFaceHeight(context, card, width);
+      lowerRightInset = 20;
+      return;
+    }
     final brands = _faceBrands(card);
     final titleStyle = GalleryTypography.card.copyWith(
       fontSize: 24,
@@ -1231,6 +1236,7 @@ class _GalleryDetailFace extends StatelessWidget {
   Widget build(BuildContext context) => _withFaceInk(card, _content);
 
   Widget _content(_FaceInk? ink) {
+    if (_AicBrand.artwork(card) case final brand?) return _AicFace(card, brand);
     final face = GalleryCardFace.byId(card.face);
     final foreground = ink?.primary ?? face.foreground;
     final nameStyle = GalleryTypography.card.copyWith(

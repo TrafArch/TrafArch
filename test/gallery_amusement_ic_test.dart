@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
@@ -20,6 +21,7 @@ import 'support/felica_frames.dart';
 import 'support/gallery_actions.dart';
 import 'support/gallery_async.dart';
 import 'support/gallery_capture.dart';
+import 'support/gallery_fixture.dart' show EmptyGalleryFaceStore;
 import 'support/gallery_view.dart';
 import 'support/test_database.dart';
 
@@ -27,6 +29,7 @@ import 'support/test_database.dart';
 class _Reader implements NfcChannel, FelicaChannel {
   _Reader(this.dfc, this.block);
 
+  DateTime readAt = DateTime(2026, 12, 31, 12);
   final int dfc;
   String? block;
   final commands = <List<int>>[];
@@ -39,7 +42,7 @@ class _Reader implements NfcChannel, FelicaChannel {
     isoDepConnected: false,
     felicaConnected: true,
     nfcFSystemCode: system,
-    timestamp: DateTime(2026, 12, 31, 12),
+    timestamp: readAt,
   );
 
   @override
@@ -93,6 +96,7 @@ Future<AppDependencies> _launch(
   _Reader? reader,
   ArchiveRecovery? memory,
   GlobalKey? captureBoundary,
+  GalleryPreferences? preferences,
 }) async {
   final app = AppDependencies(
     database: db,
@@ -107,7 +111,7 @@ Future<AppDependencies> _launch(
     if (!app.disposed) app.dispose();
   });
   await tester.runAsync(app.init);
-  final gallery = GalleryApp(liveApp: app);
+  final gallery = GalleryApp(liveApp: app, preferences: preferences);
   await tester.mountAndSettle(
     captureBoundary == null
         ? gallery
@@ -182,6 +186,148 @@ void main() {
     });
   }
 
+  testWidgets('四社通重启后沿用品牌卡面，列表不重复品牌或显示号码', (tester) async {
+    tester.useGallerySize(const Size(412, 892));
+    final dir = Platform.environment['GALLERY_LIVE_READ_CAPTURE_DIR'];
+    final boundary = dir == null ? null : GlobalKey();
+    if (boundary != null) {
+      await prepareGalleryCapture(tester, outputDirectory: dir);
+    }
+    final db = testDatabase();
+    final cards = <String, String>{};
+    final examples = {
+      for (final sample in amusementIcSamples) sample.issuer: sample,
+    };
+    for (final sample in examples.values) {
+      final reader = _Reader(sample.dfc, sample.encrypted)
+        ..readAt = DateTime(2026, 12, 31, 12, -cards.length * 5);
+      final app = await _launch(tester, db, reader: reader);
+      await _read(tester);
+      await tester.tap(find.text('保存到卡包'));
+      await tester.waitForText('已保存', '保存品牌卡');
+      await tester.pumpAndSettle();
+      final saved = (await tester.runAsync(app.cardRepository.getAllCards))!;
+      cards[sample.issuer] = saved
+          .singleWhere((c) => c.issuerName == sample.issuer)
+          .id;
+      expect(reader.commands, hasLength(3));
+      await _close(tester, app);
+    }
+    final app = await _launch(tester, db, captureBoundary: boundary);
+    await tester.tapAndSettle(find.byKey(const ValueKey('nav-cards')));
+    await tester.waitUntil(
+      () => cards.keys.every((s) => find.text(s).evaluate().isNotEmpty),
+      '四张卡都应直接显示品牌名',
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('发行品牌'), findsNothing);
+    expect(find.textContaining('Access Code'), findsNothing);
+    expect(find.textContaining('余额'), findsNothing);
+    if (boundary != null) {
+      await captureGalleryFrame(
+        tester,
+        boundary: boundary,
+        name: 'aic-wallet',
+        outputDirectory: dir,
+      );
+    }
+    for (final entry in cards.entries) {
+      final brand = entry.key;
+      final row = find.byKey(ValueKey('wallet-card-${entry.value}'));
+      expect(find.byKey(ValueKey('aic-wallet-$brand')), findsOneWidget);
+      expect(
+        find.descendant(of: row, matching: find.text(brand)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: row,
+          matching: find.byKey(ValueKey('aic-logo-$brand')),
+        ),
+        findsOneWidget,
+      );
+      final number = RegExp(r'....')
+          .allMatches(examples[brand]!.code)
+          .map((m) => m[0])
+          .join(' ');
+      expect(find.text(number), findsNothing);
+      await tester.ensureVisible(row);
+      await tester.tap(row);
+      await tester.waitForText(copy, '恢复 $brand 的完整身份');
+      await tester.pumpAndSettle();
+      expect(find.text(number), findsOneWidget);
+      expect(find.byKey(ValueKey('aic-face-$brand')), findsOneWidget);
+      if (boundary != null) {
+        await captureGalleryFrame(
+          tester,
+          boundary: boundary,
+          name: 'aic-${brand.toLowerCase()}',
+          outputDirectory: dir,
+        );
+      }
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+    await _close(tester, app);
+  });
+
+  testWidgets('更换预设后能切回四社通品牌卡面，长昵称与放大字号不遮挡号码', (tester) async {
+    tester.useGallerySize(const Size(360, 820));
+    final db = testDatabase();
+    final sample = amusementIcSamples.first;
+    final preferences = GalleryPreferences(faceStore: EmptyGalleryFaceStore());
+    addTearDown(preferences.dispose);
+    final app = await _launch(
+      tester,
+      db,
+      reader: _Reader(sample.dfc, sample.encrypted),
+      preferences: preferences,
+    );
+    await _read(tester);
+    await tester.tap(find.text('保存到卡包'));
+    await tester.waitForText('已保存', '保存卡片');
+    final saved = (await tester.runAsync(app.cardRepository.getAllCards))!
+        .single;
+    const nickname = '我在游戏中心的红色纪念卡';
+    await tester.runAsync(
+      () => app.cardRepository.renameCard(saved.id, nickname),
+    );
+    await tester.tapAndSettle(find.byKey(const ValueKey('nav-cards')));
+    await tester.waitForText(nickname, '保留自定义名称');
+    final row = find.byKey(ValueKey('wallet-card-${saved.id}'));
+    final rect = tester.getRect(row);
+    await tester.dragFrom(
+      Offset(rect.center.dx, rect.top + 24),
+      const Offset(-280, 0),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('wallet-face-${saved.id}')));
+    await tester.waitForText('品牌', '四社通可切回品牌预设');
+    await tester.pumpAndSettle();
+    final design = find.byKey(const ValueKey('aic-face-Aime'));
+    expect(design, findsOneWidget);
+    await tester.ensureVisibleAndSettle(find.text('暖铜'));
+    await tester.tapAndSettle(find.text('暖铜'));
+    expect(design, findsNothing);
+    await tester.tapAndSettle(find.text('品牌'));
+    expect(design, findsOneWidget);
+    await tester.ensureVisibleAndSettle(find.text('完成'));
+    await tester.tapAndSettle(find.text('完成'));
+    await tester.tap(row);
+    await tester.waitForText(copy, '详情可复制');
+    tester.useGalleryTextScale(1.8);
+    await tester.pumpAndSettle();
+    expect(find.text(nickname), findsWidgets);
+    expect(find.text(grouped), findsOneWidget);
+    expect(
+      tester.getBottomLeft(find.byKey(ValueKey('face-title-${saved.id}'))).dy,
+      lessThan(tester.getTopLeft(find.text(grouped)).dy),
+    );
+    expect(tester.takeException(), isNull);
+    await _close(tester, app);
+  });
+
   testWidgets('AIC 恢复本次读数、专家复制、保存改名和冷启动详情沿用完整冻结身份', (tester) async {
     tester.useGallerySize(const Size(412, 892));
     final db = testDatabase();
@@ -247,6 +393,7 @@ void main() {
     final reopened = await _launch(tester, db, reader: reader);
     await tester.tapAndSettle(find.byKey(const ValueKey('nav-cards')));
     await tester.waitForText('音游卡', '改名应保留');
+    expect(find.textContaining('发行品牌'), findsNothing);
     await tester.waitUntil(
       () => find.textContaining('Aime').evaluate().isNotEmpty,
       '列表恢复发行品牌',

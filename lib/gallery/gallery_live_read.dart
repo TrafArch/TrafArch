@@ -2970,7 +2970,7 @@ GalleryCard _amusementIcCard({
   valid: '未知',
   when: _readTime(readAt),
   count: '——',
-  face: face ?? 'blue',
+  face: face ?? _AicBrand.presetId,
   applications: const [],
 );
 
