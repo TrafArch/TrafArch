@@ -47,12 +47,9 @@ class CardReadCoordinator {
     late final canBindA = _canBindIsoDep(aScan);
     // A lost tag can be reacquired after a purse failure. Cancellation or a
     // stale session ends the attempt, including any pending UID recheck.
-    late final stoppedF =
-        switch (fCard?.frames.lastOrNull?.transportFailure?.kind) {
-          TransportFailureKind.cancelled ||
-          TransportFailureKind.staleSession => true,
-          _ => false,
-        };
+    late final stoppedF = _endsAttempt(
+      fCard?.frames.lastOrNull?.transportFailure,
+    );
     late final canBindF =
         !stoppedF && _canBindFelica(fCard, sameDiscovery: sameDiscovery);
     late final firstIdentity = _radioIdentity(tag);
@@ -87,8 +84,10 @@ class CardReadCoordinator {
     var paired = canBindF && canBindA;
     if (paired && selectRadio != null && !sameDiscovery) {
       // A Type F IDm and a Type A UID are different identifiers. Compare only
-      // like with like after re-discovering the starting interface.
+      // like with like after re-discovering the starting interface. A partial
+      // ISO-DEP result can carry a valid serial even after cancellation.
       paired =
+          !_endsAttempt(aScan?.result?.readResult.transportFailure) &&
           firstIdentity != null &&
           firstIdentity ==
               _radioIdentity(await selectRadio(firstIdentity.radio));
@@ -132,6 +131,13 @@ class CardReadCoordinator {
             applications: apps,
           );
   }
+
+  static bool _endsAttempt(TransportFailure? failure) =>
+      switch (failure?.kind) {
+        TransportFailureKind.cancelled ||
+        TransportFailureKind.staleSession => true,
+        _ => false,
+      };
 
   static bool _canBindIsoDep(IsoDepScan? scan) {
     final card = scan?.result?.parsedCard;

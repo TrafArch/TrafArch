@@ -112,6 +112,25 @@ void main() {
   });
 
   for (final code in ['NFC_STOPPED', 'STALE_SESSION']) {
+    for (final cash in [false, true]) {
+      final stage = cash ? '选择电子现金' : '读取钱包流水';
+      test('全国通定向 ISO-DEP $stage 时 $code，停止复核并隔离未核实钱包', () async {
+        final radio = _Radio(NfcProbeRadio.nfcF)
+          ..tuFailure = (cash: cash, code: code);
+        final app = radio.app();
+        await app.scanOnceForGallery();
+
+        expect(radio.tuFailureSent, isTrue);
+        expect(radio.activeId, isNull);
+        expect(app.transports, {'nfc-f'});
+        expect(radio.discoveries, [NfcProbeRadio.nfcF, NfcProbeRadio.isoDep]);
+        expect(app.currentOctopusResult?.balanceMinor, 0);
+        expect(app.parsedCard, isNull);
+        expect(app.applications.single.appId, 'octopus');
+        expect(app.applications.single.observations, isNot(contains('跨接口核对')));
+      });
+    }
+
     for (final (first, same) in [
       (NfcProbeRadio.nfcF, false),
       (NfcProbeRadio.isoDep, false),
@@ -590,6 +609,8 @@ class _Radio implements NfcProbeChannel {
   List<int> systemReplyIdm = idm;
   int? lostAtFCommand;
   String? purseFailure;
+  ({bool cash, String code})? tuFailure;
+  bool tuFailureSent = false;
   bool failCompanion = false;
   bool tuPresent = true;
   bool crossBorder = true;
@@ -660,6 +681,14 @@ class _Radio implements NfcProbeChannel {
     expect(activeId, sessionId);
     if (!sameDiscovery) expect(discoveries.last, NfcProbeRadio.isoDep);
     const rejected = [0x6a, 0x82];
+    if (tuFailure case final failure? when selected) {
+      if (failure.cash
+          ? apdu[1] == 0xa4 && apdu.length >= 13 && apdu[12] == 6
+          : apdu[1] == 0xb2 && apdu[3] == 0xc5) {
+        tuFailureSent = true;
+        throw PlatformException(code: failure.code);
+      }
+    }
     if (apdu[1] == 0xa4) {
       selected =
           tuPresent &&
