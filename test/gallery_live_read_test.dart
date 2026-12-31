@@ -666,6 +666,20 @@ void main() {
       );
     }
 
+    Future<void> lockAndResume(WidgetTester tester) async {
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+        await tester.pump();
+      }
+    }
+
     for (final cover in ['弹窗', '锁屏']) {
       for (final failed in [false, true]) {
         testWidgets('扫码等 NFC 关闭时被$cover遮挡，恢复后不再执行旧请求 关闭失败=$failed', (
@@ -686,17 +700,7 @@ void main() {
             await tester.binding.handlePopRoute();
             await tester.pumpFromStart(300);
           } else {
-            for (final state in [
-              AppLifecycleState.inactive,
-              AppLifecycleState.hidden,
-              AppLifecycleState.paused,
-              AppLifecycleState.hidden,
-              AppLifecycleState.inactive,
-              AppLifecycleState.resumed,
-            ]) {
-              tester.binding.handleAppLifecycleStateChanged(state);
-              await tester.pump();
-            }
+            await lockAndResume(tester);
           }
           closing.complete();
           await tester.pumpAndSettle();
@@ -925,17 +929,7 @@ void main() {
             await _navigate(tester, 'trips');
             await _navigate(tester, 'home');
           case '后台':
-            for (final state in [
-              AppLifecycleState.inactive,
-              AppLifecycleState.hidden,
-              AppLifecycleState.paused,
-              AppLifecycleState.hidden,
-              AppLifecycleState.inactive,
-              AppLifecycleState.resumed,
-            ]) {
-              tester.binding.handleAppLifecycleStateChanged(state);
-              await tester.pump();
-            }
+            await lockAndResume(tester);
           case '弹窗遮挡':
             coverHome(tester);
             await tester.pump();
@@ -1315,6 +1309,55 @@ void main() {
       '前台新卡读取完成后旧回包才到，不重复释放旧会话',
       (tester) => retryAfterRelease(tester, afterSecondRead: true),
     );
+
+    for (final action in ['切页', '锁屏', '扫码']) {
+      testWidgets('逐应用重读时$action中断，返回首页仅保留上次摘要并可重新读取', (tester) async {
+        final reader = _ForegroundReader();
+        final app = (await startForegroundRead(tester, reader)).app;
+        final c = tester.gallery;
+        expect(reader.tap(), isTrue);
+        await tester.waitForSuccess(c, '首次读卡成功');
+        await tester.pumpAndSettle();
+        final previous = c.current;
+        expect(app.pendingCardSave?.balanceFen, 10000);
+        expect(c.trips, isNotEmpty);
+
+        await tester.tapAndPump(find.text('再次读取'));
+        reader.commands.clear();
+        final blocked = reader.block = Completer<void>();
+        expect(reader.tap(), isTrue);
+        await tester.waitUntil(() => reader.commands.isNotEmpty, '重读逐应用探测');
+        if (action == '切页') {
+          await _navigate(tester, 'trips');
+          await _navigate(tester, 'home');
+        } else if (action == '扫码') {
+          await tester.tapAndSettle(find.byTooltip('扫码'));
+          expect(c.page, GalleryPage.qr);
+          await tester.popAndSettle();
+        } else {
+          await lockAndResume(tester);
+        }
+        blocked.complete();
+        await tester.pumpAndSettle();
+        expect(reader.closes, 2);
+        expect(c.hasRead, isTrue, reason: '首页应保留旧卡摘要');
+        expect(find.text('读取失败，保留上次结果'), findsOneWidget);
+        expect(c.current.id, previous.id);
+        expect(c.current.rawBalance, previous.rawBalance);
+        expect(app.pendingCardSave, isNull);
+        expect(find.text('保存到卡包'), findsNothing);
+        expect(c.trips, isEmpty);
+        await _navigate(tester, 'expert');
+        expect(find.text('暂无本次读取结果'), findsOneWidget);
+        await _navigate(tester, 'home');
+        await tester.tapAndPump(find.text('重新读取'));
+        expect(reader.tap(), isTrue);
+        await _settleIo(tester);
+        expect(app.pendingCardSave?.balanceFen, 10000);
+        expect(c.trips, isNotEmpty);
+        await _unmount(tester);
+      });
+    }
 
     testWidgets('前台重读中关闭 NFC 仅保留上次摘要，重新开启后可以再读', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);

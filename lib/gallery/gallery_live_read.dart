@@ -1,7 +1,7 @@
 part of 'gallery_app.dart';
 
 enum _ReadFailure {
-  adapterInterrupted('本次读取已中断，请重新读取。'),
+  interrupted('本次读取已中断，请重新读取。'),
   incomplete('读取未完成，请重新贴卡。'),
   noCard('未获取到卡片，请重新贴卡。');
 
@@ -419,7 +419,7 @@ class _GalleryLiveRead extends ChangeNotifier
       // Manual reads share the same interruption state, whether the adapter
       // goes away during discovery or an exchange with a foreground tag.
       _attempt = null;
-      _error = _ReadFailure.adapterInterrupted;
+      _error = _ReadFailure.interrupted;
     }
     _restoreRoutes();
     _syncController();
@@ -1202,9 +1202,9 @@ class _GalleryLiveRead extends ChangeNotifier
     if (!busy && app.recoveredCapture?.interrupted == true) {
       return app.recoveryNotice ?? '上次读取已中断，请重新贴卡读取。';
     }
-    // A cold-start capture may arrive before or after the adapter rejects
-    // discovery. Only show a failed repeat when there is a result to keep.
-    if (_error == _ReadFailure.adapterInterrupted && _current == null) {
+    // A cold-start capture can arrive after the interruption. Only show
+    // a failed repeat when there is a result to keep.
+    if (_error == _ReadFailure.interrupted && _current == null) {
       return null;
     }
     return _error?.message;
@@ -1995,6 +1995,11 @@ class _GalleryLiveRead extends ChangeNotifier
     final context = _host;
     if (token != null && context != null && context.mounted) {
       GalleryFeedbackHost.readStatus(context, token, null);
+    }
+    // Once a tag is promoted, the old ledger is no longer current. Retain
+    // its Home summary when navigation or a pause interrupts acquisition.
+    if (_needsNfcSession && app.lastResult != null) {
+      _error = _ReadFailure.interrupted;
     }
     _attempt = null;
     _closing = true;

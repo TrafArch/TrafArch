@@ -272,7 +272,7 @@ extension _ForegroundReading on _GalleryLiveRead {
       if (!current()) return;
       if (!app.hasCompletedRead || app.lastResult == null) {
         if (app.scan.failedForNfcAdapter) {
-          _error = _ReadFailure.adapterInterrupted;
+          _error = _ReadFailure.interrupted;
         } else if (app.error != null) {
           _error = _ReadFailure.incomplete;
           if (discovered != null) _retryInitialConnection();
