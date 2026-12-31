@@ -118,6 +118,69 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> openCard(WidgetTester tester, String id) async {
+    final app = await boot(tester);
+    await openAnnualReport(tester, app, tripId: id);
+    await openSettledLetter(tester);
+    final make = find.byValueKey('annual-letter-make-card');
+    await tester.scrollGalleryTo(
+      make,
+      300,
+      within: find.byValueKey('annual-letter-scroll'),
+    );
+    await tester.tapAndSettle(make);
+    await tester.waitUntil(
+      () =>
+          tester
+              .widget<FilledButton>(find.byValueKey('annual-letter-save'))
+              .onPressed !=
+          null,
+      '卡面应完成加载',
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('横屏制卡弹出键盘仍可编辑昵称并滚动到分享和保存', (tester) async {
+    await openCard(tester, 'letter-keyboard');
+    addTearDown(tester.view.reset);
+    tester.view.physicalSize = const Size(844, 390);
+    tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 28);
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 28);
+    await tester.pumpAndSettle();
+    final field = find.byValueKey('annual-letter-nickname');
+    final sheet = find.byValueKey('annual-letter-sheet');
+    await tester.scrollGalleryTo(field, 300, within: sheet);
+    await tester.tapAndSettle(field);
+    await tester.enterText(field, '小满');
+    tester.view.padding = const FakeViewPadding(top: 24);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 220);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    expect(
+      field.hitTestable(),
+      findsOneWidget,
+      reason: '昵称框 ${tester.getRect(field)}',
+    );
+    expect(tester.getRect(field).bottom, lessThanOrEqualTo(170));
+    final save = find.byValueKey('annual-letter-save');
+    await tester.scrollGalleryTo(save, 100, within: sheet);
+    await tester.pumpAndSettle();
+    expect(save.hitTestable(), findsOneWidget);
+    expect(
+      find.byValueKey('annual-letter-share').hitTestable(),
+      findsOneWidget,
+    );
+    expect(tester.getRect(save).bottom, lessThanOrEqualTo(170));
+    tester.view.viewInsets = const FakeViewPadding();
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 28);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(save).bottom, lessThanOrEqualTo(390 - 28));
+    await tester.scrollGalleryTo(field, 100, within: sheet);
+    expect(tester.widget<TextField>(field).controller!.text, '小满');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('2026 年度报告可打开来信并进入制卡', (tester) async {
     final app = await boot(tester);
     await openAnnualReport(tester, app, tripId: 'letter-2026');
