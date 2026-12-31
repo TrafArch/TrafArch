@@ -143,17 +143,23 @@ class TUnionProcessParser {
       base = _recordHeaderLength;
     }
 
-    // 记录头有效不代表已写入行程；检查字段体及所有未知/自定义尾部，
-    // 仅完全为空白时不产出过程事件，原始记录仍由读取层完整保留。
-    if (payload.skip(base).every(_isPadding)) {
-      return null;
+    // 发卡机构扩展可以独立写入。标准区全为空白时只保留完整扩展，
+    // 不把擦除态的 FF 字节当作票价、余额或线路号。
+    final custom = _issuerCustomAt(payload, base);
+    if (payload.skip(base).take(_railBodyLength).every(_isPadding)) {
+      if (custom == null) return null;
+      return TransitRecord(
+        statusCode: payload[base],
+        issuerCustom: custom,
+        rawHex: TUnionCodec.hexBytes(payload),
+      );
     }
 
     final (entryTime, entryDigits) = _clockAt(payload, base + 0x35);
     final (exitTime, exitDigits) = _clockAt(payload, base + 0x3C);
     return TransitRecord(
       statusCode: payload[base],
-      issuerCustom: _issuerCustomAt(payload, base),
+      issuerCustom: custom,
       entryCityCode: _hexAt(payload, base + 0x01, 2),
       exitCityCode: _hexAt(payload, base + 0x03, 2),
       entryAgencyId: _hexAt(payload, base + 0x05, 8),

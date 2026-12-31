@@ -1773,6 +1773,44 @@ void main() {
     }
   });
 
+  test('TU 0x1A 仅有轨道发卡机构扩展时不把填充字节当作票价或余额', () async {
+    final raw = fromHex('27017D0101${'00' * 123}')
+      ..fillRange(14 + 0x43, 14 + 0x55, 0xFF)
+      ..[127] = 0x5A;
+    for (final prefix in ['', '708180']) {
+      final slot = '$prefix${toHex(raw)}';
+      final card = await probeFile('00B201D400', slot);
+      final view = ScanPresentation(
+        TransitReadOutcome(card),
+        KnowledgeBase.empty(),
+      );
+      final saved = snapshotOf(
+        view,
+        id: 'empty-rail',
+        capturedAt: DateTime(2026, 12, 31),
+      );
+      for (final rail in [view.railTransitRecord!, saved.rails.single]) {
+        expect(rail.issuerCustom, endsWith('5A'));
+        expect(rail.entryAmountFen, isNull);
+        expect(rail.entryBalanceFen, isNull);
+        expect(rail.exitAmountFen, isNull);
+        expect(rail.annotateAmountFen, isNull);
+        expect(rail.entryLineCode, isNull);
+      }
+      final evidence = saved.rawEvidence.singleWhere(
+        (e) => e['sfi'] == 0x1A && e['recordNumber'] == 1,
+      );
+      expect(evidence['rawHex'].replaceAll(' ', ''), slot);
+    }
+    final clipped = raw.sublist(0, 127)..last = 0x5A;
+    final card = await probeFile('00B201D400', toHex(clipped));
+    final record = card.transitProcessRecords.singleWhere(
+      (r) => r.sfi == 0x1A && r.recordNumber == 1,
+    );
+    expect(record.railTransit, isNull);
+    expect(record.raw, clipped);
+  });
+
   test('TU 0x1A 公交标准区只有填充值时保留扩展，不认定车费和里程', () async {
     final raw = fromHex('27027D0101${'00' * 123}')
       ..fillRange(14 + 0x52, 14 + 0x58, 0xFF)
