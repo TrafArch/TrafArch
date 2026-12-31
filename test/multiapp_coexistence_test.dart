@@ -1019,6 +1019,31 @@ void main() {
     expect(result.parsedCard.transactions, isEmpty);
   });
 
+  test('TU 0x18 逐槽仍有两种有效对齐时保留歧义原文并继续探测后续扣款', () async {
+    const body = '0001000000000000C80612345620240520201215083000';
+    for (final length in ['17', '2E']) {
+      final ambiguous = '7081$length$body';
+      final slots = <int>[];
+      final scan = await _ChipLink(cashPresent: true)
+          .walletRecords(
+            bulk: ambiguous,
+            rows: {1: ambiguous, 2: secondFare},
+            slots: slots,
+          )
+          .scan();
+      expect(slots, [1, 2, 3]);
+      final card = scan.result!.parsedCard;
+      expect(card.transactions.single.rawHex, secondFare);
+      expect(card.transactions.single.recordNumber, 2);
+      expect(card.transactionFileObserved, isTrue);
+      final wallet = scan.applications.singleApp('tu');
+      expect(wallet.observations['SFI 0x18 #1'], ambiguous);
+      expect(wallet.state, ApplicationProbeState.partial);
+      expect(wallet.notes.join(), contains('第 1 槽'));
+      expect(scan.applications.last.recordCount, 1);
+    }
+  });
+
   test('TU 0x18 两种对齐都能解码时逐槽核对', () async {
     // At offset 0 the clock is 2024-05-20 20:12:15. At offset 3 it
     // is 2020-12-15 08:30:00, inside an apparent long-form 70 template.

@@ -376,20 +376,15 @@ class CommonUnitTu {
       final data = await readAt(i);
       if (data == null || data.isEmpty) break;
       final payload = _transactionPayload(data);
-      // A short slot or a clipped template is not an end-of-file signal.
-      // Count only this P1 and keep the original body, including any header.
-      final header = payload == null
-          ? TUnionCodec.recordTemplateAt(data, 0)?.$1
-          : null;
-      if (data.length - (header ?? 0) < _transactionRecordSize) {
+      // Short and ambiguous replies establish only the requested P1.
+      // Neither proves end of file or the alignment of a transaction.
+      if (payload == null || payload.length < _transactionRecordSize) {
         observations['SFI 0x18 #$i'] = TUnionCodec.hexBytes(data)!;
-        transactionIssue ??= 'TU 0x18 第 $i 槽未取得完整交易';
+        transactionIssue ??= 'TU 0x18 第 $i 槽未能确认完整交易';
         i++;
         continue;
       }
-      if (payload == null) break;
       final slots = payload.length ~/ _transactionRecordSize;
-      if (slots == 0) break;
       if (payload.length % _transactionRecordSize == 0) {
         _transactionFileObserved = true;
       }
