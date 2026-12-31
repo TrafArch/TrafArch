@@ -4881,6 +4881,50 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('年度足迹排除 Suica 处理码或流水冲突，旧履历缺失处理码仍可核对', (tester) async {
+    final source = await _showGallery(tester, kind: _CardKind.suica);
+    source.native.suicaBlocks = [
+      for (final (process, sequence) in [(0x33, 3), (0x1b, 2), (0x1d, 1)])
+        _Reader._suicaBlock.toList()
+          ..[0] = 0x05
+          ..[1] = process
+          ..[14] = sequence,
+    ];
+    await _read(tester, '开始读取', saveNew: true);
+    final doc = (await tester.runAsync(
+      () => source.repository.exportDocuments(),
+    ))!.single;
+    await _unmount(tester);
+    final payload = jsonDecode(doc.batches.single.payloadJson);
+    final records = payload['suica']['records'] as List;
+    records[0]['details']['processCode'] = 0x1b;
+    records[1]['details'].remove('processCode');
+    records[2]['details'].remove('processCode');
+    records[2]['details']['recordSequence'] = 7;
+    final raw = jsonEncode(payload);
+    final fixture = await _showGallery(
+      tester,
+      kind: _CardKind.suica,
+      now: () => DateTime(2026, 12, 31),
+    );
+    await tester.runAsync(
+      () => fixture.repository.importDocuments([
+        doc.copyWith(
+          card: doc.card.copyWith(sessionDataJson: Value(raw)),
+          batches: [doc.batches.single.copyWith(payloadJson: raw)],
+        ),
+      ]),
+    );
+    await tester.tap(find.byTooltip('年度总结'));
+    await tester.waitForAnnualTicket('仍有一条处理码缺失、可核对原块的乘车');
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Text>(find.textContaining('11 月乘车最多')).data,
+      '11 月乘车最多，共 1 趟',
+    );
+    await _unmount(tester);
+  });
+
   testWidgets('Suica 行程详情区分余额差和交易金额并说明来源', (tester) async {
     final fixture = await _showGallery(tester, kind: _CardKind.suica);
     fixture.native.suicaBlocks = [

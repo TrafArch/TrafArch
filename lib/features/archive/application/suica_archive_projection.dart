@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../../protocols/bytes.dart' show readBigEndian;
 import '../../../protocols/felica/felica_hex.dart';
 import '../../../protocols/felica/parsers/suica_record_parser.dart';
 import '../domain/archive_context.dart';
@@ -27,13 +28,26 @@ class SuicaArchiveRecord {
   int? get processCode {
     final details = fields['details'];
     final saved = details is Map ? details['processCode'] : null;
-    if (saved != null) return saved is int ? saved : null;
     final hex = fields['rawHex'];
-    if (hex is! String) return null;
-    final block = hex.replaceAll(' ', '');
-    if (!RegExp(r'^[0-9A-Fa-f]{32}$').hasMatch(block)) return null;
-    final start = SuicaRecordLayout.standard.processOffset * 2;
-    return int.parse(block.substring(start, start + 2), radix: 16);
+    final block = hex is String ? hex.replaceAll(' ', '') : '';
+    if (!RegExp(r'^[0-9A-Fa-f]{32}$').hasMatch(block)) {
+      return saved is int ? saved : null;
+    }
+    // A displaced operation or a different transaction's bytes cannot
+    // establish a ride. Missing legacy fields alone are not contradictions.
+    const layout = SuicaRecordLayout.standard;
+    final bytes = FelicaHex.hexToBytes(block);
+    final process = bytes[layout.processOffset];
+    final counter = details is Map ? details['recordSequence'] : null;
+    final balance = fields['balanceYen'];
+    if (saved != null && (saved is! int || saved != process) ||
+        counter != null &&
+            counter != readBigEndian(bytes, layout.sequenceOffset, 2) ||
+        balance != null &&
+            balance != FelicaHex.readLe16(bytes, layout.balanceOffset)) {
+      return null;
+    }
+    return process;
   }
 }
 

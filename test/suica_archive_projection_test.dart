@@ -34,6 +34,35 @@ void main() {
     }
   });
 
+  test('Suica 完整原块和保存的处理码或流水证据矛盾时不推断乘车', () {
+    for (final (hex, process, expected) in [
+      ('16330000335401010103840300000200', 1, null),
+      ('16010000335401010103840300000200', 0x33, null),
+      ('16010000335401010103840300000300', null, null),
+      ('16010000335401010103850300000200', null, null),
+      ('16 01 0000335401010103840300000200', 1, 1),
+      ('1601', 1, 1),
+    ]) {
+      final row = _record()..['rawHex'] = hex;
+      final details = row['details'] as Map;
+      if (process == null) {
+        details.remove('processCode');
+      } else {
+        details['processCode'] = process;
+      }
+      final projection = projectSuicaArchive(
+        _history([
+          [row],
+        ]),
+      );
+      final saved = projection.records.single;
+      expect(saved.processCode, expected, reason: hex);
+      expect(saved.fields, row);
+      expect(saved.sources, hasLength(1));
+      expect(projection.issues, isEmpty);
+    }
+  });
+
   test('旧快照没有读取标识时，合并首笔余额只补来源，后续保存不另造旧批次', () async {
     final repo = CardRepository(testDatabase());
     Future<void> save(int at, int? balance) => repo.saveIdentity(

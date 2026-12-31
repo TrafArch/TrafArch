@@ -105,7 +105,7 @@ class ArchiveDisplayIndex {
   final AppDatabase db;
 
   // Increment whenever projection, matching or presentation semantics change.
-  static const format = 7;
+  static const format = 8;
   // A wallet containing many short histories is still a large report.
   // Inspect only small envelopes. Never parse a large document in a trigger.
   static const _alwaysIndex = 8 * 1024;
@@ -273,7 +273,7 @@ class ArchiveDisplayIndex {
     AND typeof(v.body)='blob' AND typeof(v.annual)='blob'
     -- Legacy standalone wallets need not contain application evidence.
     -- A secondary DF 1001 can also have device-relative transaction days.
-    AND CASE WHEN v.format=$format THEN 1
+    AND CASE WHEN v.format>=7 THEN 1
       WHEN s.card_type='${CardTypes.localCard}' THEN 0
       WHEN json_valid(s.session_data_json) THEN NOT EXISTS (
         SELECT 1 FROM json_each(s.session_data_json, '\$.applicationEvidence') e

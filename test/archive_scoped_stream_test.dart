@@ -674,6 +674,12 @@ void main() {
       );
       expect((await index.read(key.id))!.body, [1]);
     }
+    // The next annual-only change does not invalidate corrected local clocks.
+    await db.customStatement('UPDATE archive_display_index SET format=7');
+    for (final key in keys) {
+      expect((await index.read(key.id))!.body, [1]);
+    }
+    expect((await repository.reportInput()).indexed, isEmpty);
     await db.customStatement('UPDATE archive_display_index SET format=6');
     for (final key in keys) {
       expect(await index.read(key.id), null);
