@@ -33,7 +33,9 @@ TransportFailure mapNfcFailure(Object error, StackTrace stack) {
   final details = error.details;
   final exception = details is Map ? details['exception']?.toString() : null;
   final kind = switch (error.code) {
-    'NFC_STOPPED' => TransportFailureKind.cancelled,
+    // Android retires the registered session when NFC is switched off.
+    // Preserve the adapter code for the UI, but never reacquire a radio.
+    'NFC_STOPPED' || 'NFC_DISABLED' => TransportFailureKind.cancelled,
     'STALE_SESSION' => TransportFailureKind.staleSession,
     'TAG_NOT_CONNECTED' ||
     'FELICA_NOT_CONNECTED' => TransportFailureKind.disconnected,

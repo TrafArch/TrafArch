@@ -294,6 +294,9 @@ If power is lost after
 registration, pending discovery or exchange replies carry `NFC_DISABLED` with
 `details.sessionId`. The accepted session still goes through normal retirement
 and its ID-scoped close barrier.
+During an exchange, Dart treats this adapter shutdown as the end of the
+logical attempt. It keeps the original adapter error code and issues no
+companion discovery or UID recheck on behalf of the retired session.
 When foreground discovery fails after registration, stopping again joins the
 pending close even after the listening flag clears. Manual reads and QR acquisition
 wait for that reply. A failed release blocks both until a successful retry.

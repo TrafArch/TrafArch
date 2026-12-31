@@ -111,7 +111,7 @@ void main() {
     expect(app.scan.frames[3].transport, 'iso-dep');
   });
 
-  for (final code in ['NFC_STOPPED', 'STALE_SESSION']) {
+  for (final code in ['NFC_STOPPED', 'STALE_SESSION', 'NFC_DISABLED']) {
     for (final cash in [false, true]) {
       final stage = cash ? '选择电子现金' : '读取钱包流水';
       test('全国通定向 ISO-DEP $stage 时 $code，停止复核并隔离未核实钱包', () async {
@@ -155,6 +155,7 @@ void main() {
         expect(app.currentOctopusResult, isNull);
         if (fFirst) {
           expect(app.scan.error, contains(code));
+          expect(app.scan.failedForNfcAdapter, code == 'NFC_DISABLED');
           expect(app.scan.frames.last.errorCode, code);
           expect(app.parsedCard, isNull);
           expect(app.applications.single.appId, 'octopus');
@@ -686,7 +687,12 @@ class _Radio implements NfcProbeChannel {
           ? apdu[1] == 0xa4 && apdu.length >= 13 && apdu[12] == 6
           : apdu[1] == 0xb2 && apdu[3] == 0xc5) {
         tuFailureSent = true;
-        throw PlatformException(code: failure.code);
+        throw PlatformException(
+          code: failure.code,
+          details: failure.code == 'NFC_DISABLED'
+              ? {'sessionId': sessionId}
+              : null,
+        );
       }
     }
     if (apdu[1] == 0xa4) {
@@ -756,7 +762,10 @@ class _F implements SessionFelicaChannel {
     expect(radio.discoveries.last, NfcProbeRadio.nfcF);
     radio.fCommands.add(frame[1]);
     if (radio.purseFailure case final code? when frame[1] == 6) {
-      throw PlatformException(code: code);
+      throw PlatformException(
+        code: code,
+        details: code == 'NFC_DISABLED' ? {'sessionId': id} : null,
+      );
     }
     if (frame[1] == radio.lostAtFCommand) {
       throw PlatformException(
