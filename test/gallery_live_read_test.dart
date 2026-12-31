@@ -70,7 +70,8 @@ import 'package:transit_card_analyzer/services/downloaded_visual_pack.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
 import 'package:transit_card_analyzer/shared/domain/tft_balance_source.dart';
 
-import 'beijing_bmac_test.dart' show beijingWalletSnapshot;
+import 'beijing_bmac_test.dart'
+    show beijingWalletSnapshot, beijingNewYearSnapshot;
 import 'qingdao_cu_wallet_regression_test.dart' show qingdaoMetroReplay;
 import 'shanghai_local_terminal_regression_test.dart'
     show scanHarbinMirrorLedger;
@@ -4592,6 +4593,29 @@ void main() {
     expect(find.text('充值'), findsOneWidget);
     expect(credit, findsOneWidget);
     expect(find.text('公交'), findsNothing);
+    await _unmount(tester);
+  });
+
+  testWidgets('北京互通卡跨年乘车按卡内日期归入新年，明细日期一致', (tester) async {
+    final fixture = await _showGallery(tester, now: () => DateTime(2026, 1, 3));
+    final capture = await beijingNewYearSnapshot();
+    await tester.runAsync(
+      () => fixture.repository.saveIdentity(
+        fingerprint: 'test:local-new-year',
+        identity: const CardArchiveIdentity(cardType: CardTypes.localCard),
+        sessionDataJson: capture.encode(),
+        readAt: DateTime(2026, 1, 2),
+      ),
+    );
+    await tester.tap(find.byTooltip('年度总结'));
+    await tester.waitForAnnualTicket('北京互通卡应依卡内日历归年');
+    await tester.pumpAndSettle();
+    expect(find.text('2026 年'), findsOneWidget);
+    expect(find.text('1 月乘车最多，共 1 趟'), findsOneWidget);
+    final all = find.byKey(const ValueKey('annual-all-trips'));
+    await tester.reveal(all);
+    await tester.tapAndSettle(all);
+    expect(find.text('1月1日'), findsOneWidget);
     await _unmount(tester);
   });
 

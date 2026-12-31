@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
@@ -582,6 +581,43 @@ void main() {
     expect(await index.read(key.id), null);
     expect(await index.publish(key, data), isTrue);
     expect((await repository.reportInput()).indexed.single.body, [3, 4]);
+  });
+
+  test('北京互通卡跨年校正前的旧展示索引需回原档案取时钟', () async {
+    final secondary = _document('secondary');
+    final payload = CardSessionSnapshot(
+      extensions: const {
+        'applicationEvidence': [
+          {'appId': 'df1001', 'confirmed': true},
+        ],
+      },
+    ).encode();
+    await repository.importDocuments([
+      _document('stored', cardType: CardTypes.localCard),
+      secondary.copyWith(
+        card: secondary.card.copyWith(sessionDataJson: Value(payload)),
+      ),
+    ]);
+    final index = repository.displayIndex;
+    final keys = await index.pending();
+    expect(keys, hasLength(2));
+    for (final key in keys) {
+      await index.publish(
+        key,
+        ArchiveDisplayData(
+          identities: {'legacy-${key.id}'},
+          header: 'preview',
+          body: Uint8List.fromList([1]),
+          annual: Uint8List.fromList([2]),
+        ),
+      );
+      expect((await index.read(key.id))!.body, [1]);
+    }
+    await db.customStatement('UPDATE archive_display_index SET format=6');
+    for (final key in keys) {
+      expect(await index.read(key.id), null);
+    }
+    expect(await index.pending(), keys);
   });
 
   test('年度输入冷开只取一次 SQLite 快照，未建索引的档案仍完整可读', () async {

@@ -1,13 +1,15 @@
 import 'dart:typed_data';
 
 import '../../shared/card_clock.dart';
-import '../../protocols/bytes.dart' show compactHex, formatHexByte;
+import '../../protocols/bytes.dart'
+    show compactHex, formatHexByte, readBigEndian;
 import '../../protocols/transit/local/cards/macau_pass_card.dart';
 import '../../protocols/transit/local/cards/tft_local_card.dart';
 import '../../protocols/transit/local/cards/wuhan_tong_card.dart';
 import '../../protocols/transit/local/local_card_models.dart';
 import '../../protocols/transit/multiapp/local_application_capture.dart'
     show restoreMacauPassApplicationRecord;
+import '../../protocols/transit/tunion/tunion_codec.dart';
 import '../transit_analysis/tunion_analysis_models.dart' show Currency;
 import 'journey_presentation.dart';
 import 'trip_card_presentation.dart';
@@ -385,6 +387,13 @@ ApduRecord? restoreLocalTripRecord(
         fields['yearInferred'] == true ||
         fields['utc'] == true,
   );
+  if (profile == LocalTripProfile.beijing &&
+      !record.timestamp.isUtc &&
+      fields['capturedTimes'] == null &&
+      fields['timeZoneOffsetMinutes'] == null &&
+      hasLocalWalletAmount(record, profile, null)) {
+    record.timestamp = _verifiedPurseClock(record, raw) ?? record.timestamp;
+  }
   if (raw is List &&
       (profile != LocalTripProfile.wuhan ||
           raw.every((byte) => byte is int && byte >= 0 && byte <= 255))) {
@@ -393,6 +402,37 @@ ApduRecord? restoreLocalTripRecord(
     );
   }
   return record;
+}
+
+/// The legacy C4 wallet saved a device-local epoch. Recover the printed
+/// calendar only from the complete matching record, before byte coercion.
+/// UTC carries its calendar fields here and does not establish a time zone.
+DateTime? _verifiedPurseClock(ApduRecord record, Object? raw) {
+  if (record.timestamp.millisecondsSinceEpoch == 0 ||
+      raw is! List ||
+      raw.length != 23 ||
+      !raw.every((b) => b is int && b >= 0 && b <= 255)) {
+    return null;
+  }
+  final bytes = raw.cast<int>();
+  if (record.statusCode != readBigEndian(bytes, 0, 2) ||
+      record.balanceDelta.abs() != readBigEndian(bytes, 6, 3) ||
+      record.posType != bytes[9] ||
+      record.terminalHex != compactHex(bytes.sublist(10, 16))) {
+    return null;
+  }
+  final wall = TUnionCodec.parseBcdDateTime(
+    bytes.sublist(16, 23),
+    utcOffsetMinutes: 0,
+  );
+  if (wall == null) return null;
+  // Do not repair unrelated epochs by guessing an arbitrary offset.
+  final delta = wall.difference(record.timestamp);
+  if (delta.abs() > const Duration(hours: 14) ||
+      delta.inMilliseconds % Duration.millisecondsPerMinute != 0) {
+    return null;
+  }
+  return wall;
 }
 
 LocalTripProfile localTripProfileOf(

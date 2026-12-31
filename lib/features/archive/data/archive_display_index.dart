@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../domain/card_archive_document.dart';
+import '../domain/card_types.dart';
 import 'app_database.dart';
 import 'src/archive_queries.dart';
 import 'archive_document_store.dart';
@@ -104,7 +105,7 @@ class ArchiveDisplayIndex {
   final AppDatabase db;
 
   // Increment whenever projection, matching or presentation semantics change.
-  static const format = 6;
+  static const format = 7;
   // A wallet containing many short histories is still a large report.
   // Inspect only small envelopes. Never parse a large document in a trigger.
   static const _alwaysIndex = 8 * 1024;
@@ -270,12 +271,14 @@ class ArchiveDisplayIndex {
       '''
     typeof(v.format)='integer' AND v.format BETWEEN 1 AND $format
     AND typeof(v.body)='blob' AND typeof(v.annual)='blob'
-    -- Older headers lack the separate TFT purse and monthly pass. Only
-    -- those cards need the full projection while the new header is pending.
+    -- Legacy standalone wallets need not contain application evidence.
+    -- A secondary DF 1001 can also have device-relative transaction days.
     AND CASE WHEN v.format=$format THEN 1
+      WHEN s.card_type='${CardTypes.localCard}' THEN 0
       WHEN json_valid(s.session_data_json) THEN NOT EXISTS (
         SELECT 1 FROM json_each(s.session_data_json, '\$.applicationEvidence') e
-        WHERE e.type='object' AND json_extract(e.value, '\$.appId')='tft'
+        WHERE e.type='object'
+          AND json_extract(e.value, '\$.appId') IN ('tft','df1001','beijing')
           AND json_extract(e.value, '\$.confirmed')=1
       ) ELSE 1 END
     AND NOT EXISTS (SELECT 1 FROM archive_import_pending)
