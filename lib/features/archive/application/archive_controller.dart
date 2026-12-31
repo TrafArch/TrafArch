@@ -484,7 +484,8 @@ class ArchiveController extends OwnedNotifier {
             ? ArchiveSaveResult.created
             : ArchiveSaveResult.updated;
       });
-      if (claimed != null && !disposed && generation == _generation) {
+      final committedHere = claimed != null && generation == _generation;
+      if (committedHere && !disposed) {
         // Publish the transaction's final card only after commit. A failed
         // write must not leave an apparent match for a newly created card.
         final commit = written;
@@ -500,16 +501,18 @@ class ArchiveController extends OwnedNotifier {
         if (result == ArchiveSaveResult.skipped) {
           autoSaveNotice = '已跳过：${staged.displayName}（记录已存在）';
         }
-        // Queue cleanup only after this capture was saved or explicitly
-        // skipped. A new read may already own the checkpoint. Keep this
-        // ahead of listeners and finishWrites so a later KILL wins.
+      }
+      if (committedHere) {
+        // A claimed write can commit after disposal. Finish its storage
+        // cleanup even then, but never for a superseded read. Enqueue before
+        // notifying listeners or releasing finishWrites so a later KILL wins.
         try {
           onCommitted?.call();
         } catch (_) {
           // A follow-up failure must not turn a committed save into a retry.
           log('存档已确认，后续清理未能启动。');
         }
-        notifyListeners();
+        if (!disposed) notifyListeners();
       }
       return result;
     } catch (e) {

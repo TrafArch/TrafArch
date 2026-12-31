@@ -2497,6 +2497,113 @@ void main() {
     }
   });
 
+  for (final outcome in ['提交', '恢复提交', '回滚', '新现场', '核对期间接管', '另一笔读取']) {
+    test('保存已开始写档案时退出，事务结束后核对原现场 $outcome', () async {
+      final gate = _BlockedCardInsert();
+      final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+      addTearDown(db.close);
+      final memory = _RecoveryMemory();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final checkingAfterDisposal = Completer<void>();
+      const channel = AndroidMemoryPlatform.channel;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'readRecovery':
+            if (memory.delayRead != null) checkingAfterDisposal.complete();
+            return memory.readRecovery();
+          case 'writeRecovery':
+            await memory.writeRecovery(call.arguments['content'] as String);
+          case 'clearRecovery':
+            await memory.clearRecovery();
+          default:
+            fail('unexpected memory call ${call.method}');
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      // Every instance creates a separate bridge to the same Android file.
+      AppDependencies launch() {
+        final app =
+            _Fixture(database: db, memoryPlatform: AndroidMemoryPlatform()).app;
+        addTearDown(() {
+          if (!app.disposed) app.dispose();
+        });
+        return app;
+      }
+
+      var app = launch();
+      await app.init();
+      await app.scanOnceForGallery();
+      final item = app.pendingCardSave!;
+      expect(await app.handleMemoryPressure(true), isTrue);
+      final recovered = outcome == '恢复提交';
+      if (recovered) {
+        app.dispose();
+        app = launch();
+        await app.init();
+        expect(await app.handleMemoryPressure(true), isTrue);
+      }
+      final previous = memory.checkpoint!;
+      gate.armed = true;
+      final save = recovered
+          ? app.saveRecoveredCapture()
+          : app.savePendingCard(item.pendingSaveId);
+      await gate.entered.future;
+      app.dispose();
+      Future<void> writeNextCheckpoint() async {
+        final next = launch();
+        await next.init();
+        expect(next.parseQrBytes(sampleQr()), isTrue);
+        expect(await next.handleMemoryPressure(true), isTrue);
+      }
+
+      if (outcome == '新现场') {
+        await writeNextCheckpoint();
+      } else if (outcome == '核对期间接管') {
+        memory.delayRead = Completer<void>();
+      } else if (outcome == '另一笔读取') {
+        final replacement = jsonDecode(previous);
+        replacement['capture']['pending']['fingerprint'] = 'test-previous';
+        memory.checkpoint = jsonEncode(replacement);
+      }
+      final consume = outcome == '提交' || recovered;
+      var expected = consume ? null : memory.checkpoint;
+      if (outcome == '回滚') {
+        gate.release.completeError(StateError('archive insert failed'));
+        expect(await save, ArchiveSaveResult.failed);
+        expect(memory.checkpoint, previous);
+      } else {
+        gate.release.complete();
+        expect(await save, ArchiveSaveResult.created);
+      }
+      if (outcome == '核对期间接管') {
+        final delayed = memory.delayRead!;
+        await checkingAfterDisposal.future.timeout(const Duration(seconds: 2));
+        memory.delayRead = null;
+        await writeNextCheckpoint();
+        expected = memory.checkpoint;
+        delayed.complete();
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(memory.checkpoint == expected, isTrue);
+      final restarted = launch();
+      await restarted.init();
+      if (consume) {
+        expect(restarted.recoveredCapture, isNull);
+      } else if (outcome == '回滚') {
+        expect(restarted.recoveredCapture?.canSave, isTrue);
+      } else if (outcome == '新现场' || outcome == '核对期间接管') {
+        expect(restarted.qrRaw, sampleQr());
+      } else {
+        expect(
+          restarted.recoveredCapture?.pending?.fingerprint,
+          'test-previous',
+        );
+      }
+    });
+  }
+
   for (final recovered in [false, true]) {
     test('存档回滚后仍可从之前写好的现场重启保存 recovered=$recovered', () async {
       final gate = _BlockedCardInsert();
