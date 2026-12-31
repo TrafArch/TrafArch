@@ -1185,6 +1185,70 @@ void main() {
       });
     }
 
+    for (final restored in [false, true]) {
+      testWidgets('前台等卡被拒绝时标明失败，仍可按原读数保存旧卡 恢复现场=$restored', (tester) async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        final memory = _RecoveryMemory();
+        final states = _adapterStates();
+        var reader = _ForegroundReader();
+        var app = (await _showGallery(
+          tester,
+          reader: reader,
+          memoryPlatform: memory,
+          nfcAdapterStates: states.stream,
+        )).app;
+        await tester.tapAndPump(find.text('开始读取'));
+        expect(reader.tap(), isTrue);
+        await _settleIo(tester);
+        final previous = app.pendingCardSave!;
+        if (restored) {
+          expect(
+            await tester.runAsync(() => app.handleMemoryPressure(true)),
+            isTrue,
+          );
+          await _unmount(tester);
+          reader = _ForegroundReader();
+          app = (await _showGallery(
+            tester,
+            reader: reader,
+            memoryPlatform: memory,
+            database: app.cardRepository.db,
+            nfcAdapterStates: states.stream,
+          )).app;
+          expect(app.recoveredCapture?.canSave, isTrue);
+        }
+        states.add(NfcAdapterState.enabled);
+        await tester.tapAndPump(find.text('再次读取'));
+        expect(reader.armed, isTrue);
+        if (restored) {
+          final waiting = reader.waiting!;
+          reader.waiting = null;
+          waiting.completeError(PlatformException(code: 'NFC_DISABLED'));
+        } else {
+          states.add(NfcAdapterState.disabled);
+        }
+        await tester.pumpAndSettle();
+        expect(find.textContaining('请先打开系统 NFC'), findsOneWidget);
+        expect(find.text('读取失败，保留上次结果'), findsOneWidget);
+        expect(find.textContaining('读取完成'), findsNothing);
+        states.add(NfcAdapterState.enabled);
+        await tester.pumpAndSettle();
+        expect(reader.armed, isFalse);
+        expect(find.text('重新读取'), findsOneWidget);
+        await tester.tapAndLoad(find.text(restored ? '保存卡片' : '保存到卡包'));
+        if (restored) {
+          await tester.tapAndLoad(find.widgetWithText(FilledButton, '确认'));
+        }
+        final saved = (await tester.savedCards(app.cardRepository))!.single;
+        expect(saved.cardFingerprint, previous.fingerprint);
+        expect(saved.balanceFen, 10000);
+        expect(saved.lastReadAt, previous.readAt!.millisecondsSinceEpoch);
+        await _unmount(tester);
+      });
+    }
+
     testWidgets('等卡断电后在关闭回执前重新开启 NFC，迟到错误不遮住读取入口', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final states = _adapterStates();

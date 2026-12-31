@@ -20,6 +20,10 @@ extension _GalleryPages on _GalleryViewState {
     late final canSave =
         live == null ||
         (recovery?.canSave ?? (live.app.pendingCardSave != null));
+    // A failed wait can leave the previous completed capture intact. A
+    // summary retained after a new tag was acquired has no such save action.
+    late final canSavePrevious =
+        recovery?.canSave ?? (live?.hasFreshCurrent == true && canSave);
     late final saveBadge = switch (disposition) {
       CaptureSaveDisposition.skipped => '已跳过',
       CaptureSaveDisposition.discarded => '已放弃',
@@ -140,7 +144,7 @@ extension _GalleryPages on _GalleryViewState {
             : 28,
       ),
       if (!reading)
-        if (!hasRead || (failed && recovery?.canSave != true))
+        if (!hasRead || (failed && !canSavePrevious))
           Center(
             child: SizedBox(
               width: 240,

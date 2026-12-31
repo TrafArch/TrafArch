@@ -410,6 +410,11 @@ class _GalleryLiveRead extends ChangeNotifier
     // A failed close blocks discovery until the user retries. Do not leave
     // the waiting prompt covering the retry action after a lifecycle change.
     if (app.nfcUnavailableMessage != null || app.nfcReleaseFailed) {
+      // Passive discovery has no read token yet. Remember the interruption
+      // without replacing a completed card or its pending save.
+      if (_guiding && app.nfcUnavailableMessage != null) {
+        _error ??= _ReadFailure.interrupted;
+      }
       _endGuide();
     }
     if (_attempt != null &&
