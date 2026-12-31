@@ -52,6 +52,11 @@ Future<Map<String, dynamic>> _beijing(List<(int, int)> rows) async {
   return scan.applications.singleApp('df1001').toJson();
 }
 
+Future<CardSessionSnapshot> beijingWalletSnapshot(
+  List<(int, int)> rows, {
+  bool primary = false,
+}) async => _capture(await _beijing(rows), primary: primary);
+
 CardSessionSnapshot _capture(
   Map<String, dynamic> app, {
   bool primary = false,

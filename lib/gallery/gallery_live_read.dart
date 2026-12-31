@@ -3222,7 +3222,17 @@ List<GalleryRecord> _galleryRecords(
         row,
         local,
         mode: entry.mode,
-        provenDebit: entry.info.isConsume || (trip.tripDelta ?? 0) < 0,
+        // A signed display delta alone cannot validate an unknown wallet
+        // operation. TFT has independent terminal and count-purse evidence.
+        provenDebit:
+            (trip.tripDelta ?? 0) < 0 ||
+            (entry.info.isConsume &&
+                (tft ||
+                    hasLocalWalletAmount(
+                      trip,
+                      profile,
+                      local.walletCurrencyCode,
+                    ))),
         clock:
             profile == LocalTripProfile.lingnan ||
                 trip.timestamp.millisecondsSinceEpoch == 0

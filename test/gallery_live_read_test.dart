@@ -70,6 +70,7 @@ import 'package:transit_card_analyzer/services/downloaded_visual_pack.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
 import 'package:transit_card_analyzer/shared/domain/tft_balance_source.dart';
 
+import 'beijing_bmac_test.dart' show beijingWalletSnapshot;
 import 'qingdao_cu_wallet_regression_test.dart' show qingdaoMetroReplay;
 import 'shanghai_local_terminal_regression_test.dart'
     show scanHarbinMirrorLedger;
@@ -4434,6 +4435,34 @@ void main() {
     expect(find.text('充值'), findsOneWidget);
     expect(credit, findsOneWidget);
     expect(find.text('公交'), findsNothing);
+    await _unmount(tester);
+  });
+
+  testWidgets('年度足迹核对北京互通卡的消费类型，排除未知交易和充值', (tester) async {
+    final fixture = await _showGallery(
+      tester,
+      now: () => DateTime(2026, 12, 31),
+    );
+    for (final primary in [true, false]) {
+      final capture = await beijingWalletSnapshot([
+        (20, 0x7f),
+        (19, 0x09),
+        (18, 0x06),
+        (17, 0x02),
+      ], primary: primary);
+      await tester.runAsync(
+        () => fixture.repository.saveIdentity(
+          fingerprint: 'test:local-$primary',
+          identity: const CardArchiveIdentity(cardType: CardTypes.localCard),
+          sessionDataJson: capture.encode(),
+          readAt: DateTime(2026, 10, 21, 13),
+        ),
+      );
+    }
+    await tester.tap(find.byTooltip('年度总结'));
+    await tester.waitForAnnualTicket('北京互通卡的主钱包和附属钱包均应核对消费类型');
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.textContaining('轨道交通 ')).data, '轨道交通 4 趟');
     await _unmount(tester);
   });
 
