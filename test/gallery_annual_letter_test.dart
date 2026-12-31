@@ -181,6 +181,34 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final escape in [false, true]) {
+    testWidgets('制卡时${escape ? '按 Esc' : '点遮罩'}，原位返回来信，再次操作才关闭信纸', (
+      tester,
+    ) async {
+      await openCard(tester, 'letter-barrier-$escape');
+      final sheet = find.byValueKey('annual-letter-sheet');
+      final route = ModalRoute.of(tester.element(sheet))!;
+      final backdrop = Offset(200, tester.getRect(sheet).top / 2);
+      Future<void> dismiss() async {
+        if (escape) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        } else {
+          await tester.tapAt(backdrop);
+        }
+        await tester.pumpAndSettle();
+      }
+
+      await dismiss();
+      expect(find.byValueKey('annual-letter-scroll'), findsOneWidget);
+      expect(ModalRoute.of(tester.element(sheet)), same(route));
+      expect(route.isCurrent, isTrue);
+      await dismiss();
+      expect(sheet, findsNothing);
+      expect(find.text('再读一次'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('2026 年度报告可打开来信并进入制卡', (tester) async {
     final app = await boot(tester);
     await openAnnualReport(tester, app, tripId: 'letter-2026');
