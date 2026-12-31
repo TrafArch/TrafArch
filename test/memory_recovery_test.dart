@@ -376,6 +376,51 @@ void main() {
     });
   }
 
+  for (final conflict in ['读取时间', '采集标识']) {
+    test('恢复时待保存记录与现场的$conflict冲突，不能覆盖卡包中更新的余额', () async {
+      final state = _state();
+      final wire = jsonDecode(state.encode()) as Map;
+      final capture = wire['capture'] as Map;
+      final pending = capture['pending'] as Map;
+      final item = state.capture!.pending!;
+      final newer = state.capture!.readAt.add(const Duration(days: 1));
+      final snapshot = jsonDecode(capture['snapshotJson'] as String) as Map;
+      snapshot['captureAttemptId'] = item.pendingSaveId;
+      capture['snapshotJson'] = jsonEncode(snapshot);
+      pending['balanceFen'] = 350;
+      pending['currencyCode'] = 'CNY';
+      if (conflict == '读取时间') {
+        pending['readAt'] = newer
+            .add(const Duration(days: 1))
+            .toUtc()
+            .toIso8601String();
+      } else {
+        pending['id'] = 'another-read';
+      }
+      wire['qrBytes'] = sampleQr();
+      final app = appFor(_Memory()..text = jsonEncode(wire));
+      await app.cardRepository.saveIdentity(
+        fingerprint: item.fingerprint,
+        identity: item.identity,
+        balanceFen: 1250,
+        currencyCode: 'CNY',
+        readAt: newer,
+      );
+      await app.init();
+      final result = await app.saveRecoveredCapture();
+      final saved = (await app.cardRepository.exportDocuments()).single;
+      expect(saved.card.balanceFen, 1250);
+      expect(saved.card.lastReadAt, newer.millisecondsSinceEpoch);
+      expect(saved.batches, hasLength(1));
+      expect(result, ArchiveSaveResult.stale);
+      expect(app.recoveredCapture?.canSave, isFalse);
+      expect(app.recoveredCapture?.pending, isNull);
+      expect(app.recoveredCapture?.snapshotJson, capture['snapshotJson']);
+      expect(app.recoveredCapture?.frames, state.capture!.frames);
+      expect(app.qrRaw, sampleQr());
+    });
+  }
+
   test('现场摘要时间失效时复用同一次待保存时间，两者都不可用时拒绝猜测', () {
     final capture = _state().capture!;
     final wire = capture.toJson()..['readAt'] = '2026-11-31T09:10:00Z';
@@ -403,6 +448,8 @@ void main() {
     final restored = RecoveryCapture.fromJson(wire);
     expect(restored.readAt.toUtc(), DateTime.utc(2026, 12, 7, 2));
     expect(restored.pending!.readAt!.toUtc(), restored.readAt.toUtc());
+    pending['readAt'] = '2026-12-07T02:00:00Z';
+    expect(RecoveryCapture.fromJson(wire).canSave, isTrue);
   });
 
   test('KILL does not wait for ten-second NFC close and stale discovery cannot publish', () async {

@@ -97,7 +97,10 @@ class RecoveryCapture {
     if (snapshot == null && p?['usesSharedSnapshot'] == true) {
       throw const FormatException('Missing shared recovery snapshot');
     }
-    if (snapshot != null && CardSessionSnapshot.decode(snapshot) == null) {
+    final decoded = snapshot == null
+        ? null
+        : CardSessionSnapshot.decode(snapshot);
+    if (snapshot != null && decoded == null) {
       throw const FormatException('Invalid recovery snapshot');
     }
     final readAt = tryParseArchiveReadTime(json['readAt']);
@@ -129,6 +132,15 @@ class RecoveryCapture {
     if (captureTime == null) {
       throw const FormatException('Invalid recovery read time');
     }
+    // A pending entry is also the key used to find the matching wallet card.
+    // Keep the captured evidence, but never attach a conflicting entry to it.
+    final attempt = decoded?.extensions['captureAttemptId'];
+    final matchingPending =
+        pending != null &&
+            pending.readAt?.isAtSameMomentAs(captureTime) == true &&
+            (attempt == null || attempt == pending.pendingSaveId)
+        ? pending
+        : null;
     final disposition = CaptureSaveDisposition.values
         .where((value) => value.name == json['saveDisposition'])
         .firstOrNull;
@@ -151,11 +163,11 @@ class RecoveryCapture {
       summary: summary is Map ? Map<String, Object?>.from(summary) : const {},
       frames: frames,
       snapshotJson: snapshot,
-      pending: pending,
+      pending: matchingPending,
       canSave:
           json['canSave'] == true &&
           disposition == null &&
-          pending != null &&
+          matchingPending != null &&
           json['interrupted'] != true,
       interrupted: json['interrupted'] == true,
       saveDisposition: disposition,
