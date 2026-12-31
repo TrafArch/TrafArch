@@ -18,7 +18,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart'
-    show RenderAbstractViewport, RenderProxyBox, BoxHitTestResult;
+    show
+        RenderAbstractViewport,
+        RenderProxyBox,
+        BoxHitTestResult,
+        RenderWrap,
+        WrapParentData;
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;

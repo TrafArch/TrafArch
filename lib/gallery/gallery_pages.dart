@@ -951,12 +951,8 @@ extension _GalleryPages on _GalleryViewState {
     );
 
     final foreign = trip['foreign'] == true;
-    Widget foreignMark() => _chip('异地用卡', weight: FontWeight.w400);
-    Widget identity() => Wrap(
-      spacing: 8,
-      runSpacing: 6,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
+    Widget identity({Widget? inlineFare}) {
+      final transport = [
         _tripTransportIcon(trip),
         _text(
           facility?.modeLabel ??
@@ -968,6 +964,14 @@ extension _GalleryPages on _GalleryViewState {
           role: GalleryJourneyTypography.mode,
           color: stationInk,
         ),
+      ];
+      final foreignMark = foreign
+          ? _chip('异地用卡', weight: FontWeight.w400)
+          : null;
+      final badges = business
+          ? _BusinessMarks(foreignMark: foreignMark)
+          : foreignMark;
+      final location = [
         if (city.isNotEmpty) ...[
           SizedBox(
             height: 14,
@@ -982,10 +986,32 @@ extension _GalleryPages on _GalleryViewState {
             color: business ? _BusinessInk.secondary : t.muted,
           ),
         ],
-        if (!business && foreign) foreignMark(),
-        if (dateRange != null) _caption('跨日', color: clockInk),
-      ],
-    );
+        ?badges,
+      ];
+      final crossDay = dateRange != null
+          ? _caption('跨日', color: clockInk)
+          : null;
+      Widget line(double spacing, List<Widget> labels) => Wrap(
+        spacing: spacing,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: labels,
+      );
+      if (!business) return line(8, [...transport, ...location, ?crossDay]);
+
+      // Keep the city with its badges when the header needs to wrap.
+      return LayoutBuilder(
+        builder: (_, bounds) {
+          final gap = bounds.maxWidth < 320 ? 4.0 : 8.0;
+          final labels = [line(gap, transport), line(gap, location), ?crossDay];
+          if (inlineFare == null) return line(gap, labels);
+          return _BusinessFareLine(
+            spacing: gap,
+            children: [...labels, inlineFare],
+          );
+        },
+      );
+    }
 
     Widget fare() {
       if (entryOnly) return _mutedLabel(summary);
@@ -1027,9 +1053,8 @@ extension _GalleryPages on _GalleryViewState {
         key: ValueKey(summaryOnly ? 'trip-vip-summary' : 'trip-vip-ticket'),
         highContrast: t.highContrast,
         onTap: summaryOnly ? null : openTrip,
-        heading: identity(),
-        foreignMark: foreign ? foreignMark() : null,
-        fare: fare(),
+        heading: identity(inlineFare: foreign ? null : fare()),
+        fareBelow: foreign ? fare() : null,
         route: journeyPath(),
       );
       if (summaryOnly) return ticket;

@@ -6328,6 +6328,50 @@ void main() {
     return GlobalKey();
   }
 
+  void checkBusinessHeader(
+    WidgetTester tester,
+    Finder ticket, {
+    bool foreign = false,
+    bool largeText = false,
+  }) {
+    Finder inside(Finder item) => find.descendant(of: ticket, matching: item);
+    final city = inside(find.text('北京'));
+    final seat = inside(find.text('商务座'));
+    final plane = inside(find.byIcon(Icons.flight_takeoff_rounded));
+    final away = inside(find.text('异地用卡'));
+    final fare = inside(find.textContaining('50.00'));
+    expect(seat, findsOneWidget);
+    expect(away, foreign ? findsOneWidget : findsNothing);
+    expect(
+      tester.getTopLeft(plane).dx - tester.getTopRight(city).dx,
+      inInclusiveRange(7, 16),
+    );
+    final onSeatRow = closeTo(tester.getCenter(seat).dy, 1);
+    expect(tester.getCenter(city).dy, onSeatRow);
+    if (!largeText) {
+      expect(tester.getCenter(inside(find.text('轨道交通'))).dy, onSeatRow);
+    }
+    if (foreign) {
+      expect(tester.getCenter(away).dy, onSeatRow);
+      expect(tester.getTopRight(seat).dx, lessThan(tester.getTopLeft(away).dx));
+    }
+    expect(
+      tester.getTopRight(fare).dx,
+      closeTo(tester.getTopRight(ticket).dx - 15, 1),
+    );
+    // Ahem's full-width digits can require a separate row on small cards.
+    final gap = tester.getTopLeft(fare).dx - tester.getTopRight(seat).dx - 7;
+    if (!foreign && gap >= 4) {
+      expect(tester.getCenter(fare).dy, onSeatRow);
+    } else {
+      expect(
+        tester.getTopLeft(fare).dy,
+        greaterThan(tester.getBottomLeft(seat).dy),
+      );
+    }
+    expect(tester.takeException(), isNull);
+  }
+
   testWidgets('大兴机场线商务座黑金票在卡包、详情和年度列表沿用同笔扣款', (tester) async {
     final boundary = await prepareCapture(tester);
     final db = testDatabase();
@@ -6384,16 +6428,7 @@ void main() {
     expect(find.text('草桥'), findsOneWidget);
     expect(find.text('大兴机场'), findsOneWidget);
     await tester.ensureVisibleAndSettle(vip);
-    final seat = find.descendant(of: vip, matching: find.text('商务座'));
-    expect(find.text('异地用卡'), findsNothing);
-    expect(
-      tester.getCenter(seat).dy,
-      closeTo(tester.getCenter(find.text('轨道交通')).dy, 1),
-    );
-    expect(
-      tester.getTopRight(vip).dx - tester.getTopRight(seat).dx,
-      lessThan(30),
-    );
+    checkBusinessHeader(tester, vip);
     if (boundary != null) {
       await captureGalleryFrame(
         tester,
@@ -6404,7 +6439,9 @@ void main() {
     }
     await tester.tapAndSettle(find.text('草桥'));
     expect(c.overlay, GalleryOverlay.trip);
-    expect(find.byKey(const ValueKey('trip-vip-summary')), findsOneWidget);
+    final summary = find.byKey(const ValueKey('trip-vip-summary'));
+    expect(summary, findsOneWidget);
+    checkBusinessHeader(tester, summary);
     expect(find.textContaining('VIP'), findsNothing);
     expect(find.textContaining('50.00'), findsWidgets);
     if (boundary != null) {
@@ -6426,10 +6463,12 @@ void main() {
     await tester.tapKeyAndSettle(const ValueKey('annual-all-trips'));
     expect(vip, findsOneWidget);
     tester.view.physicalSize = const Size(360, 820);
+    await tester.pumpAndSettle();
+    checkBusinessHeader(tester, vip);
     tester.platformDispatcher.textScaleFactorTestValue = 1.8;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await tester.pumpAndSettle();
-    expect(find.text('商务座'), findsOneWidget);
+    checkBusinessHeader(tester, vip, largeText: true);
     expect(tester.takeException(), isNull);
     await _unmount(tester);
   });
@@ -6479,42 +6518,7 @@ void main() {
       if (line == '大兴机场线' && expected) {
         await _navigate(tester, 'trips');
         final ticket = find.byKey(const ValueKey('trip-vip-ticket'));
-        void checkMarks({bool firstRow = true}) {
-          final seat = find.descendant(of: ticket, matching: find.text('商务座'));
-          final foreign = find.descendant(
-            of: ticket,
-            matching: find.text('异地用卡'),
-          );
-          expect(seat, findsOneWidget);
-          expect(foreign, findsOneWidget);
-          if (firstRow) {
-            for (final label in ['轨道交通', '北京']) {
-              final title = find.descendant(
-                of: ticket,
-                matching: find.text(label),
-              );
-              expect(
-                tester.getCenter(seat).dy,
-                closeTo(tester.getCenter(title).dy, 1),
-              );
-            }
-          }
-          expect(
-            tester.getCenter(seat).dy,
-            closeTo(tester.getCenter(foreign).dy, 1),
-          );
-          expect(
-            tester.getTopRight(seat).dx,
-            lessThan(tester.getTopLeft(foreign).dx),
-          );
-          expect(
-            tester.getTopRight(ticket).dx - tester.getTopRight(foreign).dx,
-            lessThan(34),
-          );
-          expect(tester.takeException(), isNull);
-        }
-
-        checkMarks();
+        checkBusinessHeader(tester, ticket, foreign: true);
         if (boundary != null) {
           await captureGalleryFrame(
             tester,
@@ -6525,11 +6529,11 @@ void main() {
         }
         tester.view.physicalSize = const Size(360, 820);
         await tester.pumpAndSettle();
-        checkMarks();
+        checkBusinessHeader(tester, ticket, foreign: true);
         tester.platformDispatcher.textScaleFactorTestValue = 1.8;
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         await tester.pumpAndSettle();
-        checkMarks(firstRow: false);
+        checkBusinessHeader(tester, ticket, foreign: true, largeText: true);
         tester.platformDispatcher.clearTextScaleFactorTestValue();
         tester.view.physicalSize = const Size(412, 892);
         await tester.pumpAndSettle();

@@ -117,6 +117,11 @@ void main() {
     expect(tester.getCenter(mode).dy, closeTo(tester.getCenter(mark).dy, 1));
     final seat = find.text('商务座');
     final foreign = find.text('异地用卡');
+    final plane = find.byIcon(Icons.flight_takeoff_rounded);
+    expect(
+      tester.getTopLeft(plane).dx - tester.getTopRight(find.text('北京')).dx,
+      inInclusiveRange(7, 16),
+    );
     expect(tester.getCenter(seat).dy, closeTo(tester.getCenter(mode).dy, 1));
     expect(tester.getCenter(seat).dy, closeTo(tester.getCenter(foreign).dy, 1));
     expect(
@@ -140,6 +145,22 @@ void main() {
     expect(
       tester.getTopRight(fare).dy,
       greaterThan(tester.getBottomRight(foreign).dy),
+    );
+    final start = tester.getTopLeft(plane);
+    controller.update(
+      () => controller.trips[0] = {...controller.trips.first, 'foreign': false},
+    );
+    await tester.pumpAndSettle();
+    expect(foreign, findsNothing);
+    expect(tester.getTopLeft(plane), start);
+    expect(tester.getCenter(fare).dy, closeTo(tester.getCenter(seat).dy, 1));
+    expect(
+      tester.getTopLeft(fare).dx,
+      greaterThan(tester.getTopRight(seat).dx),
+    );
+    expect(
+      tester.getTopRight(fare).dx,
+      closeTo(tester.getTopRight(ticket).dx - 15, 1),
     );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

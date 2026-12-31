@@ -16,49 +16,49 @@ abstract final class _BusinessInk {
   static const smoke = Color(0xFF36322B);
 }
 
+/// Wrap the fare like the other labels, then align only the fare to the
+/// trailing edge of its own row. The badges always stay next to the city.
+class _BusinessFareLine extends Wrap {
+  const _BusinessFareLine({required super.spacing, required super.children})
+    : super(runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center);
+
+  @override
+  RenderWrap createRenderObject(BuildContext context) {
+    final render = _RenderBusinessFareLine();
+    updateRenderObject(context, render);
+    return render;
+  }
+}
+
+class _RenderBusinessFareLine extends RenderWrap {
+  @override
+  void performLayout() {
+    super.performLayout();
+    final fare = lastChild;
+    if (fare == null) return;
+    final data = fare.parentData! as WrapParentData;
+    final x = textDirection == TextDirection.rtl
+        ? 0.0
+        : size.width - fare.size.width;
+    data.offset = Offset(x, data.offset.dy);
+  }
+}
+
 class _BusinessTicket extends StatelessWidget {
   const _BusinessTicket({
     required super.key,
     required this.heading,
-    required this.foreignMark,
-    required this.fare,
+    required this.fareBelow,
     required this.route,
     required this.highContrast,
     this.onTap,
   });
 
   final Widget heading;
-  final Widget? foreignMark;
-  final Widget fare;
+  final Widget? fareBelow;
   final Widget route;
   final bool highContrast;
   final VoidCallback? onTap;
-
-  // Keep both badges on the right as a single unit, even when larger type
-  // requires a second row.
-  Widget _heading() => OverflowBar(
-    spacing: 3,
-    overflowSpacing: 6,
-    alignment: MainAxisAlignment.spaceBetween,
-    overflowAlignment: OverflowBarAlignment.end,
-    children: [
-      heading,
-      FittedBox(
-        fit: BoxFit.scaleDown,
-        alignment: Alignment.centerRight,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const _BusinessSeatMark(),
-            if (foreignMark != null) ...[
-              const SizedBox(width: 6),
-              foreignMark!,
-            ],
-          ],
-        ),
-      ),
-    ],
-  );
 
   @override
   Widget build(BuildContext context) {
@@ -94,9 +94,11 @@ class _BusinessTicket extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _heading(),
-                    const SizedBox(height: 4),
-                    Align(alignment: Alignment.centerRight, child: fare),
+                    heading,
+                    if (fareBelow case final fare?) ...[
+                      const SizedBox(height: 4),
+                      Align(alignment: Alignment.centerRight, child: fare),
+                    ],
                     const SizedBox(height: 8),
                     route,
                   ],
@@ -108,6 +110,25 @@ class _BusinessTicket extends StatelessWidget {
       ),
     );
   }
+}
+
+class _BusinessMarks extends StatelessWidget {
+  const _BusinessMarks({required this.foreignMark});
+
+  final Widget? foreignMark;
+
+  @override
+  Widget build(BuildContext context) => FittedBox(
+    fit: BoxFit.scaleDown,
+    alignment: Alignment.centerLeft,
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const _BusinessSeatMark(),
+        if (foreignMark != null) ...[const SizedBox(width: 6), foreignMark!],
+      ],
+    ),
+  );
 }
 
 class _BusinessSeatMark extends StatelessWidget {
