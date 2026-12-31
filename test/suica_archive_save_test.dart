@@ -405,6 +405,92 @@ void main() {
     expect(preserved.retainedSummaries, unorderedEquals([retained, extended]));
   });
 
+  for (final local in [true, false]) {
+    test('旧备份中已有的保留摘要在${local ? '本地重读' : '再次合并'}后仍只计一次', () async {
+      final app = felicaArchiveApp(testDatabase());
+      await app.init();
+      final repo = app.cardRepository;
+      await _saveSuica(app, 100, 900, truncated: true);
+      final original = (await repo.exportDocuments()).single;
+      await _saveSuica(app, 200, 800, truncated: true);
+      await repo.importDocuments([original]);
+      final saved = (await repo.exportDocuments()).single;
+      final summary = Map.of(saved.retainedSummaries.single)
+        ..remove('sourceBatch')
+        ..['legacy'] = '0001';
+      final legacy = saved.copyWith(retainedSummaries: [summary]);
+      final id = saved.card.id;
+
+      Future<void> verify() async {
+        final doc = (await repo.exportDocuments()).single;
+        expect(doc.batches, hasLength(2));
+        final history = await ArchiveHistory(repo).load(id);
+        expect(projectArchiveRecords([history]).length, 2);
+        expect(ArchiveRecordCount.fromHistory(history).savedRecordCount, 2);
+        final retained = doc.retainedSummaries.singleWhere(
+          (s) => s['legacy'] == '0001',
+        );
+        expect(Map.of(retained)..remove('sourceBatch'), summary);
+      }
+
+      await repo.deleteCard(id);
+      await repo.importDocuments([legacy]);
+      await verify();
+      if (local) {
+        await _saveSuica(app, 300, 900, truncated: true);
+        await verify();
+        return;
+      }
+
+      await repo.deleteCard(id);
+      await repo.importDocuments([original]);
+      await _saveSuica(app, 400, 900, truncated: true);
+      final replay = (await repo.exportDocuments()).single;
+      for (final (first, next) in [(legacy, replay), (replay, legacy)]) {
+        await repo.deleteCard(id);
+        await repo.importDocuments([first]);
+        await repo.importDocuments([next]);
+        await verify();
+        await repo.importDocuments([legacy]);
+        await verify();
+      }
+      final batch = original.batches.single;
+      for (final uncertain in [
+        legacy.copyWith(
+          batches: [
+            ...legacy.batches,
+            batch.copyWith(id: 'independent', readAt: 101),
+          ],
+        ),
+        legacy.copyWith(
+          batches: [
+            for (final b in legacy.batches)
+              if (b.id != batch.id) b,
+          ],
+        ),
+        legacy.copyWith(
+          retainedSummaries: [
+            {
+              ...summary,
+              'sourceBatch': {'version': 2, 'unrecognized': '0012'},
+            },
+          ],
+        ),
+      ]) {
+        await repo.deleteCard(id);
+        await repo.importDocuments([uncertain]);
+        await repo.importDocuments([replay]);
+        final doc = (await repo.exportDocuments()).single;
+        expect(
+          doc.retainedSummaries.singleWhere((s) => s['legacy'] == '0001'),
+          uncertain.retainedSummaries.single,
+        );
+        final history = await ArchiveHistory(repo).load(id);
+        expect(projectArchiveRecords([history]).length, doc.batches.length + 1);
+      }
+    });
+  }
+
   test('交替读出和漏读相同余额时，来源重读不增加部分读取批次', () async {
     final app = felicaArchiveApp(testDatabase());
     await app.init();
