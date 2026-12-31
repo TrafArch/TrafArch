@@ -10391,6 +10391,62 @@ void main() {
     });
   }
 
+  testWidgets('核验卡片详情时撤回另一张卡的删除，保留已展开的卡面和分段', (tester) async {
+    const id = 'loading-card';
+    final gate = _BlockedArchiveRead(revisionOnly: true);
+    final db = _interceptedArchive(gate);
+    await tester.runAsync(
+      () => CardRepository(db).importDocuments([
+        _journeyCard(id, 22, numberSuffix: 458),
+        walletCard('other'),
+      ]),
+    );
+    final repo = (await _showGallery(tester, database: db)).repository;
+    await _awaitStoredView(tester, db, id);
+    tester.binding.handleMemoryPressure();
+    await _navigate(tester, 'cards');
+    final c = tester.gallery;
+    c.showOverlay(GalleryOverlay.delete, card: c.savedCards.last);
+    await tester.pumpAndSettle();
+    await tester.tapAndLoad(find.text('删除卡片'));
+    expect(c.savedCards.single.id, id);
+    gate.armed = true;
+    try {
+      await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
+      await tester.waitUntil(() => gate.entered.isCompleted, '等候本卡核验');
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.text('消费统计'));
+      await tester.pump();
+      expect(c.detailTab, 1);
+      await tester.tap(find.text('撤回'));
+      await tester.waitUntil(() => c.savedCards.length == 2, '另一张卡已撤回');
+      await tester.pump(const Duration(milliseconds: 400));
+      _expectKey(const ValueKey('detail-card-face-$id'));
+      expect(find.text('卡片信息'), findsOneWidget);
+      expect(find.byTooltip('导出本卡记录'), findsNothing);
+      expect(c.liveLedgers, isEmpty);
+      await tester.tap(find.text('卡片信息'));
+      await tester.pump();
+      expect(c.detailTab, 2);
+      await tester.runAsync(() => repo.renameCard(id, '目标卡新名称'));
+      await tester.waitUntil(
+        () => c.selectedCard.name == '目标卡新名称',
+        '目标卡索引已变化',
+      );
+      await tester.pump();
+      _expectKey(const ValueKey('detail-card-face-$id'), findsNothing);
+      expect(c.liveLedgers, isEmpty);
+    } finally {
+      gate.release.complete();
+      await _settleIo(tester);
+    }
+    expect(c.selectedCard.id, id);
+    expect(c.selectedCard.name, '目标卡新名称');
+    expect(c.detailTab, 2);
+    expect(find.byTooltip('导出本卡记录'), findsOneWidget);
+    await _unmount(tester);
+  });
+
   testWidgets('已取到本机投影时可直接选择消费统计，核验前不显示金额或导出', (tester) async {
     const id = 'pending-verification';
     final gate = _BlockedArchiveRead(revisionOnly: true);

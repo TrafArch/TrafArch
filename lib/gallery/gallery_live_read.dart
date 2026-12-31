@@ -111,7 +111,7 @@ class _GalleryLiveRead extends ChangeNotifier
   StreamSubscription<List<_LiveArchiveCard>>? _archiveSubscription;
   StreamSubscription<List<SavedCard>>? _walletSubscription;
   StreamSubscription<List<_WalletCardView>>? _detailSubscription;
-  List<GalleryCard> _walletCards = const [];
+  List<_WalletIndexCard> _walletCards = const [];
   late final Future<void> _walletOrderReady;
   Future<void> _walletOrderWrites = Future.value();
   List<String>? _pendingWalletOrder;
@@ -776,9 +776,18 @@ class _GalleryLiveRead extends ChangeNotifier
             }
             _walletLoading = false;
             _walletIssue = null;
-            _detailPreview = null;
+            // An undo for another card refreshes the whole wallet. Keep the
+            // tapped face and section picker until this card's check finishes.
+            if (_detailPreview case final preview?) {
+              final previous = _walletCards
+                  .where((card) => card.id == preview.id)
+                  .firstOrNull;
+              if (previous == null || !rows.any(previous.matchesIndexRow)) {
+                _detailPreview = null;
+              }
+            }
             if (_detailId == null) _lastDetail = null;
-            _walletCards = List<GalleryCard>.generate(
+            _walletCards = List<_WalletIndexCard>.generate(
               rows.length,
               (i) => _WalletIndexCard(rows[i]),
               growable: false,
@@ -2411,7 +2420,9 @@ List<GalleryRecord> _withCashPurchases(
 /// rows request their capture's balance interpretation and imported brands.
 class _WalletIndexCard extends GalleryCard {
   _WalletIndexCard(SavedCard row)
-    : _lastReadAt = row.lastReadAt,
+    : _fingerprint = row.cardFingerprint,
+      _updatedAt = row.updatedAt,
+      _lastReadAt = row.lastReadAt,
       super.live(
         id: row.id,
         saved: true,
@@ -2428,6 +2439,19 @@ class _WalletIndexCard extends GalleryCard {
         applications: const [],
         face: 'blue',
       );
+
+  final String _fingerprint;
+  final int _updatedAt;
+
+  bool matchesIndexRow(SavedCard row) =>
+      row.id == id &&
+      row.cardFingerprint == _fingerprint &&
+      row.updatedAt == _updatedAt &&
+      row.lastReadAt == _lastReadAt &&
+      row.displayName == name &&
+      (row.cityName ?? '未知') == city &&
+      cardTypeLabel(row.cardType) == type &&
+      (row.cardNumber ?? '未提供') == pan;
 
   // Keep only the raw index values. A mounted row or a direct preview is
   // the first consumer of these labels, even when the whole index refreshes.
