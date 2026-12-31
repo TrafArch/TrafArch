@@ -647,6 +647,25 @@ void main() {
       );
     }
   });
+  testWidgets('手势保护高度不变时底栏仍随系统导航区高度即时调整', (tester) async {
+    await mount(tester);
+    tester.view.systemGestureInsets = const FakeViewPadding(bottom: 40);
+    for (final docked in [false, true]) {
+      c.update(() => c.docked = docked);
+      for (final visual in [40.0, 16.0, 40.0]) {
+        tester.view.viewPadding = FakeViewPadding(bottom: visual);
+        tester.view.padding = FakeViewPadding(bottom: visual);
+        await tester.pumpAndSettle();
+        final bar = tester.getRect(find.byValueKey('nav-bar'));
+        final gap = visual == 40 ? (docked ? 8 : 18) : 0;
+        expect(bar.bottom, 892 - 40 - gap);
+        final list = tester.widget<ListView>(
+          find.byStorageKey('gallery-${c.generation}-home-inspect'),
+        );
+        expect((list.padding! as EdgeInsets).bottom, 892 - bar.top + 16);
+      }
+    }
+  });
   testWidgets('wallet aligns currency groups with a tight leading number gap', (
     tester,
   ) async {

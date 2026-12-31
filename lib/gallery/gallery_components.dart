@@ -984,6 +984,9 @@ extension _GalleryComponents on _GalleryViewState {
       docked: c.docked,
       tokens: t,
       media: MediaQuery.of(context),
+      // The normalized MediaQuery can stay identical when only the visual
+      // navigation inset changes inside a taller gesture region.
+      bottomSpace: _navLayout.bottomSpace,
       direction: Directionality.of(context),
     ),
     measure: _measureTextWidth,
