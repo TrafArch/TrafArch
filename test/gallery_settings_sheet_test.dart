@@ -52,6 +52,12 @@ void main() {
     await tester.tapAndSettle(find.text(label));
   }
 
+  test('版权署名使用途光软件，结束年份从 2027 起更新', () {
+    expect(AppInfo.copyrightForYear(2026), '© 2026-2027 途光软件');
+    expect(AppInfo.copyrightForYear(2027), '© 2026-2027 途光软件');
+    expect(AppInfo.copyrightForYear(2028), '© 2026-2028 途光软件');
+  });
+
   testWidgets('settings keeps the 2.3 information architecture inline', (
     tester,
   ) async {
@@ -97,13 +103,14 @@ void main() {
     for (final item in ['关于 TrafArch', '致谢', '开放源代码许可', '隐私政策', '贡献者']) {
       await reveal(item);
     }
-    await reveal(AppInfo.copyright);
+    final copyright = AppInfo.copyrightForYear(DateTime.now().year);
+    await reveal(copyright);
     const filingLabel = 'ICP备案号：闽ICP备2026045944号-2A';
     await reveal(filingLabel);
     final filing = find.text(filingLabel);
     expect(
       tester.getTopLeft(filing).dy,
-      greaterThan(tester.getBottomLeft(find.text(AppInfo.copyright)).dy),
+      greaterThan(tester.getBottomLeft(find.text(copyright)).dy),
     );
     await tester.tapAndSettle(filing);
     expect(links, ['https://beian.miit.gov.cn/']);

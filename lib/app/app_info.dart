@@ -10,5 +10,10 @@ class AppInfo {
   /// 关于页展示的构建号与 Android versionCode 保持同值。
   static String get displayBuildNumber => buildNumber;
 
-  static const String copyright = '© 2026 kajolno';
+  static String get copyright => copyrightForYear(DateTime.now().year);
+
+  static String copyrightForYear(int year) {
+    final endYear = year < 2027 ? 2027 : year;
+    return '© 2026-$endYear 途光软件';
+  }
 }
