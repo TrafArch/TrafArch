@@ -111,6 +111,43 @@ void main() {
     expect(app.scan.frames[3].transport, 'iso-dep');
   });
 
+  for (final code in ['NFC_STOPPED', 'STALE_SESSION']) {
+    for (final (first, same) in [
+      (NfcProbeRadio.nfcF, false),
+      (NfcProbeRadio.isoDep, false),
+      (NfcProbeRadio.nfcF, true),
+    ]) {
+      final start = same ? '同次双接口' : first.name;
+      test('全国通从 $start 读到 0117 时 $code，不再切换接口或复核', () async {
+        final radio = _Radio(first)
+          ..sameDiscovery = same
+          ..purseFailure = code;
+        final app = radio.app();
+        await app.scanOnceForGallery();
+
+        final fFirst = first == NfcProbeRadio.nfcF;
+        expect(radio.discoveries, [
+          if (!fFirst) NfcProbeRadio.isoDep,
+          NfcProbeRadio.nfcF,
+        ]);
+        expect(radio.activeId, isNull);
+        expect(radio.fCommands, [0, 12, 6]);
+        expect(app.transports, {fFirst ? 'nfc-f' : 'iso-dep'});
+        expect(app.currentOctopusResult, isNull);
+        if (fFirst) {
+          expect(app.scan.error, contains(code));
+          expect(app.scan.frames.last.errorCode, code);
+          expect(app.parsedCard, isNull);
+          expect(app.applications.single.appId, 'octopus');
+        } else {
+          expect(app.pendingCardSave?.balanceFen, 4205);
+          expect(app.snapshot.extensions.containsKey('felicaSystems'), isFalse);
+          expect(app.applications.first.confirmed, isFalse);
+        }
+      });
+    }
+  }
+
   test('先读 A 时 FeliCa 原始帧不继承 ISO-DEP AID 或目录', () async {
     final app = _Radio(NfcProbeRadio.isoDep).app();
     await app.settings.initialize();
@@ -552,6 +589,7 @@ class _Radio implements NfcProbeChannel {
   final fCommands = <int>[];
   List<int> systemReplyIdm = idm;
   int? lostAtFCommand;
+  String? purseFailure;
   bool failCompanion = false;
   bool tuPresent = true;
   bool crossBorder = true;
@@ -688,6 +726,9 @@ class _F implements SessionFelicaChannel {
     expect(radio.activeId, id);
     expect(radio.discoveries.last, NfcProbeRadio.nfcF);
     radio.fCommands.add(frame[1]);
+    if (radio.purseFailure case final code? when frame[1] == 6) {
+      throw PlatformException(code: code);
+    }
     if (frame[1] == radio.lostAtFCommand) {
       throw PlatformException(
         code: 'TRANSCEIVE_FAILED',
