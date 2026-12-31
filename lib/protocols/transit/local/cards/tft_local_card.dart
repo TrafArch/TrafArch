@@ -13,6 +13,8 @@ class TftLocalCard implements LocalWalletReader {
   final ApduExchange _apdu;
 
   static const String moduleName = '天府通';
+  static const firstPassYear = 1970;
+  static const lastPassYear = 2099;
 
   static const _mainFiles = [TripFile.metro, TripFile.suxinTx, TripFile.bus];
 
@@ -73,7 +75,7 @@ class TftLocalCard implements LocalWalletReader {
         final yearBytes = table.sublist(offset, offset + 2);
         if (!yearBytes.every(TUnionCodec.isBcdByte)) continue;
         final year = TUnionCodec.bcdToInt(yearBytes);
-        if (year < 1970 || year > 2099) continue;
+        if (year < firstPassYear || year > lastPassYear) continue;
         final key = '$year-${(i + 1).toString().padLeft(2, '0')}';
         months[key] = LocalHex.readBEInt(table.sublist(offset + 2, offset + 4));
       }
