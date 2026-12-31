@@ -300,6 +300,27 @@ void main() {
     );
   });
 
+  test('切换视觉库只清理旧包，保留前一版和摘要前缀相同的其他文件', () async {
+    final first = visualFixture(work);
+    final second = visualFixture(work, secondLine: true);
+    final third = visualFixture(work, cityName: '新城市');
+    await install(1, first);
+    final backup = File.fromUri(
+      cache.uri.resolve('${fixtureHash(first)}.backup.sqlite'),
+    );
+    await backup.writeAsString('保留副本');
+    await install(2, second);
+    await install(3, third);
+
+    File payload(Uint8List bytes) =>
+        File.fromUri(cache.uri.resolve('${fixtureHash(bytes)}.sqlite'));
+    expect(await payload(first).exists(), isFalse);
+    expect(await payload(second).exists(), isTrue);
+    expect((await openStore().load())?.revision, 3);
+    expect(await backup.exists(), isTrue);
+    expect(await backup.readAsString(), '保留副本');
+  });
+
   test('视觉库检查更新时核对已载入的下载原件，并保留本次仍可用的图标', () async {
     useSupportPath((_) async => work.path);
     final bytes = visualFixture(work);
