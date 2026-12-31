@@ -180,6 +180,7 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _closing = false;
   bool _disposed = false;
   bool openingQr = false;
+  bool _qrOpenInterrupted = false;
   bool _routesRestored = false;
   _ReadFailure? _error;
 
@@ -1915,17 +1916,8 @@ class _GalleryLiveRead extends ChangeNotifier
       app.settings.setDockedNavigation(value);
 
   Future<bool> openQr() async {
-    if (_disposed || openingQr || app.qrAcquiring) return true;
-    // The main route is shared by all tabs. A trip away and back to home
-    // while NFC closes must not resurrect the old navigation request.
-    var leftHome = false;
-    void checkHome() {
-      if (navigation.page != GalleryPage.home || navigation.overlay != null) {
-        leftHome = true;
-      }
-    }
-
-    navigation.addListener(checkHome);
+    if (_disposed || openingQr || app.qrAcquiring || !_homeVisible) return true;
+    _qrOpenInterrupted = false;
     openingQr = true;
     notifyListeners();
     try {
@@ -1934,12 +1926,11 @@ class _GalleryLiveRead extends ChangeNotifier
       } else if (!app.finishingReadLocally) {
         await cancel();
       }
-      if (_disposed || leftHome || !_hostVisible) return true;
+      if (_disposed || _qrOpenInterrupted || !_homeVisible) return true;
       if (app.nfcReleaseFailed) return false;
       navigation.navigate(GalleryPage.qr);
       return true;
     } finally {
-      navigation.removeListener(checkHome);
       openingQr = false;
       if (!_disposed) notifyListeners();
       _scheduleListening();
@@ -2034,6 +2025,7 @@ class _GalleryLiveRead extends ChangeNotifier
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground && openingQr) _qrOpenInterrupted = true;
     if (!_foreground && _guiding && _guideRetried) {
       _endGuide();
       _refreshReadUi();

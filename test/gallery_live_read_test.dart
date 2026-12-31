@@ -666,6 +666,53 @@ void main() {
       );
     }
 
+    for (final cover in ['弹窗', '锁屏']) {
+      for (final failed in [false, true]) {
+        testWidgets('扫码等 NFC 关闭时被$cover遮挡，恢复后不再执行旧请求 关闭失败=$failed', (
+          tester,
+        ) async {
+          final reader = _ForegroundReader();
+          final app = (await startForegroundRead(tester, reader)).app;
+          final first = reader.current;
+          final closing = reader.close = Completer<void>();
+          reader.closeFails = failed;
+          await tester.tapAndPump(find.byTooltip('扫码'));
+          expect(reader.closeRequests, [first]);
+          expect(tester.gallery.page, GalleryPage.home);
+          if (cover == '弹窗') {
+            coverHome(tester);
+            await tester.pumpFromStart(300);
+            expect(find.text('其他操作'), findsOneWidget);
+            await tester.binding.handlePopRoute();
+            await tester.pumpFromStart(300);
+          } else {
+            for (final state in [
+              AppLifecycleState.inactive,
+              AppLifecycleState.hidden,
+              AppLifecycleState.paused,
+              AppLifecycleState.hidden,
+              AppLifecycleState.inactive,
+              AppLifecycleState.resumed,
+            ]) {
+              tester.binding.handleAppLifecycleStateChanged(state);
+              await tester.pump();
+            }
+          }
+          closing.complete();
+          await tester.pumpAndSettle();
+          expect(app.nfcReleaseFailed, failed);
+          expect(tester.gallery.page, GalleryPage.home);
+          expect(find.text('NFC 尚未关闭，无法进入扫码。请重试。'), findsNothing);
+          expect(reader.armed, isFalse);
+          reader.closeFails = false;
+          await tester.tapAndSettle(find.byTooltip('扫码'));
+          expect(tester.gallery.page, GalleryPage.qr);
+          expect(reader.closeRequests, [first, if (failed) first]);
+          await _unmount(tester);
+        });
+      }
+    }
+
     for (final action in ['切页', '弹窗遮挡', '进入扫码页', '从相册导入']) {
       testWidgets('首页本地整理时$action，返回后仍可保存已读完的卡片', (tester) async {
         final reader = _ForegroundReader();

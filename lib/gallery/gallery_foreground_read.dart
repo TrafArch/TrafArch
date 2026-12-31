@@ -33,11 +33,14 @@ extension _ForegroundReading on _GalleryLiveRead {
       !busy &&
       _guiding;
 
-  bool get _homeRetryVisible =>
+  bool get _homeVisible =>
       _hostVisible &&
-      _foreground &&
       navigation.page == GalleryPage.home &&
-      navigation.overlay == null &&
+      navigation.overlay == null;
+
+  bool get _homeRetryVisible =>
+      _homeVisible &&
+      _foreground &&
       !_sensitive &&
       !_presentingUpdate &&
       app.nfcUnavailableMessage == null;
@@ -45,7 +48,11 @@ extension _ForegroundReading on _GalleryLiveRead {
   // Coalesce navigation, lifecycle and app notifications. In particular a
   // stop must settle before a resumed reader can claim a fresh session ID.
   void _scheduleListening() {
-    if (_disposed || !app.foregroundSupported) return;
+    if (_disposed) return;
+    // A root dialog can cover Home and disappear before NFC closes
+    // without changing the selected page or its overlays.
+    if (openingQr && !_homeVisible) _qrOpenInterrupted = true;
+    if (!app.foregroundSupported) return;
     // A retry can still be waiting for the old handle's close. Remember even
     // a brief trip away before coalescing navigation or lifecycle changes.
     if (_closing && !_homeRetryVisible) _guideRevision++;
