@@ -374,7 +374,18 @@ extension _GalleryPages on _GalleryViewState {
                     _gap(12),
                     _caption('Suica 履历仅含日期时不会补造进出站时刻。'),
                   ],
-                  if (!c.hasRead)
+                  if (trips.isEmpty && live?._tripRecordsPending == true)
+                    _ArchiveLoadFeedback(
+                      key: const ValueKey('pending-trip-records'),
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: _mutedLabel('正在整理行程', align: TextAlign.center),
+                        ),
+                      ),
+                    )
+                  else if (!c.hasRead)
                     _empty(
                       '尚未读取卡片',
                       '请先在首页读取一张交通卡',

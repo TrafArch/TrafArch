@@ -526,15 +526,25 @@ void main() {
       }
       expect((controller.source, controller.mode), (source, mode));
       final before = controller.trips;
-      await tester.runAsync(
-        () => app.setIncludeShanghaiOverdraft(!app.includeShanghaiOverdraft),
+      final writing = app.setIncludeShanghaiOverdraft(
+        !app.includeShanghaiOverdraft,
       );
+      await tester.pump();
+      expect(controller.trips, isEmpty);
+      expect(find.text('暂无本次读取结果'), findsNothing);
+      expect(find.text('请在首页重新读取卡片'), findsNothing);
+      expect(find.text('正在整理行程'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('正在整理行程'), findsOneWidget);
+      await writing;
       await tester.waitUntil(
         () =>
             !identical(controller.trips, before) &&
             controller.trips.length == 2,
         '原账本按新设置异步计算完成',
       );
+      await tester.pump();
+      expect(find.text('正在整理行程'), findsNothing);
       expect((controller.source, controller.mode), (source, mode));
       expect(app.recoveryFilters['gallery:trips'], [source, mode]);
       expect(controller.filteredTrips, isNotEmpty);
@@ -2981,7 +2991,11 @@ void main() {
     testWidgets('冷启动等完整流水再核对仅旧批次包含的充值筛选，保留卡包=$retained', (tester) async {
       _size(tester);
       final memory = _RecoveryMemory();
-      final fixture = _Fixture(memoryPlatform: memory);
+      final gate = _BlockedArchiveRead(fingerprintOnly: true);
+      final fixture = _Fixture(
+        memoryPlatform: memory,
+        database: _interceptedArchive(gate),
+      );
       final app = fixture.app;
       addTearDown(app.dispose);
       await tester.runAsync(app.init);
@@ -3025,7 +3039,18 @@ void main() {
       addTearDown(restored.dispose);
       await tester.runAsync(restored.init);
       expect(restored.recoveryFilters['gallery:trips']?.last, '充值');
-      await tester.mountAndSettle(GalleryApp(liveApp: restored));
+      gate.armed = true;
+      try {
+        await tester.mountAndSettle(GalleryApp(liveApp: restored));
+        await tester.waitUntil(() => gate.entered.isCompleted, '等候同卡历史');
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.gallery.mode, '充值');
+        expect(tester.gallery.filteredTrips, isEmpty);
+        expect(find.text('当前筛选下没有记录'), findsNothing);
+        expect(find.text('正在整理行程'), findsOneWidget);
+      } finally {
+        gate.release.complete();
+      }
       final controller = tester.gallery;
       expect(controller.page, GalleryPage.trips);
       await tester.waitUntil(
@@ -3033,6 +3058,8 @@ void main() {
             retained ? controller.trips.length == 2 : controller.mode == '全部方式',
         '卡包加载后核对筛选',
       );
+      await tester.pump();
+      expect(find.text('正在整理行程'), findsNothing);
       expect(controller.mode, retained ? '充值' : '全部方式');
       expect(
         controller.filteredTrips.single['kind'],

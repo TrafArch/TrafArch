@@ -572,6 +572,9 @@ class _GalleryLiveRead extends ChangeNotifier
       _archiveIssue == null &&
       (_watchedFingerprint != null || _watchedCuFingerprints.isNotEmpty);
 
+  // Both filter validation and empty-state messages require the full ledger.
+  bool get _tripRecordsPending => _awaitingRecoveryArchive || _preparingLedger;
+
   void _archiveChanged(List<_LiveArchiveCard> archive, bool includeOverdraft) {
     final validateFilters = _awaitingRecoveryArchive;
     _receivedReadArchive = true;
@@ -1138,7 +1141,7 @@ class _GalleryLiveRead extends ChangeNotifier
       _syncedFresh = _freshCurrent;
       // A background projection temporarily hides the ledger. Validate the
       // choice against the completed records, not that empty interval.
-      if (!_awaitingRecoveryArchive && !_preparingLedger) {
+      if (!_tripRecordsPending) {
         if (!sources.contains(navigation.source)) {
           navigation.source = '全部来源';
         }
