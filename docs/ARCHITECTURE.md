@@ -664,6 +664,8 @@ CU 在 v3 快照扩展 `cuProjection` 中保存独立记录与捕获时的匹配
 
 ## CDN 更新契约
 
+Android 的 `UpdateChannelResolver` 在启动与设置页共用一次本机签名查询。只有原生 `direct` 且 `trusted` 才能请求以下应用更新源、恢复任务或执行 APK 操作。`googlePlay` 只允许用户手动打开商店详情页，不受空清单配置影响；未知签名及读取失败均不访问更新源。资料更新独立执行，应用检查跳过或失败仍结束等待。原生层在打开商店和执行安装操作前独立复核签名。
+
 `AppDependencies` 为 Android 默认配置 [CNB latest.json](https://cnb.cool/TrafArch/TrafArch/-/releases/latest/download/latest.json)，向根 `UpdatePrompt` 与设置页注入同一个 `UpdateController`。协议确认后的主界面首帧领取进程内唯一一次自动检查机会。手动刷新复用未完成的请求，完成后再次点击会重新检查。只用系统实装版本码比较，版本名用于展示。打包、构建号预留与 `AppInfo` 同步规则不变。
 
 `CnbRelease` 验证完整 v1 元数据并按系统 ABI 顺序推荐安装包。`CnbTransport` 仅对 CNB 官方源及资产域逐跳验证 HTTPS。用户确认后由 `BackgroundApkDownload` 在独立 isolate 内下载锁定标签的单个文件并流式计算摘要。Android 通道复核私有缓存、签名和身份，通过 `FileProvider` 和隐式 `ACTION_VIEW` 把单个 APK 交给系统选择的安装器。只有外部安装器无法打开或明确失败且用户选择备用安装时，才检查来源授权并通过 `PackageInstaller` 提交可恢复的会话。下载进度只通知弹窗和相关设置行。弹窗让读卡、扫码、恢复与导入导出优先，安装前等待已接手的写入并核对待保存记录。详细边界与验收见 [Android 应用内更新](ANDROID_UPDATES.md)。

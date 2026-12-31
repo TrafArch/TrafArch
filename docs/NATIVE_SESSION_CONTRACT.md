@@ -516,7 +516,8 @@ and replies run on the main thread.
 | Method | Input | Result |
 | --- | --- | --- |
 | `claimColdStart` | none | A process-wide Boolean claim for one automatic check after consent. The first claim also prunes old private files. |
-| `device` | none | Installed `version`, `build`, `sdk`, ordered `abis` and a `trusted` certificate check. |
+| `device` | none | Installed `version`, `build`, `sdk`, ordered `abis`, `distributionChannel` (`direct`, `googlePlay`, `unknown`) and `trusted` (direct APK updates only). |
+| `openPlayStoreDetails` | none | Foreground Play builds only. Opens the fixed TrafArch listing, returning `store`, `web` or `unavailable`. No APK fallback. |
 | `prepare` | target | Native-owned staging path inside the update cache. Only Dart appends `.part` while streaming. |
 | `inspect` | target | Returns true after verifying and promoting the staged APK. |
 | `cancelDownload` | none | Releases the channel's own unverified attempt. |

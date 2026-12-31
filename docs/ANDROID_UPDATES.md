@@ -2,7 +2,15 @@
 
 [返回架构](ARCHITECTURE.md#cdn-更新契约) · [清单字段与发布流程](CNB.md#应用更新清单-latestjson) · [原生通道](NATIVE_SESSION_CONTRACT.md#android-app-updates)
 
-## 用户流程
+## 签名分流
+
+只按已安装的 `com.kajolno.TrafArch` 当前证书 SHA-256 完整匹配 [UpdatePolicy](../android/app/src/main/kotlin/com/kajolno/TrafArch/updates/UpdatePolicy.kt)。开发者原签名同时是上传密钥，不是 Play 分发证书。三枚 Play 证书分别作为唯一当前签名时均进入商店分支。未知签名、未确认的多签名组合或读取失败不执行 APK 更新，读取失败可手动重试。签名轮换时需先核实并登记新证书，不能仅凭历史命中放行。
+
+Play 版不访问应用清单、不恢复安装。用户点击「检查更新」后定向打开 `com.android.vending` 中的 TrafArch 详情页，启动失败尝试 [HTTPS 详情页](https://play.google.com/store/apps/details?id=com.kajolno.TrafArch)，均不可用时只提示失败。商店负责判断可用版本。交通资料不受影响。
+
+标准 `bundleRelease` 等 AAB 任务使用 Play 清单覆盖层移除 `REQUEST_INSTALL_PACKAGES`、`UpdateFileProvider` 和 `InstallStatusReceiver`。独立 APK 与 AAB 分开调用 Gradle，清单选择不参与运行时判断。上架前复核最终 AAB 清单，通过 Play 测试轨道实测新旧证书以及补充证书的实际返回形式、商店跳转和返回行为。
+
+## 独立发行版用户流程
 
 1. 用户同意协议后首次进入正式界面。每个 Android 进程在首帧后检查一次。切换应用、返回设置、重建 Activity 或 Flutter 界面均不增加自动请求。同一构建号或本机较新时静默，网络异常不影响读取。
 2. 在「设置 → 关于 TrafArch」应用信息下方的首行点击「检查更新」。若有请求正在进行，两种入口共用该请求。手动检查可以重试。同一版本时，顶部提示滑入，整条主题底色从右向左倒计时 5 秒，结束后向上收起，也可点按右侧关闭按钮提前收起。本机更高时说明当前版本高于公开发布版本。失败时提示原因并可打开内置 CNB 发布页。
@@ -24,7 +32,7 @@
 
 ## 数据来源与边界
 
-- 在 Android 上省略 `UPDATE_MANIFEST_URL` 时使用[官方清单](https://cnb.cool/TrafArch/TrafArch/-/releases/latest/download/latest.json)。显式传空关闭入口。其他自定义源保留旧版检查和外部下载方式。TU/CU 更新器独立运行。
+- 独立版省略 `UPDATE_MANIFEST_URL` 时使用[官方清单](https://cnb.cool/TrafArch/TrafArch/-/releases/latest/download/latest.json)。显式传空关闭独立版入口。其他自定义源保留旧版检查和外部下载方式。TU/CU 更新器独立运行。
 - 自定义源的自动提示与默认更新共用前台和业务空闲判断。等待期间保留清单结果，恢复时只展示一次，手动检查已打开同版弹窗时不再重复提示。
 - 等候展示期间再次成功检查自定义源时，较早的启动清单失效。展示前和等待前台监听释放后都核对最新结果。检查失败不替换最后一次可用清单。
 - 手动检查自定义源时，收到清单及准备打开弹窗时都核对前台状态与原设置页。读卡和启动恢复优先，忙碌时提示用户完成当前操作后重试。已离开设置或切至后台的检查不会在后台弹窗。

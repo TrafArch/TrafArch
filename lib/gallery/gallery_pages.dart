@@ -2111,24 +2111,34 @@ extension _GalleryPages on _GalleryViewState {
         builder: (context) => _panelRows([
           _aboutHero(live),
           const Divider(),
-          if (live != null && live.app.updates.isConfigured) ...[
-            UpdateCheckButton(
-              service: live.app.updates,
-              controller: live.app.appUpdate,
-              presenter: live.presentUpdate,
-              canPresent: () =>
-                  mounted && c.navigationStack.last.id == _entry.id,
-              onFeedback: (message, isError) => _toast(
-                message,
-                type: isError
-                    ? GalleryFeedbackType.error
-                    : message == latestVersionMessage
-                    ? GalleryFeedbackType.updateSuccess
-                    : GalleryFeedbackType.info,
+          if (live != null &&
+              (live.app.updates.isConfigured || live.app.updateChannel != null))
+            ListenableBuilder(
+              listenable: live.app.updateChannel ?? kAlwaysDismissedAnimation,
+              builder: (context, child) {
+                if (!live.app.updates.isConfigured &&
+                    live.app.updateChannel?.device?.canUpdateApk == true) {
+                  return const SizedBox.shrink();
+                }
+                return Column(children: [child!, const Divider()]);
+              },
+              child: UpdateCheckButton(
+                service: live.app.updates,
+                resolver: live.app.updateChannel,
+                controller: live.app.appUpdate,
+                presenter: live.presentUpdate,
+                canPresent: () =>
+                    mounted && c.navigationStack.last.id == _entry.id,
+                onFeedback: (message, isError) => _toast(
+                  message,
+                  type: isError
+                      ? GalleryFeedbackType.error
+                      : message == latestVersionMessage
+                      ? GalleryFeedbackType.updateSuccess
+                      : GalleryFeedbackType.info,
+                ),
               ),
             ),
-            const Divider(),
-          ],
           if (live != null &&
               !kIsWeb &&
               defaultTargetPlatform == TargetPlatform.android) ...[
@@ -2339,11 +2349,30 @@ extension _GalleryPages on _GalleryViewState {
         ),
         _gap(4),
         ListenableBuilder(
-          listenable: live?.app.appUpdate ?? kAlwaysDismissedAnimation,
+          listenable:
+              live?.app.updateChannel ??
+              live?.app.appUpdate ??
+              kAlwaysDismissedAnimation,
           builder: (context, _) {
-            final installed = live?.app.appUpdate?.device;
-            return _caption(
+            final resolver = live?.app.updateChannel;
+            final installed = resolver == null
+                ? live?.app.appUpdate?.device
+                : resolver.device;
+            final version = _caption(
               '版本 ${installed?.version ?? AppInfo.version} (${installed?.build ?? AppInfo.displayBuildNumber})',
+            );
+            if (resolver == null || installed == null) return version;
+            return Column(
+              children: [
+                version,
+                _caption(
+                  installed.isGooglePlay
+                      ? 'Google Play 发行版'
+                      : installed.canUpdateApk
+                      ? '独立发行版'
+                      : '未识别发行渠道',
+                ),
+              ],
             );
           },
         ),

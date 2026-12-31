@@ -9,6 +9,7 @@ import 'package:flutter/painting.dart';
 import 'app_info.dart';
 import '../features/updates/cnb_release.dart';
 import '../features/updates/cnb_transport.dart';
+import '../features/updates/update_channel_resolver.dart';
 import '../features/updates/update_controller.dart';
 import '../features/updates/update_service.dart';
 import '../platform/updates/android_update_platform.dart';
@@ -79,6 +80,7 @@ class AppDependencies extends OwnedNotifier {
     LogExporter? logExporter,
     AppDatabase? database,
     UpdateService? updateService,
+    AndroidUpdatePlatform? updatePlatform,
     ReferenceStreamUpdate? updateReferenceStream,
     ArchiveDocumentStore? archiveDocumentStore,
     MemoryPlatform? memoryPlatform,
@@ -94,10 +96,15 @@ class AppDependencies extends OwnedNotifier {
                 )
               : const String.fromEnvironment('UPDATE_MANIFEST_URL'),
         );
+    final platform = updatePlatform ?? AndroidUpdatePlatform();
+    updateChannel = Platform.isAndroid || updatePlatform != null
+        ? UpdateChannelResolver(platform)
+        : null;
     appUpdate = updates.manifestUrl == CnbRelease.latest
         ? UpdateController(
             service: updates,
-            platform: AndroidUpdatePlatform(),
+            platform: platform,
+            resolver: updateChannel,
             beforeInstall: _ensureInstallSafe,
           )
         : null;
@@ -188,6 +195,7 @@ class AppDependencies extends OwnedNotifier {
     );
   }
   late final UpdateService updates;
+  late final UpdateChannelResolver? updateChannel;
   late final UpdateController? appUpdate;
   late final SettingsController settings;
   late final ReferenceDataController references;
@@ -1259,6 +1267,7 @@ class AppDependencies extends OwnedNotifier {
   @override
   void dispose() {
     appUpdate?.dispose();
+    updateChannel?.dispose();
     referenceUpdates.dispose();
     unawaited(_nfcAdapterSubscription.cancel());
     if (_ownsRecoveryStore) _memory.dispose();

@@ -545,6 +545,7 @@ class _GalleryAppState extends State<GalleryApp> {
               home: updates != null && claimStartupUpdate != null
                   ? UpdatePrompt(
                       service: updates,
+                      resolver: widget.liveApp?.updateChannel,
                       controller: widget.liveApp?.appUpdate,
                       readiness: Listenable.merge([
                         c,
