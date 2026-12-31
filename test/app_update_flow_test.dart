@@ -373,6 +373,52 @@ void main() {
     });
   }
 
+  testWidgets('手动补查期间退出设置，启动弹窗等补查结束再展示校正结果', (tester) async {
+    installed = 2338;
+    final idle = ValueNotifier(false);
+    var tu = 0;
+    var cu = 0;
+    final updates = ReferenceUpdateCoordinator((stream) async {
+      if (stream == ReferenceUpdateStream.tu && ++tu == 1) {
+        return VisualUpdateResult.updated;
+      }
+      if (stream == ReferenceUpdateStream.cu && ++cu <= 2) {
+        throw const VisualUpdateException(
+          VisualUpdateFailure.gateway,
+          stage: ReferenceRequestStage.manifest,
+          gateway: ReferenceGatewayException('temporary', statusCode: 502),
+        );
+      }
+      return VisualUpdateResult.upToDate;
+    });
+    addTearDown(idle.dispose);
+    addTearDown(updates.dispose);
+    await tester.pumpWidget(app(idle: idle, references: updates));
+    await updates.checkAtStartup();
+    await tester.pumpAndSettle();
+    expect(updates.pendingAutomaticReport, isNotNull);
+
+    final owner = Object();
+    updates.beginManualPresentation(owner);
+    final manual = updates.checkManually();
+    await tester.pump();
+    expect(updates.retrying, isTrue);
+    updates.endManualPresentation(owner);
+    idle.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('交通资料已更新'), findsNothing);
+
+    await tester.pump(const Duration(seconds: 1));
+    await manual;
+    await tester.pumpAndSettle();
+    expect(cu, 3);
+    expect(find.text('本次已自动更新 1 项资料。'), findsOneWidget);
+    expect(find.textContaining('CU未更新'), findsNothing);
+    await tester.tapAndSettle(find.text('知道了'));
+    expect(updates.pendingAutomaticReport, isNull);
+  });
+
   testWidgets('资料没有成功启用时只完成检查，不弹结果', (tester) async {
     installed = 2338;
     final updates = ReferenceUpdateCoordinator((stream) async {
@@ -387,6 +433,118 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('交通资料已更新'), findsNothing);
     expect(find.text('发现新版本'), findsNothing);
+  });
+
+  testWidgets('手动复查在旧展示器退出期间完成，延期的资料弹窗仍只出现一次', (tester) async {
+    installed = 2338;
+    var startup = true;
+    final updates = ReferenceUpdateCoordinator((stream) async {
+      if (startup && stream == ReferenceUpdateStream.tu) {
+        return VisualUpdateResult.updated;
+      }
+      if (startup && stream == ReferenceUpdateStream.cu) {
+        throw const VisualUpdateException(VisualUpdateFailure.gateway);
+      }
+      return VisualUpdateResult.upToDate;
+    });
+    addTearDown(updates.dispose);
+    final beforeShow = Completer<void>();
+    final afterShow = Completer<void>();
+    var presentations = 0;
+    await tester.pumpWidget(
+      app(
+        references: updates,
+        presenter: (show) async {
+          presentations++;
+          await beforeShow.future;
+          await show();
+          await afterShow.future;
+          return true;
+        },
+      ),
+    );
+    await updates.checkAtStartup();
+    await tester.pumpAndSettle();
+    expect(presentations, 1);
+    final owner = Object();
+    updates.beginManualPresentation(owner);
+    beforeShow.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('交通资料已更新'), findsNothing);
+    startup = false;
+    final report = await updates.checkManually();
+    updates.endManualPresentation(owner, displayed: report);
+    await tester.pumpAndSettle();
+    expect(updates.pendingAutomaticReport, isNotNull);
+    afterShow.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('本次已自动更新 1 项资料。'), findsOneWidget);
+    expect(find.textContaining('CU未更新'), findsNothing);
+    await tester.tapAndSettle(find.text('知道了'));
+    expect(presentations, 2);
+    expect(updates.pendingAutomaticReport, isNull);
+  });
+
+  testWidgets('展示器拒绝资料弹窗时不会以重排为由逐帧重试', (tester) async {
+    installed = 2338;
+    final updates = ReferenceUpdateCoordinator(
+      (_) async => VisualUpdateResult.updated,
+    );
+    addTearDown(updates.dispose);
+    var calls = 0;
+    await tester.pumpWidget(
+      app(
+        references: updates,
+        presenter: (_) async {
+          calls++;
+          return false;
+        },
+      ),
+    );
+    await updates.checkAtStartup();
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(calls, 1);
+    expect(updates.pendingAutomaticReport, isNotNull);
+  });
+
+  testWidgets('资料弹窗展示时转忙，展示器退出后不会反复申请同一份报告', (tester) async {
+    installed = 2338;
+    final idle = ValueNotifier(true);
+    final updates = ReferenceUpdateCoordinator(
+      (_) async => VisualUpdateResult.updated,
+    );
+    addTearDown(idle.dispose);
+    addTearDown(updates.dispose);
+    var block = true;
+    var attempts = 0;
+    await tester.pumpWidget(
+      app(
+        idle: idle,
+        references: updates,
+        presenter: (show) async {
+          attempts++;
+          if (block) idle.value = false;
+          await show();
+          idle.value = true;
+          return !block;
+        },
+      ),
+    );
+    await updates.checkAtStartup();
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(attempts, 1);
+    expect(updates.pendingAutomaticReport, isNotNull);
+    block = false;
+    idle.value = false;
+    idle.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('本次已自动更新 4 项资料。'), findsOneWidget);
+    await tester.tapAndSettle(find.text('知道了'));
+    expect(attempts, 2);
   });
 
   for (final recorded in ['confirm', 'lost']) {

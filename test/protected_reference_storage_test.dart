@@ -724,6 +724,55 @@ void main() {
     expect(controller.knowledge, same(loaded));
   });
 
+  for (final restoreAt in [2, 3, 4]) {
+    test('汇总失败项时第 $restoreAt 次读取恢复两个站点库，提示与实际查询结果一致', () async {
+      await installPair(rootBundle);
+      var blocked = true;
+      setSupportPath((_) async {
+        if (blocked) throw PlatformException(code: 'TEMPORARILY_UNAVAILABLE');
+        return support.path;
+      });
+      final controller = testReferences();
+      final production = ReferenceUpdateCoordinator.production(controller);
+      addTearDown(production.dispose);
+      final calls = <String>[];
+      var probes = 0;
+      final updates = ReferenceUpdateCoordinator.withDetails(
+        (stream) async {
+          calls.add(stream.wireName);
+          if (stream == ReferenceUpdateStream.tu ||
+              stream == ReferenceUpdateStream.cu) {
+            throw const VisualUpdateException(VisualUpdateFailure.gateway);
+          }
+          return (
+            result: VisualUpdateResult.upToDate,
+            revision: 1,
+            releaseNotes: null,
+          );
+        },
+        prepare: production.prepare,
+        loadedStationRevision: production.loadedStationRevision,
+        readCache: (stream) {
+          if (++probes == restoreAt) blocked = false;
+          return production.readCache!(stream);
+        },
+      );
+      addTearDown(updates.dispose);
+      final report = await updates.checkManually();
+      expect(
+        controller.knowledge!.packagePaths.keys,
+        unorderedEquals(['TU', 'CU']),
+      );
+      expect(report.take(2).map((entry) => entry.available), [true, true]);
+      expect(
+        report.take(2).every((entry) => entry.message.contains('保留现有资料')),
+        isTrue,
+      );
+      expect(calls, ['tu', 'cu', 'visuals', 'bus-tu']);
+      expect(probes, lessThanOrEqualTo(4));
+    });
+  }
+
   void expectCuStation(GalleryKnowledgeIndex index) {
     final station = index.search('测试站')[GalleryKnowledgeKind.station]!.single;
     expect(station.city.system, 'CU');

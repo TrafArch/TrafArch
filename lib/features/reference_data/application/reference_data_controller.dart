@@ -163,6 +163,10 @@ class ReferenceDataController extends OwnedNotifier {
     );
   }
 
+  int? loadedStationRevision(String protocol) => disposed
+      ? null
+      : _updates.loadedStationRevision(protocol, _kb?.packageHashes[protocol]);
+
   Future<void> activateVisualReference(
     String protocol, {
     required int revision,

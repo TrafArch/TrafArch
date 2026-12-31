@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,10 +23,185 @@ void main() {
   Widget settings(
     ReferenceUpdateCoordinator updates, {
     GlobalKey<NavigatorState>? navigator,
+    ValueChanged<String>? copy,
   }) => MaterialApp(
     navigatorKey: navigator,
-    home: Scaffold(body: ReferenceUpdateTile(updates: updates)),
+    home: Scaffold(
+      body: ReferenceUpdateTile(updates: updates, onCopyDiagnostics: copy),
+    ),
   );
+
+  testWidgets('看过手动结果后重进只提供上次诊断，不重放旧结果也不额外联网', (tester) async {
+    final copied = <String>[];
+    var calls = 0;
+    final updates = ReferenceUpdateCoordinator((stream) async {
+      if (++calls == 1) {
+        throw const VisualUpdateException(
+          VisualUpdateFailure.gateway,
+          stage: ReferenceRequestStage.manifest,
+          gateway: ReferenceGatewayException('private', statusCode: 403),
+        );
+      }
+      return VisualUpdateResult.upToDate;
+    });
+    addTearDown(updates.dispose);
+    Future<void> reopen() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(settings(updates, copy: copied.add));
+      await tester.pumpAndSettle();
+    }
+
+    final title = find.text('检查交通资料更新');
+    await reopen();
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('403'), findsOneWidget);
+    expect(updates.pendingManualCheck, isNull);
+    final first = updates.diagnostics;
+    await reopen();
+    expect(find.textContaining('403'), findsNothing);
+    expect(copied, isEmpty);
+    await tester.tap(find.text('复制上次更新诊断'));
+    await tester.pumpAndSettle();
+    expect(copied, [first]);
+    expect(calls, 4);
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+    }
+    await reopen();
+    expect(find.textContaining('更新诊断'), findsNothing);
+    expect(updates.diagnostics, isNull);
+  });
+
+  testWidgets('本地准备失败不访问网络，设置页解释原因，下次检查可恢复', (tester) async {
+    var attempts = 0;
+    var requests = 0;
+    final updates = ReferenceUpdateCoordinator(
+      (_) async {
+        requests++;
+        return VisualUpdateResult.upToDate;
+      },
+      prepare: () async {
+        if (++attempts < 3) throw StateError('private/path');
+      },
+    );
+    addTearDown(updates.dispose);
+    await tester.pumpWidget(settings(updates, copy: (_) {}));
+    await updates.checkAtStartup();
+    await tester.pumpAndSettle();
+    expect(updates.pendingAutomaticReport, isNull);
+    expect(find.textContaining('更新诊断'), findsNothing);
+    final title = find.text('检查交通资料更新');
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(requests, 0);
+    expect(find.textContaining('本地资料准备失败'), findsOneWidget);
+    expect(find.textContaining('保留现有资料'), findsNothing);
+    expect(find.text('复制更新诊断'), findsOneWidget);
+    final diagnostics = updates.diagnostics!;
+    expect(diagnostics, isNot(contains('private')));
+    final last = jsonDecode(diagnostics)['rounds'].last;
+    expect(last['failures'].single['stage'], 'prepare');
+    expect(last['results']['tu']['available'], isNull);
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(requests, 4);
+    expect(find.textContaining('TU：已是最新'), findsOneWidget);
+  });
+
+  testWidgets('接续启动时显示当前项，退避期间重进仍补查一次并替换旧失败', (tester) async {
+    final cu = Completer<void>();
+    final calls = <String>[];
+    final updates = ReferenceUpdateCoordinator((stream) async {
+      calls.add(stream.wireName);
+      if (calls.length == 1) {
+        throw const VisualUpdateException(
+          VisualUpdateFailure.gateway,
+          stage: ReferenceRequestStage.manifest,
+          gateway: ReferenceGatewayException('private', statusCode: 502),
+        );
+      }
+      if (stream == ReferenceUpdateStream.cu) await cu.future;
+      return VisualUpdateResult.upToDate;
+    });
+    addTearDown(updates.dispose);
+    final startup = updates.checkAtStartup();
+    await tester.pumpWidget(settings(updates));
+    await tester.pump();
+    expect(calls, ['tu', 'cu']);
+    await tester.tap(find.text('检查交通资料更新'));
+    await tester.pump();
+    expect(find.text('正在接续启动检查 · CU…'), findsOneWidget);
+    cu.complete();
+    await tester.pump();
+    expect(find.text('正在补查 TU…'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(settings(updates));
+    await tester.pump();
+    expect(find.text('正在补查 TU…'), findsOneWidget);
+    await tester.pumpAndSettle();
+    await startup;
+    expect(calls, ['tu', 'cu', 'visuals', 'bus-tu', 'tu']);
+    expect(find.textContaining('TU：已是最新'), findsOneWidget);
+    expect(find.textContaining('502'), findsNothing);
+    final round = jsonDecode(updates.diagnostics!)['rounds'].single;
+    expect(round['source'], 'joinedStartup');
+    expect(round['manualAtUtc'], isNotNull);
+    expect(round['failures'].single['statusCode'], 502);
+    expect(round['results']['tu']['retries'], 1);
+    expect(updates.pendingManualCheck, isNull);
+    expect(updates.pendingAutomaticReport, isNull);
+  });
+
+  testWidgets('大字号下四项失败仍可滚动到诊断按钮，复制不会重新检查', (tester) async {
+    var calls = 0;
+    final copies = <String>[];
+    final updates = ReferenceUpdateCoordinator.withDetails((stream) async {
+      calls++;
+      throw const VisualUpdateException(
+        VisualUpdateFailure.gateway,
+        stage: ReferenceRequestStage.manifest,
+        gateway: ReferenceGatewayException('private', statusCode: 429),
+      );
+    }, readCache: (_) async => (revision: 0, sha256: null, available: false));
+    addTearDown(updates.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 360,
+              height: 420,
+              child: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+                child: ListView(
+                  children: [
+                    ReferenceUpdateTile(
+                      updates: updates,
+                      onCopyDiagnostics: copies.add,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('检查交通资料更新'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('公交库：'), findsOneWidget);
+    final copy = find.text('复制更新诊断');
+    await tester.ensureVisible(copy);
+    await tester.pumpAndSettle();
+    expect(copy.hitTestable(), findsOneWidget);
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(copies, hasLength(1));
+    expect(calls, 4);
+  });
 
   for (final finishAway in [false, true]) {
     testWidgets('手动检查交通资料离开再进入，延续同一轮进度和结果 离开时完成=$finishAway', (tester) async {

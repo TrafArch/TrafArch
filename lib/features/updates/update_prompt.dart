@@ -246,9 +246,9 @@ class _UpdatePromptState extends State<UpdatePrompt>
       _referenceScheduled = false;
       if (!_referenceReady) return;
       final coordinator = widget.referenceUpdates;
-      if (coordinator == null || coordinator.pendingAutomaticReport == null) {
-        return;
-      }
+      if (coordinator == null) return;
+      var observed = coordinator.pendingAutomaticReport;
+      if (observed == null) return;
       _referencePresenting = true;
       try {
         Future<void> present() async {
@@ -259,6 +259,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
           // A manual check can revise the pending report while the host
           // releases passive listening. Only show and acknowledge that revision.
           final report = coordinator.pendingAutomaticReport;
+          observed = report;
           if (report == null) return;
           final route = showGalleryDialog<void>(
             context: context,
@@ -272,6 +273,15 @@ class _UpdatePromptState extends State<UpdatePrompt>
         await _present(widget.presenter, present);
       } finally {
         _referencePresenting = false;
+        // A check can finish after present() returned but before its host
+        // released the presentation slot. Don't spin on a declined request.
+        if (mounted &&
+            !identical(
+              widget.referenceUpdates?.pendingAutomaticReport,
+              observed,
+            )) {
+          _scheduleReference();
+        }
       }
     });
     WidgetsBinding.instance.ensureVisualUpdate();
