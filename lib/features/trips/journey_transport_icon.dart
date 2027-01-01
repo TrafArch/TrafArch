@@ -42,6 +42,9 @@ class JourneyTransportIcon extends StatelessWidget {
       valueListenable: downloadedVisualChanges,
       builder: (context, _, _) => FutureBuilder<DownloadedVisualPack?>(
         future: loadDownloadedVisualPack(),
+        // A new transition subtree gets a waiting frame even for a completed
+        // future. Keep the already verified logo visible through that frame.
+        initialData: downloadedVisualSnapshot.value,
         builder: (context, snapshot) {
           final svg = snapshot.data?.systemSvg(city);
           return svg == null

@@ -162,6 +162,27 @@ void main() {
       tester.getTopRight(fare).dx,
       closeTo(tester.getTopRight(ticket).dx - 15, 1),
     );
+    // A new overlay subtree must use the verified logo on its first frame.
+    void expectFlyingLogo() {
+      final flight = find.byKey(const ValueKey('trip-flight-ticket'));
+      final flyingLogo = find.descendant(of: flight, matching: mark);
+      expect(flyingLogo, findsOneWidget);
+      expect(tester.widget<SvgPicture>(flyingLogo).key, original.key);
+      expect(
+        find.descendant(
+          of: flight,
+          matching: find.byIcon(Icons.train_outlined),
+        ),
+        findsNothing,
+      );
+    }
+
+    await tester.tapAndPump(ticket);
+    expectFlyingLogo();
+    await tester.pumpAndSettle();
+    await tester.previewBackSwipe(.4);
+    expectFlyingLogo();
+    await tester.commitBackSwipeAndSettle();
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
