@@ -1151,6 +1151,9 @@ extension _GalleryPages on _GalleryViewState {
           cityLabel: trip['city'] as String? ?? '',
           isCrossCity: trip['isCrossCity'] == true,
           size: 23,
+          logoFilter: business
+              ? const ColorFilter.mode(_BusinessInk.gold, BlendMode.srcIn)
+              : null,
           fallbackIcon: rail
               ? Icons.train_outlined
               : switch (facility) {

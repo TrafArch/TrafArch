@@ -95,6 +95,8 @@ void main() {
     expect(find.byType(JourneyTransportIcon), findsOneWidget);
     await tester.waitUntil(() => mark.evaluate().isNotEmpty, '普通票应显示北京地铁公司标志');
     final original = tester.widget<SvgPicture>(mark);
+    expect(original.colorFilter, isNull);
+    const goldLogo = ColorFilter.mode(Color(0xFFFFE1A1), BlendMode.srcIn);
     final foilMark = find.byKey(const ValueKey('business-foil-emblem'));
     expect(foilMark, findsNothing);
     final mode = find.text('轨道交通');
@@ -113,12 +115,14 @@ void main() {
     expect(premium.height, normal.height);
     await tester.waitUntil(() => mark.evaluate().isNotEmpty, '商务座应沿用北京地铁公司标志');
     final vip = tester.widget<SvgPicture>(mark);
+    expect(vip.colorFilter, goldLogo);
     expect(foilMark, findsOneWidget);
     final foilSvg = find.descendant(
       of: foilMark,
       matching: find.byType(SvgPicture),
     );
     expect(tester.widget<SvgPicture>(foilSvg).key, original.key);
+    expect(tester.widget<SvgPicture>(foilSvg).colorFilter, isNull);
     expect(
       tester.getCenter(foilMark).dx,
       greaterThan(tester.getCenter(mode).dx),
@@ -187,6 +191,7 @@ void main() {
       expect(find.descendant(of: flight, matching: foilMark), findsOneWidget);
       expect(flyingLogo, findsOneWidget);
       expect(tester.widget<SvgPicture>(flyingLogo).key, original.key);
+      expect(tester.widget<SvgPicture>(flyingLogo).colorFilter, goldLogo);
       expect(
         find.descendant(
           of: flight,
@@ -201,6 +206,8 @@ void main() {
     await tester.pumpTicketTransition();
     final summary = find.byKey(const ValueKey('trip-vip-summary'));
     expect(find.descendant(of: summary, matching: foilMark), findsOneWidget);
+    final detailLogo = find.descendant(of: summary, matching: mark);
+    expect(tester.widget<SvgPicture>(detailLogo).colorFilter, goldLogo);
     await tester.previewBackSwipe(.4);
     expectFlyingLogo();
     await sendBackGesture(tester, 'commitBackGesture');
@@ -216,6 +223,10 @@ void main() {
     await tester.pumpTicketTransition();
     expect(foilMark, findsNothing);
     expect(tester.widget<SvgPicture>(mark).key, original.key);
+    expect(tester.widget<SvgPicture>(mark).colorFilter, goldLogo);
+    controller.update(() => controller.trips[0] = rail);
+    await tester.pumpTicketTransition();
+    expect(tester.widget<SvgPicture>(mark).colorFilter, isNull);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

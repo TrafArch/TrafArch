@@ -14,6 +14,7 @@ class JourneyTransportIcon extends StatelessWidget {
     required this.cityLabel,
     required this.isCrossCity,
     this.size = 21,
+    this.logoFilter,
     this.fallbackIcon,
     this.fallbackColor,
   });
@@ -22,6 +23,7 @@ class JourneyTransportIcon extends StatelessWidget {
   final String? cityLabel;
   final bool isCrossCity;
   final double size;
+  final ColorFilter? logoFilter;
   final IconData? fallbackIcon;
   final Color? fallbackColor;
 
@@ -55,6 +57,7 @@ class JourneyTransportIcon extends StatelessWidget {
                 width: size,
                 height: size,
                 fit: BoxFit.contain,
+                colorFilter: logoFilter,
                 excludeFromSemantics: true,
                 placeholderBuilder: (_) => fallback,
                 errorBuilder: (_, _, _) => fallback,
