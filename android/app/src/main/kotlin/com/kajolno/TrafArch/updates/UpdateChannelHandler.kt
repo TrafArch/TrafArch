@@ -18,6 +18,7 @@ internal class UpdateChannelHandler(private val activity: Activity, messenger: B
     private val notifyStatus: () -> Unit = { channel.invokeMethod("installChanged", null) }
     @Volatile private var visibility = 0L
     private var stagedVisibility = -1L
+    private var playLaunchVisibility = -1L // Main thread only.
     private var external: Pair<Int, MethodChannel.Result>? = null // Main thread only.
     @Volatile var resumed = false
         set(value) {
@@ -49,22 +50,16 @@ internal class UpdateChannelHandler(private val activity: Activity, messenger: B
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method == "openSettings") {
-            if (!resumed) return result.error("foreground", null, null)
-            try {
-                activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${activity.packageName}")))
-                result.success(null)
-            } catch (_: Exception) {
-                result.error("settings", null, null)
-            }
-            return
-        }
-
         val requestedVisibility = visibility
         UpdateWork.queue.execute {
             if (disposed) return@execute
             try {
+                // Only identity lookup and cleanup of an in-flight operation
+                // may run without a verified distribution channel.
+                when (call.method) {
+                    "device", "cancelDownload", "cancelInstaller", "cancelInstall", "discard" -> Unit
+                    else -> installer.verifier.installed().distributionChannel.requireMethod(call.method)
+                }
                 val cache = installer.cache
                 fun target() = ApkTarget.parse(call.arguments)
                 fun sessionId() = call.arguments as? Int ?: throw UpdateRejected("session")
@@ -79,6 +74,10 @@ internal class UpdateChannelHandler(private val activity: Activity, messenger: B
                         claimed
                     }
                     "device" -> installer.verifier.device()
+                    "openSettings", "openPlayStoreDetails" -> {
+                        UpdateWork.main.post { launchDetails(call.method, requestedVisibility, result) }
+                        return@execute
+                    }
                     "prepare" -> {
                         if (installer.status()["state"] in listOf("confirm", "lost", "waiting")) {
                             throw UpdateRejected("busy")
@@ -167,6 +166,37 @@ internal class UpdateChannelHandler(private val activity: Activity, messenger: B
                 UpdateWork.main.post { if (!disposed) result.error(code, null, null) }
             }
         }
+    }
+
+    private fun launchDetails(method: String, expected: Long, result: MethodChannel.Result) {
+        if (disposed) return
+        if (!resumed || visibility != expected || activity.isFinishing || activity.isDestroyed) {
+            return result.error("foreground", null, null)
+        }
+        if (method == "openSettings") {
+            try {
+                activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${activity.packageName}")))
+                result.success(null)
+            } catch (_: Exception) {
+                result.error("settings", null, null)
+            }
+            return
+        }
+        if (playLaunchVisibility == expected) return result.error("busy", null, null)
+        val outcome = openPlayDetails { uri, packageName ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+            if (packageName != null) intent.setPackage(packageName)
+            else intent.addCategory(Intent.CATEGORY_BROWSABLE)
+            try {
+                activity.startActivity(intent)
+                true
+            } catch (_: RuntimeException) {
+                false
+            }
+        }
+        if (outcome != "unavailable") playLaunchVisibility = expected
+        result.success(outcome)
     }
 
     @Suppress("DEPRECATION")

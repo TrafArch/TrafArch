@@ -5,10 +5,15 @@ class AppInfo {
   static const String appName = 'TrafArch';
 
   static const String version = '2.0.2';
-  static const String buildNumber = '2306';
+  static const String buildNumber = '2307';
 
   /// 关于页展示的构建号与 Android versionCode 保持同值。
   static String get displayBuildNumber => buildNumber;
 
-  static const String copyright = '© 2026 kajolno';
+  static String get copyright => copyrightForYear(DateTime.now().year);
+
+  static String copyrightForYear(int year) {
+    final endYear = year < 2027 ? 2027 : year;
+    return '© 2026-$endYear 途光软件';
+  }
 }

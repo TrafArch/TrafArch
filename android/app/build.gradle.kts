@@ -52,13 +52,27 @@ val artifactTaskNames = buildModes.flatMap { mode ->
 }.toSet()
 val buildEntryTaskNames = artifactTaskNames + setOf("assemble", "build", "bundle") +
     buildModes.map { "install$it" }
-val isApplicationBuild = !gradle.startParameter.isDryRun &&
-    gradle.startParameter.taskNames.any {
-        val taskName = it.substringAfterLast(':')
-        val taskProject = it.substringBeforeLast(':', "")
-        (taskProject.isEmpty() || taskProject.removePrefix(":") == project.path.removePrefix(":")) &&
-            taskName in buildEntryTaskNames
+val requestedAppTasks = gradle.startParameter.taskNames.filter {
+    val taskProject = it.substringBeforeLast(':', "").removePrefix(":")
+    taskProject.isEmpty() || taskProject == project.path.removePrefix(":")
+}.map { it.substringAfterLast(':') }
+
+// APK and AAB share a merged manifest per variant. Only the packaging capability
+// differs here; the installed signing certificate alone determines update routing.
+val bundleTasks = buildModes.map { "bundle$it" } + "bundle"
+val bundleManifestTasks = buildModes.map { "processApplicationManifest${it}ForBundle" }
+val playManifest = requestedAppTasks.any { it in bundleTasks || it in bundleManifestTasks }
+check(!playManifest || requestedAppTasks.none { it in buildEntryTaskNames && it !in bundleTasks }) {
+    "Build APK and Play bundle in separate Gradle invocations (different installer permissions)."
+}
+// Never silently ship the APK manifest through an abbreviated or indirect bundle task.
+if (!playManifest) {
+    val bundlePackagingTasks = buildModes.map { "package${it}Bundle" }
+    tasks.matching { it.name in bundlePackagingTasks }.configureEach {
+        doFirst { error("Request bundleRelease (or the full bundle task name) directly for the Play manifest.") }
     }
+}
+val isApplicationBuild = !gradle.startParameter.isDryRun && requestedAppTasks.any { it in buildEntryTaskNames }
 if (isApplicationBuild) {
     // 每次打包必须重新读取源码版本并同步 Dart 信息，不复用配置缓存中的旧版本。
     tasks.matching { it.name in artifactTaskNames }.configureEach {
@@ -207,6 +221,9 @@ android {
 }
 
 androidComponents.onVariants { variant ->
+    if (playManifest) {
+        variant.sources.manifests.addStaticManifestFile("src/play/AndroidManifest.xml")
+    }
     // Use the same debuggable bit as AGP, including Flutter's profile variant.
     val flags = if (variant.debuggable) "debuggable" else "nonDebuggable"
     checkNotNull(variant.sources.java).addStaticSourceDirectory("src/$flags/java")

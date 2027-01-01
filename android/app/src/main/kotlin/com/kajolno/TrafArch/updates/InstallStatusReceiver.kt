@@ -27,6 +27,7 @@ class InstallStatusReceiver : BroadcastReceiver() {
 
     @Suppress("DEPRECATION")
     private fun accept(context: Context, intent: Intent) {
+        if (ApkVerifier(context).installed().distributionChannel != DistributionChannel.DIRECT) return
         val record = InstallRecord.load(context) ?: return
         val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE)

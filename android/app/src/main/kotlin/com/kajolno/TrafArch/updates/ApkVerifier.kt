@@ -30,15 +30,22 @@ internal class ApkVerifier(private val context: Context) {
             else pm.getPackageArchiveInfo(apk.path, flags)
         } ?: throw UpdateRejected("invalid")
         val app = info.applicationInfo ?: throw UpdateRejected("invalid")
-        val signer = if (sdk >= 28) {
-            val signing = info.signingInfo ?: throw UpdateRejected("certificate_unavailable")
-            currentSigner(signing.hasMultipleSigners(), signing.apkContentsSigners) {
-                signing.signingCertificateHistory
+        val signer = try {
+            if (sdk >= 28) {
+                val signing = info.signingInfo ?: throw UpdateRejected("certificate_unavailable")
+                currentSigner(signing.hasMultipleSigners(), signing.apkContentsSigners) {
+                    signing.signingCertificateHistory
+                }
+            } else {
+                currentSigner(false, info.signatures) { null }
             }
-        } else {
-            currentSigner(false, info.signatures) { null }
+        } catch (error: UpdateRejected) {
+            // Report unsupported installed identities as unknown, not as a
+            // transient read failure. Never accept a multi-signer archive.
+            if (apk != null || error.code != "multiple_signers") throw error
+            null
         }
-        val digest = MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).hexDigest()
+        val digest = signer?.let { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).hexDigest() }
         return ApkIdentity(
             info.packageName,
             if (sdk >= 28) info.longVersionCode else info.versionCode.toLong(),
@@ -52,10 +59,12 @@ internal class ApkVerifier(private val context: Context) {
 
     fun device(): Map<String, Any?> {
         val local = installed()
+        val channel = local.distributionChannel
         return mapOf(
             "build" to local.code, "version" to local.version, "sdk" to sdk,
             "abis" to Build.SUPPORTED_ABIS.toList(),
-            "trusted" to (local.name == APP_ID && local.signer == RELEASE_SIGNER),
+            "trusted" to (channel == DistributionChannel.DIRECT),
+            "distributionChannel" to channel.wireValue,
         )
     }
 

@@ -8,6 +8,7 @@ import '../reference_data/application/reference_update_coordinator.dart';
 import '../reference_data/reference_update_dialog.dart';
 import 'cnb_release.dart';
 import 'cnb_transport.dart';
+import 'update_channel_resolver.dart';
 import 'update_controller.dart';
 import 'update_dialog.dart';
 import 'update_service.dart';
@@ -29,6 +30,7 @@ class UpdatePrompt extends StatefulWidget {
     super.key,
     required this.service,
     required this.child,
+    this.resolver,
     this.controller,
     this.readiness,
     this.canPresent,
@@ -44,6 +46,7 @@ class UpdatePrompt extends StatefulWidget {
   final bool Function()? canPresent;
   final UpdatePresenter? presenter;
   final Widget child;
+  final UpdateChannelResolver? resolver;
   final Future<bool> Function(Uri)? openUrl;
   final bool Function()? shouldShow;
   final ReferenceUpdateCoordinator? referenceUpdates;
@@ -94,6 +97,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
       widget.readiness?.addListener(_schedule);
     }
     if (widget.controller != oldWidget.controller ||
+        widget.resolver != oldWidget.resolver ||
         widget.service != oldWidget.service) {
       oldWidget.controller?.removeListener(_schedule);
       widget.controller?.addListener(_schedule);
@@ -141,10 +145,19 @@ class _UpdatePromptState extends State<UpdatePrompt>
     if (!mounted) return;
     final controller = widget.controller;
     final service = widget.service;
+    final resolver = widget.resolver;
     try {
+      if (resolver != null) {
+        final device = await resolver.resolve();
+        if (!_currentSource(controller, service) ||
+            resolver != widget.resolver ||
+            device?.canUpdateApk != true) {
+          return;
+        }
+      }
       await _checkApk(controller, service);
     } finally {
-      if (_currentSource(controller, service)) {
+      if (_currentSource(controller, service) && resolver == widget.resolver) {
         _apkCheckSettled = true;
         _schedule();
       }
@@ -297,6 +310,7 @@ class UpdateCheckButton extends StatefulWidget {
   const UpdateCheckButton({
     super.key,
     required this.service,
+    this.resolver,
     this.controller,
     this.presenter,
     this.openUrl,
@@ -309,6 +323,7 @@ class UpdateCheckButton extends StatefulWidget {
   final bool Function()? canPresent;
   final Future<bool> Function(Uri)? openUrl;
   final void Function(String message, bool isError)? onFeedback;
+  final UpdateChannelResolver? resolver;
 
   @override
   State<UpdateCheckButton> createState() => _UpdateCheckButtonState();
@@ -320,6 +335,32 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
   bool _offerReleasePage = false;
   Object? _openingReleasePage;
   int _taskRevision = 0;
+  UpdateChannelResolver? get _resolver =>
+      widget.resolver ?? widget.controller?.resolver;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadChannel();
+  }
+
+  void _loadChannel() {
+    final resolver = _resolver;
+    if (resolver != null && !resolver.failed) unawaited(resolver.resolve());
+  }
+
+  @override
+  void didUpdateWidget(UpdateCheckButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.resolver != widget.resolver ||
+        oldWidget.controller != widget.controller ||
+        oldWidget.service != widget.service) {
+      _offerReleasePage = false;
+      _openingReleasePage = null;
+      _loadChannel();
+    }
+  }
+
   @override
   bool get wantKeepAlive => true;
   bool get _current =>
@@ -328,7 +369,8 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
       widget.canPresent?.call() != false;
 
   Future<void> _checkUpdates() async {
-    if (_checking || !widget.service.isConfigured) return;
+    if (_checking || !_current || !_appInForeground) return;
+    final resolver = _resolver;
     // If the user handles the running download while this request waits,
     // its result no longer owns the dialog, banner or release-page action.
     final revision = _taskRevision;
@@ -338,6 +380,7 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
         _current &&
         identical(service, widget.service) &&
         identical(controller, widget.controller) &&
+        identical(resolver, _resolver) &&
         (controller?.foreground ?? _appInForeground) &&
         revision == _taskRevision;
     setState(() {
@@ -346,6 +389,25 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
       _openingReleasePage = null;
     });
     try {
+      if (resolver != null) {
+        final device = await resolver.resolve();
+        if (!current() || !_appInForeground) return;
+        if (device == null) {
+          _feedback('暂时无法识别发行渠道，请重试', isError: true);
+          return;
+        }
+        if (device.isGooglePlay) {
+          if (!await resolver.openPlayStore() && current()) {
+            _feedback('无法打开 Google Play 商店，请稍后重试', isError: true);
+          }
+          return;
+        }
+        if (!device.canUpdateApk) {
+          _feedback('当前应用签名不受支持，无法使用应用内自动更新', isError: true);
+          return;
+        }
+      }
+      if (!service.isConfigured) return;
       if (controller != null) {
         final result = await controller.check();
         if (!current()) return;
@@ -389,7 +451,8 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
       }
     } catch (error) {
       if (current()) {
-        _offerReleasePage = widget.controller != null;
+        _offerReleasePage =
+            controller != null && resolver?.device?.canUpdateApk == true;
         _feedback(
           error is UpdateFailure ? error.message : '检查更新失败，请稍后重试',
           isError: true,
@@ -419,6 +482,7 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
   }
 
   Future<void> _openReleasePage() async {
+    if (_resolver?.device?.canUpdateApk != true) return;
     if (!_current || !_offerReleasePage || _openingReleasePage != null) return;
     final request = Object();
     setState(() => _openingReleasePage = request);
@@ -450,9 +514,21 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
     super.build(context);
     final controller = widget.controller;
     return ListenableBuilder(
-      listenable: controller ?? kAlwaysDismissedAnimation,
+      listenable: Listenable.merge([controller, _resolver]),
       builder: (context, _) {
-        final task = controller?.hasTask == true;
+        final device = _resolver?.device;
+        final play = device?.isGooglePlay == true;
+        final direct = device?.canUpdateApk == true;
+        final task = direct && controller?.hasTask == true;
+        final hint = play
+            ? '通过 Google Play 商店更新'
+            : _resolver?.failed == true
+            ? '暂时无法识别发行渠道，点击重试'
+            : device != null && !direct
+            ? '当前应用签名不支持自动更新'
+            : direct && controller != null
+            ? '通过 CNB 获取最新版本'
+            : null;
         final theme = Theme.of(context);
         return ListTile(
           contentPadding: const EdgeInsets.symmetric(
@@ -471,7 +547,7 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
                   color: theme.colorScheme.onPrimaryContainer,
                 ),
           title: Text(
-            _checking ? '正在检查…' : '检查更新',
+            _checking && !play ? '正在检查…' : '检查更新',
             style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
           ),
           trailing: task
@@ -491,7 +567,9 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
                     _ => '查看状态',
                   }),
                 )
-              : _offerReleasePage
+              : play
+              ? const Icon(Icons.open_in_new_rounded, size: 18)
+              : direct && _offerReleasePage
               ? TextButton(
                   onPressed: _openingReleasePage == null
                       ? _openReleasePage
@@ -501,7 +579,9 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
               : const Icon(Icons.chevron_right_rounded, size: 18),
           subtitle: task
               ? Text(controller!.taskLabel, style: theme.textTheme.bodySmall)
-              : null,
+              : hint == null
+              ? null
+              : Text(hint, style: theme.textTheme.bodySmall),
         );
       },
     );

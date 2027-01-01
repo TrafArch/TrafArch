@@ -48,7 +48,7 @@ CNB 自动通知验证成功后，将企微对应的 GitHub Webhook `events` 改
 
 GitHub 仓库 `TrafArch/TrafArch` 将 Push 和 Issues 事件发往
 `https://api.trafarch.top/hooks/github/trafarch`。宿主机 Nginx 把这个路径转给
-`127.0.0.1:8765`。服务验证请求签名，保存待发送卡片，随后通过企微自建应用发送。
+`127.0.0.1:8765`。服务验证请求签名，随后分别排队到企微和飞书发送渠道。
 推送分支和新建 Issue 触发通知。删除分支的卡片指向仓库。GitHub 的 ping 会生成连通测试卡片。
 代码推送标题使用 GitHub Actions「飞书通知」工作流的运行号，例如 `GitHub · 代码推送 #230`。
 服务按分支、提交 SHA、操作人及推送时间查询该工作流。运行记录暂不可见时先重试；
@@ -70,6 +70,28 @@ JSON 请求体的 `submitted_at`、`issue_type`、`issue_content`、`submitter_q
 
 收到 HTTP 202 表示已入队。该问卷在队列保留期内按记录 ID 去重。日志里的
 `Sent survey:…` 表示企微接口已接受。HTTP 401 表示令牌校验失败，400 表示请求体需要核对。
+
+## 飞书逐人私聊
+
+飞书通知使用企业自建应用机器人。服务按配置中的成员手机号调用「通过手机号或邮箱获取用户 ID」接口，取得当前应用下的 `open_id`，再逐人发送卡片。仅缓存解析结果 24 小时，不持久化 open_id。发送队列与企微分离，单个成员失败只重试该成员，最多重试 12 次。接近飞书的一小时 UUID 去重期限时停止重试并标记失败，避免超期重试造成重复消息。失败记录保留七天供排查。飞书和企微各自完成后才清除对应正文，成功投递编号也保留七天。日志只记录收件人标识的 SHA-256 短摘要，不写完整手机号、open_id、凭证或卡片正文。
+
+在飞书开发者后台确认机器人能力，并申请应用身份权限 `im:message:send_as_bot` 和
+`contact:user.id:readonly`。将接收成员加入应用可用范围及通讯录数据权限范围后发布版本。
+用户需在租户资料中登记可查询的手机号。本服务只需主动发送，因此不用配置事件订阅、回调地址或回调加密策略。
+
+在 Debian 上以 root 身份运行以下命令。App Secret 会隐藏输入，配置文件只允许 root 读取。
+逐行填写每个接收人的手机号，使用 `+` 和国家/地区码。输入空行结束。已有 App Secret 可留空保持不变。
+配置完成后安装新服务单元并重启服务。
+
+```sh
+sudo python3 /opt/trafarch/wecom/configure-feishu.py
+```
+
+配置保存在 `/etc/trafarch-wecom/feishu.json`，权限为 600，并通过 systemd `LoadCredential`
+传给服务。部署更新后的 systemd 单元前，必须先在服务器创建该文件，否则服务启动会失败。
+如果服务日志持续报告权限或收件人错误，检查应用版本是否已发布、两项权限是否生效、三个成员
+是否在机器人和通讯录数据权限范围内，以及手机号是否与成员资料匹配。访问令牌在服务端按有效期缓存并自动刷新。
+只有查询返回唯一成员、手机号一致且 `open_id` 有效时才发送。
 
 ## 配置接收人
 
@@ -94,9 +116,12 @@ sudo systemctl status trafarch-wecom
 sudo journalctl -u trafarch-wecom -n 30 --no-pager
 ```
 
-服务使用独立队列 `/var/lib/trafarch-wecom/deliveries.sqlite3`，发送失败后自动退避重试。
-成功后清除卡片正文，保留投递编号七天用于去重。要重新测试整条通路，可用 GitHub 的
+企微继续使用 `/var/lib/trafarch-wecom/deliveries.sqlite3`。飞书状态保存在独立的
+`/var/lib/trafarch-wecom/feishu-deliveries.sqlite3`，不改现有队列库的表结构。两个库在同一入队事务中写入，
+各自失败后独立退避重试。成功后清除对应渠道的卡片正文，保留投递编号七天用于去重。要重新测试整条通路，可用 GitHub 的
 仓库 Webhook ping 接口产生一个新的投递编号。
+手机号模式下，飞书队列沿用 `open_id` 列名，但保存的是明文规范化手机号，不是查询到的 `open_id`；
+请限制队列库及其备份的访问权限，不要将它们作为公开诊断附件。
 
 ## 本地测试
 
