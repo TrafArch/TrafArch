@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import feishu
 import service
 
 
@@ -22,6 +23,9 @@ class WebhookTest(unittest.TestCase):
         db = patch.object(service, "DB", str(Path(temp.name) / "test.sqlite"))
         db.start()
         self.addCleanup(db.stop)
+        feishu_db = patch.object(service, "FEISHU_DB", "feishu-test.sqlite")
+        feishu_db.start()
+        self.addCleanup(feishu_db.stop)
         self.conn = service.open_queue()
         self.addCleanup(self.conn.close)
         service.initialize(self.conn)
@@ -142,6 +146,194 @@ class WebhookTest(unittest.TestCase):
         self.assertEqual([c.args[0] for c in api.call_args_list],
                          ["gettoken", "message/send", "gettoken", "message/send", "message/send"])
         self.assertEqual(api.call_args.args[2]["touser"], "member")
+
+    def test_feishu_queue_is_independent_per_recipient(self):
+        recipients = ("ou_testmember00000001", "ou_testmember00000002", "ou_testmember00000003")
+        card = {"title": "GitHub · 新 Issue #3", "description": "标题：测试",
+                "url": service.REPO_URL + "/issues/3", "btntxt": "查看详情"}
+        service.enqueue(self.conn, "issue-event", card, number_push=False,
+                        feishu_recipients=recipients)
+        service.enqueue(self.conn, "issue-event", card, number_push=False,
+                        feishu_recipients=recipients)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM deliveries").fetchone(), (1,))
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM feishu_queue.deliveries").fetchone(), (3,))
+
+        wecom = Mock()
+        self.assertTrue(service.deliver_next(self.conn, wecom))
+        self.assertIsNone(self.conn.execute("SELECT card FROM deliveries").fetchone()[0])
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM feishu_queue.deliveries WHERE sent IS NULL AND card IS NOT NULL").fetchone(), (3,))
+
+        sender = Mock()
+        sender.send.side_effect = [None, TimeoutError(), None, None]
+        for _ in range(3):
+            self.assertTrue(service.deliver_next_feishu(self.conn, sender))
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM feishu_queue.deliveries WHERE sent IS NOT NULL AND card IS NULL").fetchone(), (2,))
+        failed = self.conn.execute(
+            "SELECT open_id, attempts, card FROM feishu_queue.deliveries WHERE sent IS NULL").fetchone()
+        self.assertEqual(failed[0], recipients[1])
+        self.assertEqual(failed[1], 1)
+        self.assertIsNotNone(failed[2])
+        with self.conn:
+            self.conn.execute("UPDATE feishu_queue.deliveries SET due=0 WHERE open_id=?", (recipients[1],))
+        self.assertTrue(service.deliver_next_feishu(self.conn, sender))
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM feishu_queue.deliveries WHERE sent IS NOT NULL AND card IS NULL").fetchone(), (3,))
+        calls = sender.send.call_args_list
+        self.assertEqual([call.args[1] for call in calls],
+                         [recipients[0], recipients[1], recipients[2], recipients[1]])
+        self.assertEqual(calls[1].args[2], calls[3].args[2])
+
+    def test_webhook_fans_out_to_configured_feishu_open_ids(self):
+        recipients = ("ou_testmember00000001", "ou_testmember00000002", "ou_testmember00000003")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), service.make_handler(
+            b"unit-test", b"survey-token", self.cnb_config, recipients))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        original_server = self.server
+        self.server = server
+        try:
+            payload = {"repository": {"full_name": service.REPO}, "zen": "test"}
+            self.assertEqual(self.post("ping", payload), 202)
+        finally:
+            self.server = original_server
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM deliveries").fetchone(), (1,))
+        rows = self.conn.execute("""SELECT open_id FROM feishu_queue.deliveries ORDER BY rowid""").fetchall()
+        self.assertEqual(tuple(row[0] for row in rows), recipients)
+
+    def test_feishu_message_payload_and_invalid_token_refresh(self):
+        client = feishu.Feishu({
+            "app_id": "cli_aba4fc1d1a785bdf", "app_secret": "test-secret",
+            "open_ids": ["ou_testmember00000001"],
+        })
+        responses = [
+            {"code": 0, "tenant_access_token": "old-token", "expire": 7200},
+            {"code": 99991663},
+            {"code": 0, "tenant_access_token": "new-token", "expire": 7200},
+            {"code": 0, "data": {"message_id": "om_test"}},
+        ]
+        card = {"title": "GitHub · 新 Issue #3", "description": "标题：<测试> *内容*",
+                "url": service.REPO_URL + "/issues/3", "btntxt": "查看详情"}
+        with patch.object(feishu, "api_request", side_effect=responses) as api:
+            client.send(card, client.open_ids[0], "stable-request-uuid")
+        self.assertEqual([call.args[0] for call in api.call_args_list],
+                         [feishu.TOKEN_URL, feishu.MESSAGE_URL,
+                          feishu.TOKEN_URL, feishu.MESSAGE_URL])
+        first_message = api.call_args_list[1]
+        second_message = api.call_args_list[3]
+        self.assertEqual(first_message.args[2], "old-token")
+        self.assertEqual(second_message.args[2], "new-token")
+        body = second_message.args[1]
+        self.assertEqual(body["receive_id"], client.open_ids[0])
+        self.assertEqual(body["msg_type"], "interactive")
+        self.assertEqual(body["uuid"], "stable-request-uuid")
+        payload = json.loads(body["content"])
+        self.assertEqual(payload["header"]["title"]["content"], card["title"])
+        self.assertEqual(payload["elements"][0]["text"]["content"],
+                         "标题：\\<测试\\> \\*内容\\*")
+        self.assertEqual(payload["elements"][1]["actions"][0]["multi_url"]["url"], card["url"])
+
+    def test_feishu_stops_retrying_after_limit(self):
+        card = {"title": "问卷提交", "description": "内容", "url": "https://example.feishu.cn/base/x",
+                "btntxt": "查看答卷"}
+        with self.conn:
+            self.conn.execute("""INSERT INTO feishu_queue.deliveries
+                (id, open_id, card, attempts) VALUES (?, ?, ?, 11)""",
+                              ("failed-event", "ou_testmember00000001", json.dumps(card)))
+        sender = Mock()
+        sender.send.side_effect = ValueError("im/v1/messages", 999999)
+        self.assertTrue(service.deliver_next_feishu(self.conn, sender))
+        row = self.conn.execute("""SELECT attempts, failed, last_error
+            FROM feishu_queue.deliveries WHERE id='failed-event'""").fetchone()
+        self.assertEqual(row[0], 12)
+        self.assertIsNotNone(row[1])
+        self.assertIn("999999", row[2])
+        self.assertFalse(service.deliver_next_feishu(self.conn, sender))
+
+    def test_feishu_does_not_retry_past_uuid_dedup_window(self):
+        card = {"title": "GitHub · 新 Issue", "description": "内容",
+                "url": service.REPO_URL + "/issues/1", "btntxt": "查看详情"}
+        with self.conn:
+            self.conn.execute("""INSERT INTO feishu_queue.deliveries
+                (id, open_id, card, first_attempt) VALUES (?, ?, ?, ?)""",
+                              ("expired-event", "ou_testmember00000001", json.dumps(card),
+                               service.time.time() - 56 * 60))
+        sender = Mock()
+        self.assertTrue(service.deliver_next_feishu(self.conn, sender))
+        sender.send.assert_not_called()
+        failed, error = self.conn.execute("""SELECT failed, last_error FROM feishu_queue.deliveries
+            WHERE id='expired-event'""").fetchone()
+        self.assertIsNotNone(failed)
+        self.assertEqual(error, "uuid_dedup_window_expired")
+
+    def test_feishu_config_rejects_invalid_or_duplicate_open_ids(self):
+        config = {"app_id": "cli_test", "app_secret": "secret",
+                  "open_ids": ["ou_12345678", "ou_12345678"]}
+        with self.assertRaisesRegex(ValueError, "open_ids"):
+            feishu.Feishu(config)
+        with self.assertRaisesRegex(ValueError, "open_ids"):
+            feishu.Feishu({**config, "open_ids": ["email@example.com"]})
+
+    def test_feishu_config_accepts_unique_member_mobiles(self):
+        client = feishu.Feishu({"app_id": "cli_test", "app_secret": "secret",
+                                "recipients": [{"name": "member", "mobile": "+1 (202) 555-0100"}]})
+        self.assertEqual(client.open_ids, ("+12025550100",))
+        with self.assertRaisesRegex(ValueError, "recipients"):
+            feishu.Feishu({"app_id": "cli_test", "app_secret": "secret",
+                           "recipients": [{"mobile": "+12025550100"},
+                                          {"mobile": "+1 (202) 555-0100"}]})
+
+    def test_feishu_resolves_mobile_with_current_app_and_caches(self):
+        client = feishu.Feishu({"app_id": "cli_test", "app_secret": "secret",
+                                "recipients": [{"mobile": "+1 202 555 0100"}]})
+        responses = [
+            {"code": 0, "tenant_access_token": "tenant-token", "expire": 7200},
+            {"code": 0, "data": {"user_list": [{"user_id": "ou_currentapp12345678",
+                                                     "mobile": "1 202 555 0100"}]}},
+            {"code": 0, "data": {"message_id": "om_test"}},
+        ]
+        card = {"title": "测试", "description": "内容", "url": "https://example.com/", "btntxt": "查看"}
+        with patch.object(feishu, "api_request", side_effect=responses) as api:
+            self.assertEqual(client.resolve_open_id("+1 202 555 0100"), "ou_currentapp12345678")
+            client.send(card, client.open_ids[0], "test-uuid")
+        self.assertEqual(api.call_count, 3)
+        self.assertEqual(api.call_args_list[1].args[0], feishu.LOOKUP_URL)
+        self.assertEqual(api.call_args_list[1].args[1],
+                         {"mobiles": ["+12025550100"], "include_resigned": False})
+        self.assertEqual(api.call_args_list[1].args[2], "tenant-token")
+        self.assertEqual(api.call_args.args[0], feishu.MESSAGE_URL)
+        self.assertEqual(api.call_args.args[1]["receive_id"], "ou_currentapp12345678")
+        self.assertEqual(api.call_args.args[2], "tenant-token")
+
+    def test_feishu_lookup_requires_single_user(self):
+        client = feishu.Feishu({"app_id": "cli_test", "app_secret": "secret",
+                                "recipients": [{"mobile": "+12025550100"}]})
+        with patch.object(client, "_access_token", return_value="tenant-token"), \
+                patch.object(feishu, "api_request", return_value={
+                    "code": 0, "data": {"user_list": [
+                        {"user_id": "ou_otheruser12345678"},
+                        {"user_id": "ou_otheruser87654321"}]}}):
+            with self.assertRaisesRegex(ValueError, "unresolved_member"):
+                client.resolve_open_id("+12025550100")
+
+    def test_feishu_lookup_rejects_wrong_or_missing_mobile(self):
+        mobile = "+12025550100"
+        client = feishu.Feishu({"app_id": "cli_test", "app_secret": "secret",
+                                "recipients": [{"mobile": mobile}]})
+        for returned_mobile in ("+12025550101", "2025550100", None):
+            with self.subTest(returned_mobile=returned_mobile), \
+                    patch.object(client, "_access_token", return_value="tenant-token"), \
+                    patch.object(feishu, "api_request", return_value={"code": 0, "data": {
+                        "user_list": [{"user_id": "ou_testmember00000001", "mobile": returned_mobile}]
+                    }}) as api:
+                with self.assertRaisesRegex(ValueError, "unresolved_member"):
+                    client.send({}, mobile, "test-uuid")
+                self.assertEqual(api.call_count, 1)
+                self.assertEqual(api.call_args.args[0], feishu.LOOKUP_URL)
+                self.assertFalse(client.identity_cache)
 
     def survey_post(self, data, token="survey-token"):
         return self._post(service.SURVEY_PATH, json.dumps(data).encode(), {

@@ -19,6 +19,60 @@ class UpdatePolicyTest {
     private val installed = candidate.copy(code = 2337)
     private val target = ApkTarget.parse(args)
 
+    @Test fun onlyExactCurrentAppCertificatesSelectAnUpdateChannel() {
+        assertEquals("direct", installed.distributionChannel.wireValue)
+        val play = listOf(
+            "29:A8:98:32:CB:F0:84:F1:CE:84:8D:AD:BC:49:F8:C8:16:20:A6:34:DC:6D:52:8F:78:A5:FB:3D:04:7A:EB:2B",
+            "D8:7D:7B:51:E6:52:5B:04:EF:97:52:90:E3:DE:03:F3:3E:47:CF:F5:BF:3D:AD:1D:E0:5D:E7:12:0C:B2:D9:1A",
+            "B1:7A:EF:C5:72:13:22:34:27:55:7D:37:B4:E0:15:25:9F:60:36:79:5D:FB:FE:B0:D1:35:AF:0F:CC:64:6B:2A",
+        ).map { it.replace(":", "").lowercase() }
+        for (key in play) {
+            val split = installed.copy(signer = key, release = false)
+            assertEquals("googlePlay", split.distributionChannel.wireValue)
+            assertEquals("unknown", split.copy(name = "other").distributionChannel.wireValue)
+            assertThrows(UpdateRejected::class.java) {
+                checkIdentity(target, split, candidate, 37, listOf("arm64-v8a"))
+            }
+            assertThrows(UpdateRejected::class.java) {
+                checkIdentity(target, installed, candidate.copy(signer = key), 37, listOf("arm64-v8a"))
+            }
+        }
+        val rotated = currentSigner(false, arrayOf(digest)) { play.toTypedArray() }
+        for (key in listOf(null, rotated, play.first().dropLast(1), certificate.take(8))) {
+            assertEquals("unknown", installed.copy(signer = key).distributionChannel.wireValue)
+        }
+        assertThrows(UpdateRejected::class.java) { currentSigner(true, play.toTypedArray()) { null } }
+    }
+
+    @Test fun onlyPlayMayLaunchStoreAndOnlyDirectMayRunApkOperations() {
+        for (channel in DistributionChannel.entries) {
+            for (method in listOf("claimColdStart", "prepare", "inspect", "cached", "prepareInstaller",
+                "openInstaller", "canInstall", "openSettings", "status", "stageInstall", "submit",
+                "confirm", "abandon", "openPlayStoreDetails")) {
+                val permitted = if (method == "openPlayStoreDetails") DistributionChannel.GOOGLE_PLAY
+                    else DistributionChannel.DIRECT
+                if (channel == permitted) channel.requireMethod(method)
+                else assertEquals("unsupported_channel", assertThrows(UpdateRejected::class.java) {
+                    channel.requireMethod(method)
+                }.code)
+            }
+        }
+    }
+
+    @Test fun playDetailsTargetsTheStoreThenOnlyTheOfficialWebListing() {
+        val market = "market://details?id=com.kajolno.TrafArch" to "com.android.vending"
+        val web = "https://play.google.com/store/apps/details?id=com.kajolno.TrafArch" to null
+        for (expected in listOf("store", "web", "unavailable")) {
+            val attempts = mutableListOf<Pair<String, String?>>()
+            val result = openPlayDetails { uri, name ->
+                attempts.add(uri to name)
+                expected == if (attempts.size == 1) "store" else "web"
+            }
+            assertEquals(expected, result)
+            assertEquals(if (expected == "store") listOf(market) else listOf(market, web), attempts)
+        }
+    }
+
     @Test fun currentCertificateDoesNotRequireHistoryOrAcceptRetiredKeys() {
         val actual = currentSigner(false, arrayOf(certificate)) { fail("unexpected history read"); null }
         checkIdentity(target, installed, candidate.copy(signer = actual), 28, listOf("arm64-v8a"))

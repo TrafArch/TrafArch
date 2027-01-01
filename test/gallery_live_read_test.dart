@@ -9370,6 +9370,7 @@ void main() {
             'version': '2.0.0-beta.5',
             'sdk': 37,
             'abis': ['arm64-v8a', 'armeabi-v7a'],
+            'distributionChannel': 'direct',
             'trusted': true,
           },
           'claimColdStart' => true,

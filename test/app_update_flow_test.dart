@@ -48,6 +48,7 @@ void main() {
   late int installed, sdk, requests;
   late List<String> abis, calls;
   late bool allowed, approved, cached, trusted;
+  String? distributionChannel;
   late String state;
   late Uint8List body;
   late Completer<void> verified;
@@ -93,6 +94,7 @@ void main() {
     approved = true;
     cached = false;
     trusted = true;
+    distributionChannel = 'direct';
     calls = [];
     transfer = _Transfer();
     fetch = Completer<void>()..complete();
@@ -102,11 +104,14 @@ void main() {
       switch (call.method) {
         case 'claimColdStart':
           return firstEngine;
+        case 'openPlayStoreDetails':
+          return 'store';
         case 'device':
           return {
             'build': installed,
             'version': '2.0.0-beta.5',
             'sdk': sdk,
+            'distributionChannel': distributionChannel,
             'trusted': trusted,
             'abis': abis,
           };
@@ -235,6 +240,7 @@ void main() {
       highContrastDarkTheme: ThemeData.dark(),
       home: UpdatePrompt(
         service: service,
+        resolver: controller.resolver,
         controller: controller,
         readiness: idle,
         referenceUpdates: references,
@@ -566,6 +572,43 @@ void main() {
       expect(calls.where((method) => method == 'abandon'), hasLength(1));
       expect(requests, 0);
       expect(controller.hasSession, isFalse);
+    });
+  }
+
+  testWidgets('默认 CNB 配置下 Play 版只在点击时拉起商店', (tester) async {
+    distributionChannel = 'googlePlay';
+    trusted = false;
+    state = 'confirm';
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    expect(calls, ['device']);
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(calls, ['device', 'openPlayStoreDetails']);
+    expect(requests, 0);
+    expect(find.text('继续安装'), findsNothing);
+  });
+
+  for (final identity in ['googlePlay', 'unknown', 'invalid', null, 'direct']) {
+    test('渠道 $identity 未获 APK 授权时不请求更新、不恢复安装或处理回调', () async {
+      distributionChannel = identity;
+      // Even inconsistent native responses must fail closed.
+      trusted = identity != 'direct' && identity != 'googlePlay';
+      state = 'confirm';
+      await controller.coldStart();
+      await expectLater(controller.check(), throwsA(isA<UpdateFailure>()));
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(const MethodCall('installChanged')),
+        (_) {},
+      );
+      controller.setForeground(false);
+      controller.setForeground(true);
+      await controller.refreshInstall();
+      expect(calls, ['device']);
+      expect(requests, 0);
+      expect(controller.hasTask, isFalse);
+      expect(controller.automaticPending, isFalse);
     });
   }
 

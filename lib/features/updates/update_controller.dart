@@ -7,6 +7,7 @@ import '../../shared/application/owned_notifier.dart';
 import 'apk_download.dart';
 import 'cnb_release.dart';
 import 'cnb_transport.dart';
+import 'update_channel_resolver.dart';
 import 'update_service.dart';
 
 enum UpdateCheck { current, ahead, available, task }
@@ -35,16 +36,22 @@ class UpdateController extends OwnedNotifier {
     required this.service,
     required this.platform,
     required this.beforeInstall,
+    UpdateChannelResolver? resolver,
     this.createDownload = BackgroundApkDownload.new,
-  }) {
+  }) : resolver = resolver ?? UpdateChannelResolver(platform),
+       _ownsResolver = resolver == null {
     platform.listen(_receipt);
   }
 
   final UpdateService service;
   final AndroidUpdatePlatform platform;
+  final UpdateChannelResolver resolver;
+  final bool _ownsResolver;
   final Future<void> Function() beforeInstall;
   final ApkDownload Function() createDownload;
-  UpdateDevice? device;
+  UpdateDevice? get device => resolver.device;
+  bool get _apkAllowed => !disposed && device?.canUpdateApk == true;
+  bool _readDevice = false;
   UpdateManifest? manifest;
   UpdateManifest? _newerRelease;
   ApkTarget? target;
@@ -86,7 +93,7 @@ class UpdateController extends OwnedNotifier {
       stage == UpdateStage.fallback ||
       stage == UpdateStage.permission;
   bool get canDiscard =>
-      !disposed &&
+      _apkAllowed &&
       _foreground &&
       !working &&
       !checking &&
@@ -120,6 +127,8 @@ class UpdateController extends OwnedNotifier {
     if (_startup || disposed) return;
     _startup = true;
     try {
+      await resolver.resolve();
+      if (!_apkAllowed || _manual) return;
       final first = await platform.claimColdStart();
       if (disposed || _manual) return;
       if (!first) {
@@ -150,21 +159,27 @@ class UpdateController extends OwnedNotifier {
   });
 
   Future<UpdateDevice> _readLocalState() async {
-    final local = await platform.device();
+    // Share the initial channel lookup with startup. Subsequent checks must
+    // still observe a changed build after returning from an external installer.
+    final local = _readDevice && _apkAllowed
+        ? await resolver.refresh()
+        : await resolver.resolve();
     if (disposed) throw const UpdateFailure('更新检查已结束');
-    device = local;
-    if (!_installing && !transferring && local.trusted) await refreshInstall();
+    if (local == null) throw const UpdateFailure('暂时无法识别发行渠道，请重试');
+    if (!local.canUpdateApk) throw const UpdateFailure('当前应用签名不支持 APK 更新');
+    _readDevice = true;
+    if (!_installing && !transferring) await refreshInstall();
     return local;
   }
 
   Future<UpdateCheck> _read() async {
     final local = await _readLocalState();
-    if (disposed) throw const UpdateFailure('更新检查已结束');
+    if (!_apkAllowed) throw const UpdateFailure('更新检查已结束');
     // A pending Android session takes priority over any release manifest.
     // Its confirmation and cancellation are available even when offline.
     if (hasSession) return UpdateCheck.task;
     final found = await service.checkNow();
-    if (disposed || found == null || found.release == null) {
+    if (!_apkAllowed || found == null || found.release == null) {
       throw const UpdateFailure('检查更新失败，请稍后重试');
     }
     if (hasSession || _installing) return UpdateCheck.task;
@@ -174,7 +189,6 @@ class UpdateController extends OwnedNotifier {
       final release = found.release!;
       _newerRelease =
           found.build > target!.build &&
-              local.trusted &&
               local.sdk >= release.minSdk &&
               release.select(local.abis) != null
           ? found
@@ -191,7 +205,6 @@ class UpdateController extends OwnedNotifier {
     if (local.sdk < release.minSdk) {
       throw UpdateFailure('新版本需要 Android API ${release.minSdk} 或更高版本');
     }
-    if (!local.trusted) throw const UpdateFailure('当前安装包签名不匹配，无法进行覆盖更新');
     final preferred = release.select(local.abis);
     if (preferred == null) throw const UpdateFailure('暂无兼容此设备架构的安装包');
     final previous = target;
@@ -269,7 +282,8 @@ class UpdateController extends OwnedNotifier {
 
   Future<void> startDownload() async {
     final apk = target;
-    if (apk == null ||
+    if (!_apkAllowed ||
+        apk == null ||
         checking ||
         _transfer != null ||
         _installing ||
@@ -284,6 +298,7 @@ class UpdateController extends OwnedNotifier {
     try {
       final path = await platform.prepare(apk.toMap());
       if (_cancelled || disposed) return;
+      if (!_apkAllowed) throw const UpdateFailure('无法验证发行渠道，请重试');
       await transfer.start(apk, path, (count) {
         if (_cancelled || disposed || _transfer != transfer) return;
         received = count;
@@ -404,7 +419,7 @@ class UpdateController extends OwnedNotifier {
       _interruptions++;
       _launchOnReceipt = false;
       _poll?.cancel();
-    } else {
+    } else if (_apkAllowed) {
       if (stage == UpdateStage.permission ||
           (stage == UpdateStage.fallback && resumedPermission)) {
         unawaited(_checkPermission());
@@ -440,7 +455,12 @@ class UpdateController extends OwnedNotifier {
   }
 
   Future<void> settings() async {
-    if (!_foreground || _installing || stage != UpdateStage.permission) return;
+    if (!_apkAllowed ||
+        !_foreground ||
+        _installing ||
+        stage != UpdateStage.permission) {
+      return;
+    }
     _installing = true;
     notifyListeners();
     try {
@@ -457,7 +477,7 @@ class UpdateController extends OwnedNotifier {
   Future<void> installFallback() => _install(fallback: true);
 
   bool _interrupted(int visibility) =>
-      !_foreground || !_visible || disposed || visibility != _interruptions;
+      !_foreground || !_visible || !_apkAllowed || visibility != _interruptions;
 
   // A dismissed or interrupted install keeps the verified package ready.
   bool _pauseIfInterrupted(int visibility) {
@@ -472,7 +492,7 @@ class UpdateController extends OwnedNotifier {
         _installing ||
         !_foreground ||
         !_visible ||
-        disposed ||
+        !_apkAllowed ||
         checking ||
         (fallback
             ? stage != UpdateStage.fallback
@@ -580,12 +600,16 @@ class UpdateController extends OwnedNotifier {
       final result = await platform.openInstaller(token);
       handedOff = true;
       if (disposed) return;
-      final local = await platform.device();
+      final local = await resolver.refresh();
       if (disposed) return;
-      device = local;
       // External installers can return before installation, or return no
       // result at all. A result code alone never establishes success.
-      if (!local.trusted) throw PlatformException(code: 'installed_signer');
+      if (local == null) {
+        throw PlatformException(code: 'certificate_unavailable');
+      }
+      if (!local.canUpdateApk) {
+        throw PlatformException(code: 'installed_signer');
+      }
       if (local.build >= apk.build) {
         await _clearCandidate(local.build == apk.build ? '应用已更新' : '本机已有更高版本');
       } else if (result == 'failed') {
@@ -608,6 +632,7 @@ class UpdateController extends OwnedNotifier {
   }
 
   void _receipt() {
+    if (!_apkAllowed) return;
     if (_installing) {
       _refreshAgain = true;
     } else {
@@ -616,7 +641,7 @@ class UpdateController extends OwnedNotifier {
   }
 
   Future<void> refreshInstall() {
-    if (disposed) return Future.value();
+    if (!_apkAllowed) return Future.value();
     if (_refreshing != null) _refreshAgain = true;
     return _refreshing ??= _reconcile().whenComplete(() => _refreshing = null);
   }
@@ -627,7 +652,7 @@ class UpdateController extends OwnedNotifier {
       _poll?.cancel();
       try {
         final result = await platform.status();
-        if (disposed) return;
+        if (!_apkAllowed) return;
         final submitFailure = _pendingSubmitFailure;
         _pendingSubmitFailure = null;
         if (result.state == 'idle') {
@@ -690,18 +715,19 @@ class UpdateController extends OwnedNotifier {
           _set(stage, '暂时无法查询系统安装状态，请稍后重试');
         }
       }
-    } while (_refreshAgain && !disposed);
+    } while (_refreshAgain && _apkAllowed);
   }
 
   void _scheduleStatus() {
     _poll?.cancel();
-    if (disposed || !_foreground || _pollStep >= _delays.length) return;
+    if (!_apkAllowed || !_foreground || _pollStep >= _delays.length) return;
     _poll = Timer(Duration(seconds: _delays[_pollStep++]), _receipt);
   }
 
   Future<void> confirm() async {
     final id = _sessionId;
-    if (id == null ||
+    if (!_apkAllowed ||
+        id == null ||
         stage != UpdateStage.confirm ||
         _installing ||
         !_visible ||
@@ -726,7 +752,13 @@ class UpdateController extends OwnedNotifier {
   }
 
   Future<void> abandon() async {
-    if (!hasSession || !canAbandon || _installing || _sessionId == null) return;
+    if (!_apkAllowed ||
+        !hasSession ||
+        !canAbandon ||
+        _installing ||
+        _sessionId == null) {
+      return;
+    }
     _installing = true;
     try {
       await platform.abandon(_sessionId!);
@@ -774,6 +806,7 @@ class UpdateController extends OwnedNotifier {
     _poll?.cancel();
     _transfer?.cancel();
     platform.listen(null);
+    if (_ownsResolver) resolver.dispose();
     super.dispose();
   }
 }

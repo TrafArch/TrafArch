@@ -1,16 +1,28 @@
 import 'package:flutter/services.dart';
 
+enum DistributionChannel { direct, googlePlay, unknown }
+
+enum PlayStoreOpenResult { store, web, unavailable }
+
 class UpdateDevice {
   UpdateDevice.fromMap(Map<Object?, Object?> data)
     : build = data['build'] as int,
       version = data['version'] as String,
       sdk = data['sdk'] as int,
       abis = List<String>.from(data['abis'] as List),
-      trusted = data['trusted'] == true;
+      trusted = data['trusted'] == true,
+      channel = switch (data['distributionChannel']) {
+        'direct' => DistributionChannel.direct,
+        'googlePlay' => DistributionChannel.googlePlay,
+        _ => DistributionChannel.unknown,
+      };
   final int build, sdk;
   final String version;
   final List<String> abis;
   final bool trusted;
+  final DistributionChannel channel;
+  bool get canUpdateApk => channel == DistributionChannel.direct && trusted;
+  bool get isGooglePlay => channel == DistributionChannel.googlePlay;
 }
 
 class InstallStatus {
@@ -45,6 +57,13 @@ class AndroidUpdatePlatform {
   Future<UpdateDevice> device() async => UpdateDevice.fromMap(
     (await _channel.invokeMapMethod<Object?, Object?>('device'))!,
   );
+
+  Future<PlayStoreOpenResult> openPlayStoreDetails() async =>
+      switch (await _channel.invokeMethod<String>('openPlayStoreDetails')) {
+        'store' => PlayStoreOpenResult.store,
+        'web' => PlayStoreOpenResult.web,
+        _ => PlayStoreOpenResult.unavailable,
+      };
 
   Future<String> prepare(Map<String, Object> target) async =>
       (await _channel.invokeMethod<String>('prepare', target))!;

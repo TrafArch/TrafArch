@@ -1,4 +1,4 @@
-"""TrafArch repository webhook and WeCom application sender (Python 3.9+)."""
+"""TrafArch repository webhook and notification senders (Python 3.9+)."""
 
 import hashlib
 import hmac
@@ -13,8 +13,9 @@ import threading
 import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
-from uuid import UUID
+from uuid import UUID, NAMESPACE_URL, uuid5
 import feishu_run
+import feishu
 
 import survey
 import cnb
@@ -26,6 +27,7 @@ SURVEY_PATH = "/hooks/feishu/survey"
 CNB_PATH = "/hooks/cnb/trafarch"
 MAX_BODY = 25 * 1024 * 1024
 DB = "deliveries.sqlite3"
+FEISHU_DB = "feishu-deliveries.sqlite3"
 
 
 def build_card(event, data):
@@ -68,6 +70,7 @@ def build_card(event, data):
 def open_queue():
     conn = sqlite3.connect(DB)
     conn.execute("ATTACH DATABASE ? AS numbering", (str(Path(DB).with_name("push-numbers.sqlite3")),))
+    conn.execute("ATTACH DATABASE ? AS feishu_queue", (str(Path(DB).with_name(FEISHU_DB)),))
     return conn
 
 
@@ -76,12 +79,18 @@ def initialize(conn):
         id TEXT PRIMARY KEY, card TEXT, due REAL NOT NULL DEFAULT 0,
         attempts INTEGER NOT NULL DEFAULT 0, sent REAL)""")
     conn.execute("CREATE INDEX IF NOT EXISTS pending ON deliveries(due) WHERE sent IS NULL")
+    conn.execute("""CREATE TABLE IF NOT EXISTS feishu_queue.deliveries (
+        id TEXT NOT NULL, open_id TEXT NOT NULL, card TEXT, due REAL NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0, sent REAL, failed REAL, last_error TEXT,
+        first_attempt REAL,
+        PRIMARY KEY(id, open_id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS feishu_queue.pending ON deliveries(due) WHERE sent IS NULL")
     conn.execute("""CREATE TABLE IF NOT EXISTS numbering.pushes (
         number INTEGER PRIMARY KEY, delivery TEXT NOT NULL UNIQUE)""")
     conn.commit()
 
 
-def enqueue(conn, delivery, card, *, number_push):
+def enqueue(conn, delivery, card, *, number_push, feishu_recipients=()):
     with conn:
         if number_push:
             # Remember push delivery IDs even after the worker prunes old queue entries.
@@ -93,9 +102,13 @@ def enqueue(conn, delivery, card, *, number_push):
                 return
         conn.execute("INSERT INTO deliveries(id, card) VALUES (?, ?) ON CONFLICT(id) DO NOTHING",
                      (delivery, json.dumps(card, ensure_ascii=False)))
+        for open_id in feishu_recipients:
+            conn.execute("""INSERT INTO feishu_queue.deliveries(id, open_id, card)
+                VALUES (?, ?, ?) ON CONFLICT(id, open_id) DO NOTHING""",
+                         (delivery, open_id, json.dumps(card, ensure_ascii=False)))
 
 
-def make_handler(secret, survey_token, cnb_config=None):
+def make_handler(secret, survey_token, cnb_config=None, feishu_open_ids=()):
     class Webhook(BaseHTTPRequestHandler):
         def survey_status(self, *, body):
             if self.path != SURVEY_PATH:
@@ -183,7 +196,8 @@ def make_handler(secret, survey_token, cnb_config=None):
             if card:
                 conn = open_queue()
                 try:
-                    enqueue(conn, delivery, card, number_push=number_push)
+                    enqueue(conn, delivery, card, number_push=number_push,
+                            feishu_recipients=feishu_open_ids)
                 finally:
                     conn.close()
             self.send_response(202 if card else 204)
@@ -268,15 +282,81 @@ def deliver_next(conn, sender):
     return True
 
 
-def worker(sender):
-    conn = sqlite3.connect(DB)
+def deliver_next_feishu(conn, sender):
+    row = conn.execute("""SELECT id, open_id, card, attempts, first_attempt FROM feishu_queue.deliveries
+        WHERE sent IS NULL AND failed IS NULL AND due <= ? ORDER BY due, rowid LIMIT 1""",
+                       (time.time(),)).fetchone()
+    if not row:
+        return False
+    delivery, open_id, card, attempts, first_attempt = row
+    now = time.time()
+    if first_attempt is not None and now - first_attempt >= 55 * 60:
+        with conn:
+            conn.execute("""UPDATE feishu_queue.deliveries SET failed=?,
+                last_error='uuid_dedup_window_expired' WHERE id=? AND open_id=?""",
+                         (now, delivery, open_id))
+        logging.error("Failed Feishu %s after the safe retry window", delivery)
+        return True
+    if first_attempt is None:
+        first_attempt = now
+        with conn:
+            conn.execute("UPDATE feishu_queue.deliveries SET first_attempt=? WHERE id=? AND open_id=?",
+                         (first_attempt, delivery, open_id))
+    try:
+        message = json.loads(card)
+        if "_push" in message:
+            number = feishu_run.run_number(REPO, message.pop("_push"))
+            if number is None and attempts < 7:
+                raise LookupError("Waiting for a unique Feishu workflow run")
+            if number is not None:
+                message["title"] += f" #{number}"
+            else:
+                logging.warning("No unique Feishu workflow run for %s", delivery)
+            with conn:
+                conn.execute("UPDATE feishu_queue.deliveries SET card=? WHERE id=? AND open_id=?",
+                             (json.dumps(message, ensure_ascii=False), delivery, open_id))
+        request_uuid = str(uuid5(NAMESPACE_URL, "TrafArch Feishu:" + delivery + ":" + open_id))
+        sender.send(message, open_id, request_uuid)
+    except Exception as exc:
+        # Do not log recipient IDs, message contents, tokens, or transport URLs.
+        reason = exc.args if type(exc) is ValueError and len(exc.args) == 2 else type(exc).__name__
+        if attempts + 1 >= 12:
+            logging.error("Failed Feishu %s after 12 attempts: %s", delivery, reason)
+            with conn:
+                conn.execute("""UPDATE feishu_queue.deliveries
+                    SET failed=?, attempts=attempts+1, last_error=? WHERE id=? AND open_id=?""",
+                             (time.time(), str(reason)[:120], delivery, open_id))
+        else:
+            logging.warning("Retry Feishu %s: %s", delivery, reason)
+            delay = min(3600, 5 * 2 ** min(attempts, 10))
+            delay = min(delay, max(0, first_attempt + 55 * 60 - time.time()))
+            with conn:
+                conn.execute("""UPDATE feishu_queue.deliveries SET due=?, attempts=attempts+1
+                    WHERE id=? AND open_id=?""", (time.time() + delay, delivery, open_id))
+    else:
+        with conn:
+            conn.execute("""UPDATE feishu_queue.deliveries SET sent=?, card=NULL
+                WHERE id=? AND open_id=?""", (time.time(), delivery, open_id))
+        logging.info("Sent Feishu %s to recipient %s", delivery,
+                     hashlib.sha256(open_id.encode()).hexdigest()[:10])
+    return True
+
+
+def worker(sender, feishu_sender=None):
+    conn = open_queue()
     next_cleanup = 0
     while True:
         if time.monotonic() >= next_cleanup:
             with conn:
                 conn.execute("DELETE FROM deliveries WHERE sent < ?", (time.time() - 7 * 86400,))
+                conn.execute("""DELETE FROM feishu_queue.deliveries
+                    WHERE sent < ? OR failed < ?""",
+                             (time.time() - 7 * 86400, time.time() - 7 * 86400))
             next_cleanup = time.monotonic() + 86400
-        if not deliver_next(conn, sender):
+        did_work = deliver_next(conn, sender) if sender else False
+        if feishu_sender:
+            did_work = deliver_next_feishu(conn, feishu_sender) or did_work
+        if not did_work:
             time.sleep(1)
 
 
@@ -293,13 +373,24 @@ def main():
     survey_token = (credentials / "survey.token").read_bytes().strip()
     cnb_path = credentials / "cnb.json"
     cnb_config = json.loads(cnb_path.read_text()) if cnb_path.exists() else None
-    server = ThreadingHTTPServer(("127.0.0.1", 8765), make_handler(secret, survey_token, cnb_config))
-    if not config:
-        logging.info("Waiting for WeCom application settings. Webhooks will be queued.")
+    feishu_path = credentials / "feishu.json"
+    feishu_config = None
+    feishu_sender = None
+    if feishu_path.exists():
+        try:
+            feishu_config = json.loads(feishu_path.read_text())
+            feishu_sender = feishu.Feishu(feishu_config)
+        except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError) as exc:
+            logging.error("Feishu configuration is invalid: %s", type(exc).__name__)
+    feishu_open_ids = feishu_sender.open_ids if feishu_sender else ()
+    server = ThreadingHTTPServer(("127.0.0.1", 8765),
+                                 make_handler(secret, survey_token, cnb_config, feishu_open_ids))
+    if not config and not feishu_sender:
+        logging.info("Waiting for application settings. Webhooks will be queued.")
         server.serve_forever()
         return
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    worker(WeCom(config))
+    worker(WeCom(config) if config else None, feishu_sender)
 
 
 if __name__ == "__main__":

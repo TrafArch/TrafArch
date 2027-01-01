@@ -10,6 +10,37 @@ import java.util.zip.ZipFile
 // Never take a signing identity from the downloadable manifest.
 internal const val RELEASE_SIGNER = "3b86c43104ea366997126a8d1600a34b3ccaf83c212a30159eb0853e2e1312b5"
 internal const val APP_ID = "com.kajolno.TrafArch"
+// Current, supplementary and previous Play app-signing certificates. None
+// authorizes an APK installation; the upload certificate is RELEASE_SIGNER.
+private val PLAY_SIGNERS = setOf(
+    "29a89832cbf084f1ce848dadbc49f8c81620a634dc6d528f78a5fb3d047aeb2b",
+    "d87d7b51e6525b04ef975290e3de03f33e47cff5bf3dad1de05de7120cb2d91a",
+    "b17aefc57213223427557d37b4e015259f6036795dfbfeb0d135af0fcc646b2a",
+)
+
+internal enum class DistributionChannel(val wireValue: String) {
+    DIRECT("direct"), GOOGLE_PLAY("googlePlay"), UNKNOWN("unknown");
+
+    fun requireMethod(method: String) {
+        val required = if (method == "openPlayStoreDetails") GOOGLE_PLAY else DIRECT
+        if (this != required) throw UpdateRejected("unsupported_channel")
+    }
+}
+
+internal val ApkIdentity.distributionChannel: DistributionChannel
+    get() = when {
+        name != APP_ID -> DistributionChannel.UNKNOWN
+        signer == RELEASE_SIGNER -> DistributionChannel.DIRECT
+        signer in PLAY_SIGNERS -> DistributionChannel.GOOGLE_PLAY
+        else -> DistributionChannel.UNKNOWN
+    }
+
+internal fun openPlayDetails(launch: (uri: String, packageName: String?) -> Boolean): String = when {
+    launch("market://details?id=$APP_ID", "com.android.vending") -> "store"
+    launch("https://play.google.com/store/apps/details?id=$APP_ID", null) -> "web"
+    else -> "unavailable"
+}
+
 internal val releaseAbis = setOf("arm64-v8a", "armeabi-v7a", "x86_64")
 internal class UpdateRejected(val code: String) : Exception(code)
 
