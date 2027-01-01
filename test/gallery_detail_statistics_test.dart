@@ -11,6 +11,7 @@ import 'support/gallery_actions.dart';
 import 'support/gallery_finders.dart';
 import 'support/gallery_fixture.dart';
 import 'support/gallery_scroll.dart';
+import 'support/gallery_view.dart';
 
 void main() {
   late GalleryController c;
@@ -253,6 +254,7 @@ void main() {
   });
 
   testWidgets('同日黑金票独立留白，普通票分段收圆角且只在段内绘制分隔线', (tester) async {
+    tester.disableGalleryAnimations();
     c.liveLedgers = {
       c.current.id: [
         for (final (from, business) in [

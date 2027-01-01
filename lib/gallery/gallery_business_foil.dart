@@ -63,7 +63,7 @@ class _BusinessFoilViewportState extends State<_BusinessFoilViewport> {
 }
 
 /// The source, moving ticket and summary all subscribe to the same light.
-/// Only painters listen, so moving the reflection never rebuilds trip data.
+/// Only the decorative layer listens. Trip data stays out of the animation.
 class _BusinessGold extends ChangeNotifier {
   _BusinessGold(TickerProvider vsync)
     : _sweep = AnimationController(
@@ -71,11 +71,9 @@ class _BusinessGold extends ChangeNotifier {
         duration: GalleryMotion.businessGoldSweep,
       ) {
     _sweep.addListener(notifyListeners);
-    _sweep.addStatusListener(_onStatus);
   }
 
   final AnimationController _sweep;
-  Timer? _rest;
   bool _resumed =
       WidgetsBinding.instance.lifecycleState == null ||
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
@@ -99,72 +97,60 @@ class _BusinessGold extends ChangeNotifier {
         ?.businessGold;
   }
 
-  void _onStatus(AnimationStatus status) {
-    if (status != AnimationStatus.completed || !hasListeners || !_resumed) {
-      return;
+  void _sync() {
+    if (!_resumed || !hasListeners) {
+      _sweep.stop();
+    } else if (!_sweep.isAnimating) {
+      _sweep.repeat();
     }
-    _rest?.cancel();
-    _rest = Timer(GalleryMotion.businessGoldRest, play);
-  }
-
-  void play() {
-    if (!_resumed || !hasListeners || _sweep.isAnimating) return;
-    _rest?.cancel();
-    _rest = null;
-    _sweep.forward(from: _sweep.isCompleted ? 0 : null);
-  }
-
-  void _stop() {
-    _rest?.cancel();
-    _rest = null;
-    _sweep.stop();
   }
 
   void setResumed(bool resumed) {
     _resumed = resumed;
-    if (resumed) {
-      play();
-    } else {
-      _stop();
-    }
+    _sync();
   }
 
   @override
   void addListener(VoidCallback listener) {
     final first = !hasListeners;
     super.addListener(listener);
-    if (first) play();
+    if (first) _sync();
   }
 
   @override
   void removeListener(VoidCallback listener) {
     super.removeListener(listener);
-    if (!hasListeners) _stop();
+    if (!hasListeners) _sync();
   }
 
   @override
   void dispose() {
-    _rest?.cancel();
     _sweep.dispose();
     super.dispose();
   }
 }
 
-// A slanted band travels beyond both edges. The resting and end frames
-// match, and the same reflection catches the paper, foil and fine border.
+// The projection of the ticket diagonal spans exactly one period. The next
+// reflection enters on the left while the previous one is still on the right.
 ui.Shader _goldReflection(
   Size size,
   double progress,
   List<Color> colors,
-  List<double> stops,
-) {
-  final reach = size.width * .31 + size.height * .22;
-  final center = Offset(
-    lerpDouble(-reach, size.width + reach, progress)!,
-    size.height / 2,
+  List<double> stops, {
+  Offset origin = Offset.zero,
+}) {
+  const direction = Offset(1, .36);
+  final period =
+      direction *
+      ((size.width + size.height * direction.dy) / direction.distanceSquared);
+  final start = period * (progress - .5) - origin;
+  return ui.Gradient.linear(
+    start,
+    start + period,
+    colors,
+    stops,
+    TileMode.repeated,
   );
-  final half = const Offset(1, .36) * (size.width * .26);
-  return ui.Gradient.linear(center - half, center + half, colors, stops);
 }
 
 class _SeatGlint extends CustomPainter {
@@ -175,12 +161,14 @@ class _SeatGlint extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final u = (gold.progress - .395) / .265;
     if (u <= 0 || u >= 1 || size.isEmpty) return;
+    final center = Offset(size.width * (u * 1.8 - .4), size.height / 2);
+    final half = const Offset(1, .36) * (size.width * .26);
     canvas.drawRRect(
       RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(7)),
       Paint()
-        ..shader = _goldReflection(
-          size,
-          u,
+        ..shader = ui.Gradient.linear(
+          center - half,
+          center + half,
           const [
             Color(0x00FFF6D8),
             Color(0x24D49325),
@@ -197,10 +185,155 @@ class _SeatGlint extends CustomPainter {
   bool shouldRepaint(_SeatGlint oldDelegate) => oldDelegate.gold != gold;
 }
 
-/// Fine engraved curves stay at the edge of the ticket, behind the ink.
-class _FlightLines extends CustomPainter {
-  _FlightLines(this.gold) : super(repaint: gold);
+/// The watermark uses the same verified system mark as the transport icon.
+/// No city artwork is bundled. Keep the engraved lines for offline installs
+/// that have not yet received the visual pack.
+class _BusinessFoil extends StatelessWidget {
+  const _BusinessFoil({required this.highContrast, required this.gold});
+  final bool highContrast;
   final _BusinessGold? gold;
+
+  @override
+  Widget build(BuildContext context) {
+    if (highContrast) {
+      return CustomPaint(foregroundPainter: _TicketEdge(true, null));
+    }
+    return ValueListenableBuilder<DownloadedVisualPack?>(
+      valueListenable: downloadedVisualSnapshot,
+      builder: (context, pack, _) {
+        final mark = pack?.systemSvg('北京');
+        final hasMark = mark != null && mark.isNotEmpty;
+        return CustomPaint(
+          painter: _FlightLines(gold, engrave: !hasMark),
+          foregroundPainter: _TicketEdge(false, gold),
+          child: hasMark ? _SilkEmblem(mark: mark, gold: gold) : null,
+        );
+      },
+    );
+  }
+}
+
+class _SilkEmblem extends StatelessWidget {
+  const _SilkEmblem({required this.mark, required this.gold});
+  final Uint8List mark;
+  final _BusinessGold? gold;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final size = bounds.biggest;
+      if (size.isEmpty || !size.isFinite) return const SizedBox.shrink();
+      final side = math.min(size.height * .94, size.width * .36);
+      final origin = Offset(size.width - side - 6, (size.height - side) / 2);
+      return Stack(
+        children: [
+          Positioned(
+            left: origin.dx,
+            top: origin.dy,
+            width: side,
+            height: side,
+            child: AnimatedBuilder(
+              animation: gold ?? kAlwaysDismissedAnimation,
+              child: RepaintBoundary(
+                // The upper right and lower left sit under the fare and
+                // arrival station. Keep those strokes quieter at peak light.
+                child: ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: (rect) => ui.Gradient.linear(
+                    rect.bottomLeft,
+                    rect.topRight,
+                    const [
+                      Color(0x51FFFFFF),
+                      Color(0x70FFFFFF),
+                      Colors.white,
+                      Colors.white,
+                      Color(0x61FFFFFF),
+                      Color(0x82FFFFFF),
+                    ],
+                    const [0, .25, .4, .52, .69, 1],
+                  ),
+                  child: ClipPath(
+                    clipper: const _SilkCuts(),
+                    child: SvgPicture.memory(
+                      mark,
+                      key: ObjectKey(mark),
+                      fit: BoxFit.contain,
+                      excludeFromSemantics: true,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                  ),
+                ),
+              ),
+              builder: (_, child) => ShaderMask(
+                key: const ValueKey('business-foil-emblem'),
+                blendMode: BlendMode.srcIn,
+                shaderCallback: (_) => _goldReflection(
+                  size,
+                  gold?.progress ?? .25,
+                  const [
+                    Color(0x52D6A963),
+                    Color(0x67E5AC56),
+                    Color(0xA5FFE098),
+                    Color(0x77DCA74D),
+                    Color(0xC6FFF2BE),
+                    Color(0x7CE8B45E),
+                    Color(0x93FFDB87),
+                    Color(0x52D6A963),
+                  ],
+                  const [0, .39, .45, .47, .49, .51, .55, .70],
+                  origin: origin,
+                ),
+                child: child,
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Each ribbon is a narrow curved cut through the original silhouette.
+/// Keep this mask static while the reflection runs across it.
+class _SilkCuts extends CustomClipper<Path> {
+  const _SilkCuts();
+
+  @override
+  Path getClip(Size size) {
+    final w = size.width;
+    final rise = w * .36;
+    final step = (w / 39).clamp(2.4, 4.0);
+    final cuts = Path();
+    for (var i = 0; i * step < size.height + rise; i++) {
+      final y = step * i;
+      final thickness = step * (i % 5 == 0 ? .56 : .41);
+      final a = y - rise * .05;
+      final b = y - rise * .53;
+      cuts
+        ..moveTo(0, y)
+        ..cubicTo(w * .36, a, w * .68, b, w, y - rise)
+        ..relativeLineTo(0, thickness)
+        ..cubicTo(
+          w * .68,
+          b + thickness,
+          w * .36,
+          a + thickness,
+          0,
+          y + thickness,
+        )
+        ..close();
+    }
+    return cuts;
+  }
+
+  @override
+  bool shouldReclip(_SilkCuts oldClipper) => false;
+}
+
+class _FlightLines extends CustomPainter {
+  _FlightLines(this.gold, {required this.engrave}) : super(repaint: gold);
+  final _BusinessGold? gold;
+  final bool engrave;
   Size? _size;
   late Path _inner;
   late Path _rim;
@@ -233,16 +366,16 @@ class _FlightLines extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    if (_size != size) _layout(size);
+    if (engrave && _size != size) _layout(size);
     const bronze = Color(0x22EBC37D);
     final ink = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = .85
       ..color = bronze;
     final u = gold?.progress ?? 0;
-    canvas.drawPath(_inner, ink);
-    if (u <= 0 || u >= 1) {
-      canvas.drawPath(_rim, ink);
+    if (engrave) canvas.drawPath(_inner, ink);
+    if (gold == null) {
+      if (engrave) canvas.drawPath(_rim, ink);
       return;
     }
     canvas.drawRect(
@@ -260,9 +393,10 @@ class _FlightLines extends CustomPainter {
             Color(0x25FAD391),
             Color(0x00D19438),
           ],
-          const [0, .22, .42, .48, .56, .63, 1],
+          const [.17, .32, .45, .49, .54, .59, .83],
         ),
     );
+    if (!engrave) return;
     ink
       ..color = Colors.white
       ..shader = _goldReflection(
@@ -324,7 +458,8 @@ class _FlightLines extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_FlightLines oldDelegate) => oldDelegate.gold != gold;
+  bool shouldRepaint(_FlightLines oldDelegate) =>
+      oldDelegate.gold != gold || oldDelegate.engrave != engrave;
 }
 
 class _TicketEdge extends CustomPainter {
@@ -341,7 +476,7 @@ class _TicketEdge extends CustomPainter {
       ..strokeWidth = width
       ..color = highContrast ? _BusinessInk.gold : _BusinessInk.edge;
     final u = gold?.progress ?? 0;
-    if (u > 0 && u < 1 && !size.isEmpty) {
+    if (gold != null && !size.isEmpty) {
       ink.shader = _goldReflection(
         size,
         u,

@@ -7,6 +7,14 @@ import 'gallery_scroll.dart';
 /// Keep a single-frame pump distinct from waiting for the route to settle.
 /// Tests sampling an animation depend on that first frame and its timestamp.
 extension GalleryActions on WidgetTester {
+  /// A visible gold ticket runs continuously. Advance the finite route and
+  /// gesture animations without waiting for the decorative ticker to stop.
+  Future<void> pumpTicketTransition() async {
+    await pump();
+    await pump(const Duration(milliseconds: 450));
+    await pump();
+  }
+
   Future<void> tapAndSettle(Finder target) async {
     await tap(target);
     await pumpAndSettle();

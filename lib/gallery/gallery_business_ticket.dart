@@ -89,22 +89,14 @@ class _BusinessTicket extends StatelessWidget {
               child: IgnorePointer(
                 child: RepaintBoundary(
                   key: const ValueKey('business-foil'),
-                  child: CustomPaint(
-                    painter: highContrast ? null : _FlightLines(gold),
-                    foregroundPainter: _TicketEdge(highContrast, gold),
-                  ),
+                  child: _BusinessFoil(highContrast: highContrast, gold: gold),
                 ),
               ),
             ),
             Material(
               color: Colors.transparent,
               child: InkWell(
-                onTap: onTap == null
-                    ? null
-                    : () {
-                        gold?.play();
-                        onTap!();
-                      },
+                onTap: onTap,
                 splashColor: const Color(0x24FFE1A1),
                 highlightColor: const Color(0x10FFE1A1),
                 child: Padding(
