@@ -448,6 +448,8 @@
 | 箭头旋转／局部过渡 | `arrow`（= `theme`） | 200ms | 3.1／3.8 |
 | 半模态打开 | `sheet` | 320ms | 3.2 |
 | 半模态关闭 | `sheetBack` | 240ms | 3.2 |
+| 黑金票鎏金扫光 | `businessGoldSweep` | 3200ms | 3.10 |
+| 黑金票扫光间隔 | `businessGoldRest` | 4800ms | 3.10 |
 | 菜单进入 | `menu` | 180ms | 3.3 |
 | 菜单退出 | `menuBack` | 140ms | 3.3 |
 | 页面进入 | `page` | 300ms | 3.4 |

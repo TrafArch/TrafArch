@@ -1081,14 +1081,16 @@ extension _GalleryPages on _GalleryViewState {
     );
 
     if (business) {
-      final ticket = _BusinessTicket(
-        key: ValueKey(summaryOnly ? 'trip-vip-summary' : 'trip-vip-ticket'),
-        corners: businessCorners,
-        highContrast: t.highContrast,
-        onTap: summaryOnly ? null : openTrip,
-        heading: identity(inlineFare: foreign ? null : fare()),
-        fareBelow: foreign ? fare() : null,
-        route: journeyPath(),
+      final ticket = _BusinessFoilViewport(
+        child: _BusinessTicket(
+          key: ValueKey(summaryOnly ? 'trip-vip-summary' : 'trip-vip-ticket'),
+          corners: businessCorners,
+          highContrast: t.highContrast,
+          onTap: summaryOnly ? null : openTrip,
+          heading: identity(inlineFare: foreign ? null : fare()),
+          fareBelow: foreign ? fare() : null,
+          route: journeyPath(),
+        ),
       );
       if (summaryOnly) return _BusinessTicketTarget(child: ticket);
       return _GalleryTripSource(

@@ -1,7 +1,13 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
+import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 
 import 'support/gallery_actions.dart';
 import 'support/gallery_finders.dart';
@@ -55,6 +61,137 @@ void main() {
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await tester.mountAndSettle(GalleryApp(controller: controller));
   }
+
+  Future<Uint8List> foilPixels(WidgetTester tester, Finder ticket) async {
+    final layer = ticket.descendant(find.byValueKey('business-foil'));
+    final boundary = tester.renderObject<RenderRepaintBoundary>(layer);
+    return (await tester.runAsync(() async {
+      final image = await boundary.toImage();
+      try {
+        final bytes = await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        );
+        return bytes!.buffer.asUint8List(
+          bytes.offsetInBytes,
+          bytes.lengthInBytes,
+        );
+      } finally {
+        image.dispose();
+      }
+    }))!;
+  }
+
+  testWidgets('商务座鎏金只重绘底纹，列表和展开摘要均有光泽且不移动文字', (tester) async {
+    showBusinessTicket(foreign: true);
+    tester.useGallerySize(const Size(412, 892));
+    await tester.pumpWidget(GalleryApp(controller: controller));
+    await tester.pump();
+    final ticket = find.byValueKey('trip-vip-ticket');
+    final fare = ticket.descendant(find.text('-¥50.00'));
+    final original = tester.getRect(fare);
+    final before = await foilPixels(tester, ticket);
+    final element = tester.element(fare);
+    await tester.pump(const Duration(milliseconds: 1350));
+    final moving = await foilPixels(tester, ticket);
+    expect(listEquals(moving, before), isFalse);
+    expect(tester.element(fare), same(element));
+    expect(tester.getRect(fare), original);
+
+    await tester.tapAndPump(ticket);
+    final flying = find.byValueKey('trip-flight-ticket').descendant(ticket);
+    expect(listEquals(await foilPixels(tester, flying), moving), isTrue);
+    await tester.pump(GalleryMotion.sheet);
+    await tester.pump();
+    final summary = find.byValueKey('trip-vip-summary');
+    final open = await foilPixels(tester, summary);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(listEquals(await foilPixels(tester, summary), open), isFalse);
+    await tester.pumpAndSettle();
+    final idle = await foilPixels(tester, summary);
+    await tester.pump(GalleryMotion.businessGoldRest ~/ 2);
+    expect(listEquals(await foilPixels(tester, summary), idle), isTrue);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await tester.pump(GalleryMotion.businessGoldRest ~/ 2);
+    await tester.pump(GalleryMotion.businessGoldSweep ~/ 2);
+    expect(listEquals(await foilPixels(tester, summary), idle), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('详情黑金票滚出视口后停止定时绘制，滚回可见区域恢复', (tester) async {
+    showBusinessTicket(foreign: false);
+    controller.trips.single['tuReaderDetails'] = [
+      for (var i = 1; i <= 28; i++) ('明细', '$i'),
+    ];
+    await pumpTrips(tester);
+    await tester.tapAndSettle(find.byValueKey('trip-vip-ticket'));
+    final body = find.byStorageKey('trip-detail-scroll');
+    final summary = find.byValueKey('trip-vip-summary');
+    await tester.dragAndSettle(body, const Offset(0, -500));
+    expect(
+      tester.getBottomLeft(summary).dy,
+      lessThan(tester.getTopLeft(body).dy),
+    );
+    await tester.pump(GalleryMotion.businessGoldRest);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await tester.dragAndSettle(body, const Offset(0, 600));
+    expect(
+      tester.getTopLeft(summary).dy,
+      greaterThan(tester.getTopLeft(body).dy),
+    );
+    final idle = await foilPixels(tester, summary);
+    await tester.pump(GalleryMotion.businessGoldRest);
+    await tester.pump(GalleryMotion.businessGoldSweep ~/ 2);
+    expect(listEquals(await foilPixels(tester, summary), idle), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('鎏金在应用失去焦点时停住，恢复后续播，移除票面时清理定时器', (tester) async {
+    showBusinessTicket(foreign: false);
+    tester.useGallerySize(const Size(412, 892));
+    await tester.pumpWidget(GalleryApp(controller: controller));
+    await tester.pump();
+    await tester.pump(GalleryMotion.businessGoldSweep ~/ 2);
+    final ticket = find.byValueKey('trip-vip-ticket');
+    final mid = await foilPixels(tester, ticket);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    try {
+      await tester.pump(GalleryMotion.businessGoldRest);
+      expect(listEquals(await foilPixels(tester, ticket), mid), isTrue);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    } finally {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+    await tester.pump();
+    expect(listEquals(await foilPixels(tester, ticket), mid), isTrue);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(listEquals(await foilPixels(tester, ticket), mid), isFalse);
+    await tester.pumpAndSettle();
+    controller.update(() => controller.trips.single.remove('seatLabel'));
+    await tester.pumpAndSettle();
+    expect(find.byValueKey('business-foil'), findsNothing);
+    await tester.pump(GalleryMotion.businessGoldRest);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('系统减少动画和高对比模式下黑金票保持静止', (tester) async {
+    showBusinessTicket(foreign: false);
+    await pumpTrips(tester, reduceMotion: true);
+    final ticket = find.byValueKey('trip-vip-ticket');
+    for (final highContrast in [false, true]) {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(
+            disableAnimations: !highContrast,
+            highContrast: highContrast,
+          );
+      await tester.pumpAndSettle();
+      final still = await foilPixels(tester, ticket);
+      await tester.pump(const Duration(milliseconds: 1300));
+      expect(listEquals(await foilPixels(tester, ticket), still), isTrue);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    }
+  });
 
   testWidgets(
     'ticket expands from its measured anchor and reverses continuously',

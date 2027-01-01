@@ -66,6 +66,7 @@ class _BusinessTicket extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final gold = highContrast ? null : _BusinessGold.of(context);
     final radius = corners == standalone
         ? standalone
         : BorderRadius.lerp(
@@ -90,32 +91,49 @@ class _BusinessTicket extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: radius,
-        child: CustomPaint(
-          painter: highContrast ? null : const _FlightLines(),
-          foregroundPainter: _TicketEdge(highContrast, radius),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: onTap,
-              splashColor: const Color(0x24FFE1A1),
-              highlightColor: const Color(0x10FFE1A1),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(15, 14, 15, 17),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    heading,
-                    if (fareBelow case final fare?) ...[
-                      const SizedBox(height: 4),
-                      Align(alignment: Alignment.centerRight, child: fare),
-                    ],
-                    const SizedBox(height: 8),
-                    route,
-                  ],
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: RepaintBoundary(
+                  key: const ValueKey('business-foil'),
+                  child: CustomPaint(
+                    painter: highContrast ? null : _FlightLines(gold),
+                    foregroundPainter: _TicketEdge(highContrast, radius, gold),
+                  ),
                 ),
               ),
             ),
-          ),
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: onTap == null
+                    ? null
+                    : () {
+                        gold?.play();
+                        onTap!();
+                      },
+                splashColor: const Color(0x24FFE1A1),
+                highlightColor: const Color(0x10FFE1A1),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(15, 14, 15, 17),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      heading,
+                      if (fareBelow case final fare?) ...[
+                        const SizedBox(height: 4),
+                        Align(alignment: Alignment.centerRight, child: fare),
+                      ],
+                      const SizedBox(height: 8),
+                      route,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -155,95 +173,39 @@ class _BusinessSeatMark extends StatelessWidget {
         ),
         borderRadius: BorderRadius.circular(7),
       ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        child: Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 4,
-          children: [
-            const Icon(
-              Icons.flight_takeoff_rounded,
-              color: _BusinessInk.black,
-              size: 15,
-            ),
-            Text(
-              daxingBusinessSeat,
-              style: GalleryTypography.label.copyWith(
-                color: _BusinessInk.black,
-                fontWeight: FontWeight.w600,
+      child: Stack(
+        children: [
+          if (_BusinessGold.of(context) case final gold?)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: RepaintBoundary(
+                  child: CustomPaint(painter: _SeatGlint(gold)),
+                ),
               ),
             ),
-          ],
-        ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 4,
+              children: [
+                const Icon(
+                  Icons.flight_takeoff_rounded,
+                  color: _BusinessInk.black,
+                  size: 15,
+                ),
+                Text(
+                  daxingBusinessSeat,
+                  style: GalleryTypography.label.copyWith(
+                    color: _BusinessInk.black,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     ),
   );
-}
-
-/// Fine engraved curves stay at the edge of the ticket, behind the ink.
-class _FlightLines extends CustomPainter {
-  const _FlightLines();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-    final ink = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = .85
-      ..color = const Color(0x22EBC37D);
-    for (var i = 0; i < 13; i++) {
-      final t = i / 12;
-      canvas.drawPath(
-        Path()
-          ..moveTo(w * (.36 + .42 * t), h + 2)
-          ..cubicTo(
-            w * (.89 + .11 * t),
-            h * .91,
-            w * (.67 + .28 * t),
-            h * (.35 + .19 * t),
-            w + 2,
-            h * (.12 + .58 * t),
-          ),
-        ink,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(_FlightLines oldDelegate) => false;
-}
-
-class _TicketEdge extends CustomPainter {
-  const _TicketEdge(this.highContrast, this.radius);
-  final bool highContrast;
-  final BorderRadius radius;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final width = highContrast ? 2.0 : 1.0;
-    // At an internal join the group already paints an inset separator.
-    // Extend that end of the stroke outside the clip until its corners open.
-    double outset(Radius corner) =>
-        width * (1 - (corner.x / 20).clamp(0.0, 1.0));
-    final frame = radius.toRRect(
-      Rect.fromLTRB(
-        0,
-        -outset(radius.topLeft),
-        size.width,
-        size.height + outset(radius.bottomLeft),
-      ),
-    );
-    canvas.drawRRect(
-      frame.deflate(width / 2),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = width
-        ..color = highContrast ? _BusinessInk.gold : _BusinessInk.edge,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_TicketEdge oldDelegate) =>
-      oldDelegate.highContrast != highContrast || oldDelegate.radius != radius;
 }

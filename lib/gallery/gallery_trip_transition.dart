@@ -356,7 +356,7 @@ class _BusinessTicketTarget extends StatelessWidget {
     return Opacity(
       key: scope.target,
       opacity: scope.progress < 1 ? 0 : 1,
-      child: child,
+      child: TickerMode(enabled: scope.progress == 1, child: child),
     );
   }
 }

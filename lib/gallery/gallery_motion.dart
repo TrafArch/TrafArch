@@ -68,6 +68,8 @@ abstract final class GalleryMotion {
   // moving black ticket to clear the sheet title.
   static const businessBackdrop = Interval(0, .24);
   static const businessDetail = Interval(.46, .86, curve: standard);
+  static const businessGoldSweep = Duration(milliseconds: 3200);
+  static const businessGoldRest = Duration(milliseconds: 4800);
 
   static const drawerResize = normal;
   static const railResize = medium;
