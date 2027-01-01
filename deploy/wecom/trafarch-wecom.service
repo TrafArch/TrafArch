@@ -1,5 +1,5 @@
 [Unit]
-Description=TrafArch CNB, GitHub and Feishu notifications for WeCom
+Description=TrafArch CNB, GitHub, survey, WeCom and Feishu notifications
 After=network.target
 
 [Service]
@@ -10,6 +10,7 @@ LoadCredential=github.secret:/etc/trafarch-wecom/github.secret
 LoadCredential=survey.token:/etc/trafarch-wecom/survey.token
 LoadCredential=cnb.json:/etc/trafarch-wecom/cnb.json
 LoadCredential=application.json:/etc/trafarch-wecom/application.json
+LoadCredential=feishu.json:/etc/trafarch-wecom/feishu.json
 WorkingDirectory=/var/lib/trafarch-wecom
 ExecStart=/usr/bin/python3 -B /opt/trafarch/wecom/service.py
 Restart=on-failure
