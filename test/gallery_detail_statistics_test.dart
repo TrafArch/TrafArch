@@ -252,7 +252,7 @@ void main() {
     expect(find.byValueKey('trip-date-10月25日'), findsOneWidget);
   });
 
-  testWidgets('同日普通票与黑金票共用一组圆角，每两笔之间仅一条分隔线', (tester) async {
+  testWidgets('同日黑金票独立留白，普通票分段收圆角且只在段内绘制分隔线', (tester) async {
     c.liveLedgers = {
       c.current.id: [
         for (final (from, business) in [
@@ -284,38 +284,36 @@ void main() {
     final divider = find.byWidgetPredicate(
       (w) => w is Divider && w.height == 1,
     );
-    expect(divider, findsNWidgets(4));
-    expect(find.byValueKey('trip-vip-ticket'), findsNWidgets(2));
-    final panel = find.byWidgetPredicate(
-      (w) =>
-          w is Material &&
-          w.borderRadius != null &&
-          w.clipBehavior == Clip.antiAlias,
+    expect(divider, findsOneWidget);
+    expect(
+      tester.getCenter(divider).dy,
+      inExclusiveRange(
+        tester.getBottomLeft(find.text('北京站')).dy,
+        tester.getTopLeft(find.text('沙河')).dy,
+      ),
     );
-    const stops = ['北京站', '沙河', '草桥', '大兴机场', '西直门'];
-    Rect? prior;
-    for (final (index, stop) in stops.indexed) {
-      final row = find.text(stop).ancestor(panel).first;
-      final rect = tester.getRect(row);
+    Finder panel(String station) =>
+        find.text(station).ancestor(find.byType(Material)).first;
+    final upper = panel('沙河');
+    final lower = panel('西直门');
+    expect(
+      tester.widget<Material>(upper).borderRadius,
+      const BorderRadius.vertical(bottom: Radius.circular(24)),
+    );
+    final shape =
+        tester.widget<Material>(lower).shape! as RoundedRectangleBorder;
+    expect(shape.borderRadius, BorderRadius.circular(24));
+    final seats = find.byValueKey('trip-vip-ticket');
+    expect(seats, findsNWidgets(2));
+    for (final (a, b) in [
+      (upper, seats.first),
+      (seats.first, seats.last),
+      (seats.last, lower),
+    ]) {
       expect(
-        tester.widget<Material>(row).borderRadius,
-        BorderRadius.vertical(
-          top: index == 0 ? const Radius.circular(24) : Radius.zero,
-          bottom: index == stops.length - 1
-              ? const Radius.circular(24)
-              : Radius.zero,
-        ),
+        tester.getTopLeft(b).dy - tester.getBottomLeft(a).dy,
+        closeTo(12, .1),
       );
-      expect(
-        row.descendant(divider),
-        index == 0 ? findsNothing : findsOneWidget,
-      );
-      if (prior != null) {
-        expect(rect.top, closeTo(prior.bottom, .01));
-        expect(rect.left, prior.left);
-        expect(rect.right, prior.right);
-      }
-      prior = rect;
     }
     expect(tester.takeException(), isNull);
   });

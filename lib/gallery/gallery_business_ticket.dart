@@ -49,7 +49,6 @@ class _BusinessTicket extends StatelessWidget {
 
   const _BusinessTicket({
     required super.key,
-    required this.corners,
     required this.heading,
     required this.fareBelow,
     required this.route,
@@ -57,7 +56,6 @@ class _BusinessTicket extends StatelessWidget {
     this.onTap,
   });
 
-  final BorderRadius corners;
   final Widget heading;
   final Widget? fareBelow;
   final Widget route;
@@ -67,17 +65,10 @@ class _BusinessTicket extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final gold = highContrast ? null : _BusinessGold.of(context);
-    final radius = corners == standalone
-        ? standalone
-        : BorderRadius.lerp(
-            corners,
-            standalone,
-            _BusinessFlightScope.of(context)?.progress ?? 0,
-          )!;
     return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        gradient: const LinearGradient(
+      decoration: const BoxDecoration(
+        borderRadius: standalone,
+        gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
@@ -90,7 +81,7 @@ class _BusinessTicket extends StatelessWidget {
         ),
       ),
       child: ClipRRect(
-        borderRadius: radius,
+        borderRadius: standalone,
         child: Stack(
           fit: StackFit.passthrough,
           children: [
@@ -100,7 +91,7 @@ class _BusinessTicket extends StatelessWidget {
                   key: const ValueKey('business-foil'),
                   child: CustomPaint(
                     painter: highContrast ? null : _FlightLines(gold),
-                    foregroundPainter: _TicketEdge(highContrast, radius, gold),
+                    foregroundPainter: _TicketEdge(highContrast, gold),
                   ),
                 ),
               ),

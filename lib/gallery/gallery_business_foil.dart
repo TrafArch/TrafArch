@@ -328,26 +328,14 @@ class _FlightLines extends CustomPainter {
 }
 
 class _TicketEdge extends CustomPainter {
-  _TicketEdge(this.highContrast, this.radius, this.gold) : super(repaint: gold);
+  _TicketEdge(this.highContrast, this.gold) : super(repaint: gold);
   final _BusinessGold? gold;
   final bool highContrast;
-  final BorderRadius radius;
 
   @override
   void paint(Canvas canvas, Size size) {
     final width = highContrast ? 2.0 : 1.0;
-    // At an internal join the group already paints an inset separator.
-    // Extend that end of the stroke outside the clip until its corners open.
-    double outset(Radius corner) =>
-        width * (1 - (corner.x / 20).clamp(0.0, 1.0));
-    final frame = radius.toRRect(
-      Rect.fromLTRB(
-        0,
-        -outset(radius.topLeft),
-        size.width,
-        size.height + outset(radius.bottomLeft),
-      ),
-    );
+    final frame = _BusinessTicket.standalone.toRRect(Offset.zero & size);
     final ink = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = width
@@ -372,7 +360,5 @@ class _TicketEdge extends CustomPainter {
 
   @override
   bool shouldRepaint(_TicketEdge oldDelegate) =>
-      oldDelegate.highContrast != highContrast ||
-      oldDelegate.radius != radius ||
-      oldDelegate.gold != gold;
+      oldDelegate.highContrast != highContrast || oldDelegate.gold != gold;
 }

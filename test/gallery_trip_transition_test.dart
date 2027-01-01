@@ -325,7 +325,7 @@ void main() {
     });
   }
 
-  testWidgets('同日混排首行、中间和末行的黑金票从所属行的真实圆角展开再收回', (tester) async {
+  testWidgets('同日首笔、中间和末笔商务座均为独立圆角票，展开收回不变形', (tester) async {
     showBusinessTicket(foreign: false);
     final business = controller.trips.single;
     final normal = {...business, 'amount': '-¥7.00'}..remove('seatLabel');
@@ -342,10 +342,7 @@ void main() {
         ],
       );
       await tester.pumpAndSettle();
-      final start = BorderRadius.vertical(
-        top: index == 0 ? const Radius.circular(24) : Radius.zero,
-        bottom: index == 2 ? const Radius.circular(24) : Radius.zero,
-      );
+      final start = BorderRadius.circular(20);
       expect(corners(card), start);
       final origin = tester.getRect(card);
       await tester.tapAndPump(card);
@@ -353,10 +350,7 @@ void main() {
       expect(tester.getRect(flying), origin);
       await tester.pumpAndSettle();
       await tester.previewBackSwipe(.5);
-      expect(
-        corners(flying),
-        BorderRadius.lerp(start, BorderRadius.circular(20), .5),
-      );
+      expect(corners(flying), start);
       await tester.commitBackSwipeAndSettle();
       expect(corners(card), start);
       expect(tester.getRect(card.hitTestable()), origin);

@@ -883,7 +883,12 @@ extension _GalleryAnnualPage on _GalleryViewState {
               (
                 heading: showDay ? '${date.month}月${date.day}日' : null,
                 trip: record,
-                last: lastOfDay,
+                previous: showDay
+                    ? null
+                    : _annualRecord(trips[index - 1], records),
+                next: lastOfDay
+                    ? null
+                    : _annualRecord(trips[index + 1], records),
                 transitionId: trip.id,
               ),
               card: card,

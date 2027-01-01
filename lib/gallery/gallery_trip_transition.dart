@@ -11,13 +11,13 @@ class _GalleryTripSource extends StatefulWidget {
     required this.controller,
     required this.id,
     required this.child,
-    this.businessCorners,
+    this.business = false,
   });
   final _GalleryAnchorRegistry registry;
   final GalleryController controller;
   final String id;
   final Widget child;
-  final BorderRadius? businessCorners;
+  final bool business;
 
   @override
   State<_GalleryTripSource> createState() => _GalleryTripSourceState();
@@ -132,14 +132,11 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
     // Annual milestones can open a business trip from a plain list row.
     // Only a real ticket at both ends can take the shared ticket path.
     final trip = route.configuration.entry.trip;
-    final corners = source == null
-        ? previous?._business?.corners
-        : source.businessCorners;
-    if (corners != null &&
+    if ((source?.business ?? (previous?._business != null)) &&
         trip != null &&
         trip['fieldJson'] == null &&
         _isBusinessTicket(trip)) {
-      _business = _BusinessFlightAnchors(corners);
+      _business = _BusinessFlightAnchors();
     }
     registry.tripFlights[id] = this;
     _route = route;
@@ -210,7 +207,9 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
           anchor: _lastAnchor!,
           progress: progress,
           corners: BorderRadius.lerp(
-            business?.corners ?? const BorderRadius.all(Radius.circular(18)),
+            business == null
+                ? const BorderRadius.all(Radius.circular(18))
+                : _BusinessTicket.standalone,
             drawer
                 ? const BorderRadius.horizontal(left: Radius.circular(24))
                 : const BorderRadius.vertical(top: Radius.circular(24)),
@@ -300,8 +299,6 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
 /// Measure after layout, in the unscaled sheet's coordinates. This includes
 /// the scroll offset but excludes the outer window's animated translation.
 class _BusinessFlightAnchors {
-  _BusinessFlightAnchors(this.corners);
-  final BorderRadius corners;
   final detail = GlobalKey();
   final target = GlobalKey();
 
