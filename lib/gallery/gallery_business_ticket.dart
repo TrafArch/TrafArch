@@ -45,8 +45,11 @@ class _RenderBusinessFareLine extends RenderWrap {
 }
 
 class _BusinessTicket extends StatelessWidget {
+  static const standalone = BorderRadius.all(Radius.circular(20));
+
   const _BusinessTicket({
     required super.key,
+    required this.corners,
     required this.heading,
     required this.fareBelow,
     required this.route,
@@ -54,6 +57,7 @@ class _BusinessTicket extends StatelessWidget {
     this.onTap,
   });
 
+  final BorderRadius corners;
   final Widget heading;
   final Widget? fareBelow;
   final Widget route;
@@ -62,7 +66,13 @@ class _BusinessTicket extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(20);
+    final radius = corners == standalone
+        ? standalone
+        : BorderRadius.lerp(
+            corners,
+            standalone,
+            _BusinessFlightScope.of(context)?.progress ?? 0,
+          )!;
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: radius,
@@ -82,7 +92,7 @@ class _BusinessTicket extends StatelessWidget {
         borderRadius: radius,
         child: CustomPaint(
           painter: highContrast ? null : const _FlightLines(),
-          foregroundPainter: _TicketEdge(highContrast),
+          foregroundPainter: _TicketEdge(highContrast, radius),
           child: Material(
             color: Colors.transparent,
             child: InkWell(
@@ -205,15 +215,24 @@ class _FlightLines extends CustomPainter {
 }
 
 class _TicketEdge extends CustomPainter {
-  const _TicketEdge(this.highContrast);
+  const _TicketEdge(this.highContrast, this.radius);
   final bool highContrast;
+  final BorderRadius radius;
 
   @override
   void paint(Canvas canvas, Size size) {
     final width = highContrast ? 2.0 : 1.0;
-    final frame = RRect.fromRectAndRadius(
-      Offset.zero & size,
-      const Radius.circular(20),
+    // At an internal join the group already paints an inset separator.
+    // Extend that end of the stroke outside the clip until its corners open.
+    double outset(Radius corner) =>
+        width * (1 - (corner.x / 20).clamp(0.0, 1.0));
+    final frame = radius.toRRect(
+      Rect.fromLTRB(
+        0,
+        -outset(radius.topLeft),
+        size.width,
+        size.height + outset(radius.bottomLeft),
+      ),
     );
     canvas.drawRRect(
       frame.deflate(width / 2),
@@ -226,5 +245,5 @@ class _TicketEdge extends CustomPainter {
 
   @override
   bool shouldRepaint(_TicketEdge oldDelegate) =>
-      oldDelegate.highContrast != highContrast;
+      oldDelegate.highContrast != highContrast || oldDelegate.radius != radius;
 }

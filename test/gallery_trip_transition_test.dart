@@ -188,6 +188,45 @@ void main() {
     });
   }
 
+  testWidgets('同日混排首行、中间和末行的黑金票从所属行的真实圆角展开再收回', (tester) async {
+    showBusinessTicket(foreign: false);
+    final business = controller.trips.single;
+    final normal = {...business, 'amount': '-¥7.00'}..remove('seatLabel');
+    final card = find.byValueKey('trip-vip-ticket');
+    final flying = find.byValueKey('trip-flight-ticket').descendant(card);
+    BorderRadiusGeometry corners(Finder row) => tester
+        .widget<ClipRRect>(row.descendant(find.byType(ClipRRect)).first)
+        .borderRadius;
+    await pumpTrips(tester);
+    for (final index in [0, 1, 2]) {
+      controller.update(
+        () => controller.trips = [
+          for (var i = 0; i < 3; i++) i == index ? business : {...normal},
+        ],
+      );
+      await tester.pumpAndSettle();
+      final start = BorderRadius.vertical(
+        top: index == 0 ? const Radius.circular(24) : Radius.zero,
+        bottom: index == 2 ? const Radius.circular(24) : Radius.zero,
+      );
+      expect(corners(card), start);
+      final origin = tester.getRect(card);
+      await tester.tapAndPump(card);
+      expect(corners(flying), start);
+      expect(tester.getRect(flying), origin);
+      await tester.pumpAndSettle();
+      await tester.previewBackSwipe(.5);
+      expect(
+        corners(flying),
+        BorderRadius.lerp(start, BorderRadius.circular(20), .5),
+      );
+      await tester.commitBackSwipeAndSettle();
+      expect(corners(card), start);
+      expect(tester.getRect(card.hitTestable()), origin);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('黑金票详情滚过票面后返回，取消保留阅读位置，点遮罩收回原票', (tester) async {
     showBusinessTicket(foreign: false);
     controller.trips.single['tuReaderDetails'] = [

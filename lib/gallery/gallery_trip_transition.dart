@@ -11,13 +11,13 @@ class _GalleryTripSource extends StatefulWidget {
     required this.controller,
     required this.id,
     required this.child,
-    this.business = false,
+    this.businessCorners,
   });
   final _GalleryAnchorRegistry registry;
   final GalleryController controller;
   final String id;
   final Widget child;
-  final bool business;
+  final BorderRadius? businessCorners;
 
   @override
   State<_GalleryTripSource> createState() => _GalleryTripSourceState();
@@ -132,11 +132,14 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
     // Annual milestones can open a business trip from a plain list row.
     // Only a real ticket at both ends can take the shared ticket path.
     final trip = route.configuration.entry.trip;
-    if ((source?.business ?? (previous?._business != null)) &&
+    final corners = source == null
+        ? previous?._business?.corners
+        : source.businessCorners;
+    if (corners != null &&
         trip != null &&
         trip['fieldJson'] == null &&
         _isBusinessTicket(trip)) {
-      _business = _BusinessFlightAnchors();
+      _business = _BusinessFlightAnchors(corners);
     }
     registry.tripFlights[id] = this;
     _route = route;
@@ -192,27 +195,27 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
         if (anchor != null) _lastAnchor = anchor;
         final progress = route.motionProgress(route.animation!).clamp(0.0, 1.0);
         final business = _business;
-        // Keep the old list from bleeding through the new fields. Allow the
-        // ticket to clear the header before showing the sheet title.
         final reveal = business == null
             ? GalleryMotion.sharedDetailReveal(progress)
-            : const Interval(
-                .46,
-                .86,
-                curve: Curves.easeInOutCubic,
-              ).transform(progress);
+            : GalleryMotion.businessDetail.transform(progress);
         final backdrop = business == null
             ? Color.lerp(tokens.surface, tokens.raised, reveal)!
             : Color.lerp(
                 null,
                 tokens.raised,
-                const Interval(0, .24).transform(progress),
+                GalleryMotion.businessBackdrop.transform(progress),
               )!;
         return _GalleryTripPaintSurface(
           key: const ValueKey('gallery-trip-transform'),
           anchor: _lastAnchor!,
           progress: progress,
-          drawer: drawer,
+          corners: BorderRadius.lerp(
+            business?.corners ?? const BorderRadius.all(Radius.circular(18)),
+            drawer
+                ? const BorderRadius.horizontal(left: Radius.circular(24))
+                : const BorderRadius.vertical(top: Radius.circular(24)),
+            progress,
+          )!,
           color: backdrop,
           border: business == null
               ? tokens.line
@@ -297,6 +300,8 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
 /// Measure after layout, in the unscaled sheet's coordinates. This includes
 /// the scroll offset but excludes the outer window's animated translation.
 class _BusinessFlightAnchors {
+  _BusinessFlightAnchors(this.corners);
+  final BorderRadius corners;
   final detail = GlobalKey();
   final target = GlobalKey();
 
@@ -486,50 +491,50 @@ class _GalleryTripPaintSurface extends SingleChildRenderObjectWidget {
     super.key,
     required this.anchor,
     required this.progress,
-    required this.drawer,
+    required this.corners,
     required this.color,
     required this.border,
     required super.child,
   });
   final Rect anchor;
   final double progress;
-  final bool drawer;
+  final BorderRadius corners;
   final Color color, border;
 
   @override
   _GalleryTripRenderSurface createRenderObject(BuildContext context) =>
-      _GalleryTripRenderSurface(anchor, progress, drawer, color, border);
+      _GalleryTripRenderSurface(anchor, progress, corners, color, border);
 
   @override
   void updateRenderObject(
     BuildContext context,
     _GalleryTripRenderSurface renderObject,
-  ) => renderObject.update(anchor, progress, drawer, color, border);
+  ) => renderObject.update(anchor, progress, corners, color, border);
 }
 
 class _GalleryTripRenderSurface extends RenderProxyBox {
   _GalleryTripRenderSurface(
     this.anchor,
     this.progress,
-    this.drawer,
+    this.corners,
     this.color,
     this.border,
   );
   Rect anchor;
   double progress;
-  bool drawer;
+  BorderRadius corners;
   Color color, border;
 
   void update(
     Rect anchor,
     double progress,
-    bool drawer,
+    BorderRadius corners,
     Color color,
     Color border,
   ) {
     this.anchor = anchor;
     this.progress = progress;
-    this.drawer = drawer;
+    this.corners = corners;
     this.color = color;
     this.border = border;
     markNeedsPaint();
@@ -549,17 +554,7 @@ class _GalleryTripRenderSurface extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     if (child == null || size.isEmpty) return;
     final rect = flightRect;
-    final shape = RRect.fromRectAndCorners(
-      Offset.zero & rect.size,
-      topLeft: Radius.circular(lerpDouble(18, 24, progress)!),
-      topRight: Radius.circular(
-        drawer ? lerpDouble(18, 0, progress)! : lerpDouble(18, 24, progress)!,
-      ),
-      bottomLeft: Radius.circular(
-        drawer ? lerpDouble(18, 24, progress)! : lerpDouble(18, 0, progress)!,
-      ),
-      bottomRight: Radius.circular(lerpDouble(18, 0, progress)!),
-    );
+    final shape = corners.toRRect(Offset.zero & rect.size);
     final translated = offset + rect.topLeft;
     context.canvas.drawRRect(shape.shift(translated), Paint()..color = color);
     context.pushClipRRect(

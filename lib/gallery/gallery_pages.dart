@@ -451,8 +451,7 @@ extension _GalleryPages on _GalleryViewState {
         (
           heading: index == 0 ? day.key : null,
           trip: trip,
-          previous: index == 0 ? null : day.value[index - 1],
-          next: index + 1 == day.value.length ? null : day.value[index + 1],
+          last: index + 1 == day.value.length,
           transitionId: '$dayIndex-$index',
         ),
   ];
@@ -462,31 +461,47 @@ extension _GalleryPages on _GalleryViewState {
     GalleryCard? card,
     Widget? footer,
   }) {
-    // The date heading and the rounded panel have different boundaries.
-    // A standalone ticket ends the previous panel and starts a new one.
+    const radius = Radius.circular(24);
+    final first = row.heading != null;
+    final single = first && row.last;
+    final corners = BorderRadius.vertical(
+      top: first ? radius : Radius.zero,
+      bottom: row.last ? radius : Radius.zero,
+    );
     final business = _isBusinessTicket(row.trip);
-    final previous = row.previous;
-    final next = row.next;
-    final first = business || previous == null || _isBusinessTicket(previous);
-    final last = business || next == null || _isBusinessTicket(next);
-    final ticket = _trip(row.trip, card: card, transitionId: row.transitionId);
+    final ticket = _trip(
+      row.trip,
+      card: card,
+      transitionId: row.transitionId,
+      businessCorners: single
+          ? _BusinessTicket.standalone
+          : footer == null
+          ? corners
+          : corners.copyWith(bottomLeft: Radius.zero, bottomRight: Radius.zero),
+    );
+    final content = footer == null
+        ? ticket
+        : _stretchColumn([
+            ticket,
+            if (business)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+                child: footer,
+              )
+            else
+              footer,
+          ]);
     return _stretchColumn([
-      if (row.heading case final heading?)
-        _tripDateHeading(heading)
-      else if (first)
-        _gap(12),
-      if (business) ...[
-        ticket,
-        if (footer != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
-            child: footer,
-          ),
-      ] else
+      if (row.heading case final heading?) _tripDateHeading(heading),
+      if (single && business)
+        content
+      else
         _tripGroupPanel(
-          footer == null ? ticket : _stretchColumn([ticket, footer]),
+          content,
           first: first,
-          last: last,
+          last: row.last,
+          corners: corners,
+          business: business,
         ),
     ]);
   }
@@ -495,12 +510,13 @@ extension _GalleryPages on _GalleryViewState {
     Widget content, {
     required bool first,
     required bool last,
+    required BorderRadius corners,
+    required bool business,
   }) {
     const padding = EdgeInsets.symmetric(horizontal: 14);
     if (first && last) {
       return _panel(content, padding: padding, radius: 24);
     }
-    const radius = Radius.circular(24);
     // The background extends past adjoining rows so only the ends of the
     // panel paint a rounded edge and an end shadow.
     return ClipRect(
@@ -524,18 +540,24 @@ extension _GalleryPages on _GalleryViewState {
           ),
           Material(
             type: MaterialType.transparency,
-            borderRadius: BorderRadius.vertical(
-              top: first ? radius : Radius.zero,
-              bottom: last ? radius : Radius.zero,
-            ),
+            borderRadius: corners,
             clipBehavior: Clip.antiAlias,
-            child: Padding(
-              padding: padding,
-              child: _stretchColumn([
-                if (!first) Divider(height: 1, color: t.line),
-                content,
-              ]),
-            ),
+            child: _stretchColumn([
+              if (!first)
+                ColoredBox(
+                  color: business ? _BusinessInk.smoke : Colors.transparent,
+                  child: Divider(
+                    height: 1,
+                    indent: 14,
+                    endIndent: 14,
+                    color: business ? _BusinessInk.edge : t.line,
+                  ),
+                ),
+              if (business)
+                content
+              else
+                Padding(padding: padding, child: content),
+            ]),
           ),
         ],
       ),
@@ -730,6 +752,7 @@ extension _GalleryPages on _GalleryViewState {
     GalleryCard? card,
     bool summaryOnly = false,
     String? transitionId,
+    BorderRadius businessCorners = _BusinessTicket.standalone,
   }) {
     final rail = trip['kind'] == 'rail';
     final business = _isBusinessTicket(trip);
@@ -1060,6 +1083,7 @@ extension _GalleryPages on _GalleryViewState {
     if (business) {
       final ticket = _BusinessTicket(
         key: ValueKey(summaryOnly ? 'trip-vip-summary' : 'trip-vip-ticket'),
+        corners: businessCorners,
         highContrast: t.highContrast,
         onTap: summaryOnly ? null : openTrip,
         heading: identity(inlineFare: foreign ? null : fare()),
@@ -1072,7 +1096,7 @@ extension _GalleryPages on _GalleryViewState {
         registry: widget.anchors,
         controller: c,
         id: anchorId,
-        business: true,
+        businessCorners: businessCorners,
         child: Semantics(
           button: true,
           label:
