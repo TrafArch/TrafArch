@@ -3,7 +3,8 @@ part of 'gallery_app.dart';
 typedef _GroupedTripRow = ({
   String? heading,
   GalleryRecord trip,
-  bool last,
+  GalleryRecord? previous,
+  GalleryRecord? next,
   String transitionId,
 });
 
@@ -87,7 +88,8 @@ class _IndexedTripRows extends ListBase<_GroupedTripRow> {
           ? (row['date'] as String? ?? '日期未记录')
           : galleryTripDateLabel(date, today),
       trip: row,
-      last: index + 1 == end,
+      previous: within == 0 ? null : ledger[index - 1],
+      next: index + 1 == end ? null : ledger[index + 1],
       transitionId: '$low-$within',
     );
   }

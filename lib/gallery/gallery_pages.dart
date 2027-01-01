@@ -445,60 +445,64 @@ extension _GalleryPages on _GalleryViewState {
     );
   }
 
-  List<({String? heading, GalleryRecord trip, bool last, String transitionId})>
-  _tripGroupRows(Iterable<GalleryRecord> trips) => [
+  List<_GroupedTripRow> _tripGroupRows(Iterable<GalleryRecord> trips) => [
     for (final (dayIndex, day) in _tripsByDate(trips).entries.indexed)
       for (final (index, trip) in day.value.indexed)
         (
           heading: index == 0 ? day.key : null,
           trip: trip,
-          last: index == day.value.length - 1,
+          previous: index == 0 ? null : day.value[index - 1],
+          next: index + 1 == day.value.length ? null : day.value[index + 1],
           transitionId: '$dayIndex-$index',
         ),
   ];
 
   Widget _tripGroupItem(
-    ({String? heading, GalleryRecord trip, bool last, String transitionId}) row,
-  ) => _stretchColumn([
-    if (row.heading case final heading?) _tripDateHeading(heading),
-    _tripGroupRow(
-      row.trip,
-      first: row.heading != null,
-      last: row.last,
-      transitionId: row.transitionId,
-    ),
-  ]);
-
-  Widget _tripGroupRow(
-    GalleryRecord trip, {
-    required bool first,
-    required bool last,
-    required String transitionId,
+    _GroupedTripRow row, {
     GalleryCard? card,
     Widget? footer,
   }) {
+    // The date heading and the rounded panel have different boundaries.
+    // A standalone ticket ends the previous panel and starts a new one.
+    final business = _isBusinessTicket(row.trip);
+    final previous = row.previous;
+    final next = row.next;
+    final first = business || previous == null || _isBusinessTicket(previous);
+    final last = business || next == null || _isBusinessTicket(next);
+    final ticket = _trip(row.trip, card: card, transitionId: row.transitionId);
+    return _stretchColumn([
+      if (row.heading case final heading?)
+        _tripDateHeading(heading)
+      else if (first)
+        _gap(12),
+      if (business) ...[
+        ticket,
+        if (footer != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+            child: footer,
+          ),
+      ] else
+        _tripGroupPanel(
+          footer == null ? ticket : _stretchColumn([ticket, footer]),
+          first: first,
+          last: last,
+        ),
+    ]);
+  }
+
+  Widget _tripGroupPanel(
+    Widget content, {
+    required bool first,
+    required bool last,
+  }) {
     const padding = EdgeInsets.symmetric(horizontal: 14);
-    final ticket = _trip(trip, card: card, transitionId: transitionId);
-    if (_isBusinessTicket(trip)) {
-      return Padding(
-        padding: EdgeInsets.only(top: first ? 0 : 6, bottom: last ? 0 : 6),
-        child: _stretchColumn([
-          ticket,
-          if (footer != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
-              child: footer,
-            ),
-        ]),
-      );
-    }
-    final content = footer == null ? ticket : _stretchColumn([ticket, footer]);
     if (first && last) {
       return _panel(content, padding: padding, radius: 24);
     }
     const radius = Radius.circular(24);
     // The background extends past adjoining rows so only the ends of the
-    // date group paint a rounded edge and an end shadow.
+    // panel paint a rounded edge and an end shadow.
     return ClipRect(
       clipper: _TripGroupClip(first: first, last: last),
       child: Stack(

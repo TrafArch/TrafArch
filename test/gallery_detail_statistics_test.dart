@@ -252,6 +252,72 @@ void main() {
     expect(find.byValueKey('trip-date-10月25日'), findsOneWidget);
   });
 
+  testWidgets('同日黑金票独立留白，普通票分段收圆角且只在段内绘制分隔线', (tester) async {
+    c.liveLedgers = {
+      c.current.id: [
+        for (final (from, business) in [
+          ('北京站', false),
+          ('沙河', false),
+          ('草桥', true),
+          ('大兴机场', true),
+          ('西直门', false),
+        ])
+          {
+            'kind': 'rail',
+            'city': '北京',
+            'title': business ? '地铁 大兴机场线' : '地铁 2号线',
+            'entryStation': from,
+            'exitStation': '终点',
+            'entryTime': '12:37',
+            'exitTime': '14:55',
+            'amount': business ? '-¥50.00' : '-¥7.00',
+            if (business) 'seatLabel': '商务座',
+            'date': '10月23日',
+            'isoDate': '2026-10-23',
+          },
+      ],
+    };
+    await mount(tester);
+    tester.view.physicalSize = const Size(412, 1450);
+    await tester.pumpAndSettle();
+    expect(find.byValueKey('trip-date-10月23日'), findsOneWidget);
+    final divider = find.byWidgetPredicate(
+      (w) => w is Divider && w.height == 1,
+    );
+    expect(divider, findsOneWidget);
+    expect(
+      tester.getCenter(divider).dy,
+      inExclusiveRange(
+        tester.getBottomLeft(find.text('北京站')).dy,
+        tester.getTopLeft(find.text('沙河')).dy,
+      ),
+    );
+    Finder panel(String station) =>
+        find.text(station).ancestor(find.byType(Material)).first;
+    final upper = panel('沙河');
+    final lower = panel('西直门');
+    expect(
+      tester.widget<Material>(upper).borderRadius,
+      const BorderRadius.vertical(bottom: Radius.circular(24)),
+    );
+    final shape =
+        tester.widget<Material>(lower).shape! as RoundedRectangleBorder;
+    expect(shape.borderRadius, BorderRadius.circular(24));
+    final seats = find.byValueKey('trip-vip-ticket');
+    expect(seats, findsNWidgets(2));
+    for (final (a, b) in [
+      (upper, seats.first),
+      (seats.first, seats.last),
+      (seats.last, lower),
+    ]) {
+      expect(
+        tester.getTopLeft(b).dy - tester.getBottomLeft(a).dy,
+        closeTo(12, .1),
+      );
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'spending period controls stay fully visible as the face closes',
     (tester) async {
