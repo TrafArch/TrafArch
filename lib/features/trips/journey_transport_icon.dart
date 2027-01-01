@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -12,6 +14,7 @@ class JourneyTransportIcon extends StatelessWidget {
     required this.cityLabel,
     required this.isCrossCity,
     this.size = 21,
+    this.logoFilter,
     this.fallbackIcon,
     this.fallbackColor,
   });
@@ -20,6 +23,7 @@ class JourneyTransportIcon extends StatelessWidget {
   final String? cityLabel;
   final bool isCrossCity;
   final double size;
+  final ColorFilter? logoFilter;
   final IconData? fallbackIcon;
   final Color? fallbackColor;
 
@@ -38,26 +42,27 @@ class JourneyTransportIcon extends StatelessWidget {
     if (mode != TripModeFilter.rail || isCrossCity || city == null) {
       return fallback;
     }
-    return ValueListenableBuilder<int>(
-      valueListenable: downloadedVisualChanges,
-      builder: (context, _, _) => FutureBuilder<DownloadedVisualPack?>(
-        future: loadDownloadedVisualPack(),
-        builder: (context, snapshot) {
-          final svg = snapshot.data?.systemSvg(city);
-          return svg == null
-              ? fallback
-              : SvgPicture.memory(
-                  svg,
-                  key: ObjectKey(svg),
-                  width: size,
-                  height: size,
-                  fit: BoxFit.contain,
-                  excludeFromSemantics: true,
-                  placeholderBuilder: (_) => fallback,
-                  errorBuilder: (_, _, _) => fallback,
-                );
-        },
-      ),
+    // Header and foil must use the same verified revision on every frame,
+    // including when a ticket is first mounted in a transition overlay.
+    return ValueListenableBuilder<DownloadedVisualPack?>(
+      valueListenable: downloadedVisualSnapshot,
+      builder: (context, pack, _) {
+        if (pack == null) unawaited(loadDownloadedVisualPack());
+        final svg = pack?.systemSvg(city);
+        return svg == null
+            ? fallback
+            : SvgPicture.memory(
+                svg,
+                key: ObjectKey(svg),
+                width: size,
+                height: size,
+                fit: BoxFit.contain,
+                colorFilter: logoFilter,
+                excludeFromSemantics: true,
+                placeholderBuilder: (_) => fallback,
+                errorBuilder: (_, _, _) => fallback,
+              );
+      },
     );
   }
 }

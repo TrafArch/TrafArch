@@ -1,5 +1,7 @@
 part of 'gallery_app.dart';
 
+const _tripDetailGutter = 18.0;
+
 /// PopupRoutes cannot participate in Hero flights. Retain the ticket's layout
 /// and source widget while the popup paints its own shared summary.
 class _GalleryTripSource extends StatefulWidget {
@@ -9,11 +11,13 @@ class _GalleryTripSource extends StatefulWidget {
     required this.controller,
     required this.id,
     required this.child,
+    this.business = false,
   });
   final _GalleryAnchorRegistry registry;
   final GalleryController controller;
   final String id;
   final Widget child;
+  final bool business;
 
   @override
   State<_GalleryTripSource> createState() => _GalleryTripSourceState();
@@ -89,8 +93,8 @@ class _GalleryTripSourceState extends State<_GalleryTripSource> {
   );
 }
 
-/// Layout is unchanged throughout the flight. Only the background rectangle,
-/// its clip and proportional content scale move; text never reflows mid-flight.
+/// The sheet stays at its final layout size. A business ticket travels above
+/// the sheet independently, between the list row and the summary slot.
 class _GalleryTripSurface extends StatefulWidget {
   const _GalleryTripSurface({required this.child});
   final Widget child;
@@ -103,6 +107,7 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
   (_GalleryAnchorRegistry, String)? _flight;
   _GalleryPopupRoute? _route;
   Widget? _snapshot;
+  _BusinessFlightAnchors? _business;
   Rect? _lastAnchor;
 
   _GalleryAnchorRegistry? get _registry =>
@@ -121,9 +126,18 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
     // A resized list may recycle this row while the detail stays open. Bind
     // the flight to the ticket id and keep its snapshot across shell changes.
     _flight = (registry, id);
-    _snapshot =
-        registry.tripSources[id]?.widget.child ??
-        registry.tripFlights[id]?._snapshot;
+    final source = registry.tripSources[id]?.widget;
+    final previous = registry.tripFlights[id];
+    _snapshot = source?.child ?? previous?._snapshot;
+    // Annual milestones can open a business trip from a plain list row.
+    // Only a real ticket at both ends can take the shared ticket path.
+    final trip = route.configuration.entry.trip;
+    if ((source?.business ?? (previous?._business != null)) &&
+        trip != null &&
+        trip['fieldJson'] == null &&
+        _isBusinessTicket(trip)) {
+      _business = _BusinessFlightAnchors();
+    }
     registry.tripFlights[id] = this;
     _route = route;
     route._releaseTripSource = _releaseSource;
@@ -177,20 +191,40 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
         );
         if (anchor != null) _lastAnchor = anchor;
         final progress = route.motionProgress(route.animation!).clamp(0.0, 1.0);
-        final reveal = GalleryMotion.sharedDetailReveal(progress);
+        final business = _business;
+        final reveal = business == null
+            ? GalleryMotion.sharedDetailReveal(progress)
+            : GalleryMotion.businessDetail.transform(progress);
+        final backdrop = business == null
+            ? Color.lerp(tokens.surface, tokens.raised, reveal)!
+            : Color.lerp(
+                null,
+                tokens.raised,
+                GalleryMotion.businessBackdrop.transform(progress),
+              )!;
         return _GalleryTripPaintSurface(
           key: const ValueKey('gallery-trip-transform'),
           anchor: _lastAnchor!,
           progress: progress,
-          drawer: drawer,
-          color: Color.lerp(tokens.surface, tokens.raised, reveal)!,
-          border: tokens.line,
+          corners: BorderRadius.lerp(
+            business == null
+                ? const BorderRadius.all(Radius.circular(18))
+                : _BusinessTicket.standalone,
+            drawer
+                ? const BorderRadius.horizontal(left: Radius.circular(24))
+                : const BorderRadius.vertical(top: Radius.circular(24)),
+            progress,
+          )!,
+          color: backdrop,
+          border: business == null
+              ? tokens.line
+              : Color.lerp(null, tokens.line, reveal)!,
           child: LayoutBuilder(
             builder: (context, constraints) {
               final width = constraints.maxWidth;
               final anchorWidth = _lastAnchor!.width;
               final currentWidth = lerpDouble(anchorWidth, width, progress)!;
-              return Stack(
+              final stack = Stack(
                 clipBehavior: Clip.none,
                 fit: StackFit.passthrough,
                 children: [
@@ -202,10 +236,24 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
                       scale: width > 0 && width.isFinite
                           ? currentWidth / width
                           : 1,
-                      child: widget.child,
+                      child: business == null
+                          ? widget.child
+                          : KeyedSubtree(
+                              key: business.detail,
+                              child: widget.child,
+                            ),
                     ),
                   ),
-                  if (_snapshot != null && reveal < 1)
+                  if (business != null && progress < 1)
+                    Positioned.fill(
+                      child: _MovingBusinessTicket(
+                        anchors: business,
+                        start: _lastAnchor!.size,
+                        progress: progress,
+                        child: _snapshot!,
+                      ),
+                    )
+                  else if (business == null && _snapshot != null && reveal < 1)
                     Positioned(
                       left: 0,
                       top: 0,
@@ -232,6 +280,13 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
                     ),
                 ],
               );
+              return business == null
+                  ? stack
+                  : _BusinessFlightScope(
+                      target: business.target,
+                      progress: progress,
+                      child: stack,
+                    );
             },
           ),
         );
@@ -240,55 +295,243 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
   }
 }
 
+/// These keys belong to one popup, including during phone/drawer handoff.
+/// Measure after layout, in the unscaled sheet's coordinates. This includes
+/// the scroll offset but excludes the outer window's animated translation.
+class _BusinessFlightAnchors {
+  final detail = GlobalKey();
+  final target = GlobalKey();
+
+  ({Rect ticket, Rect viewport})? measure() {
+    final root = detail.currentContext?.findRenderObject();
+    final box = target.currentContext?.findRenderObject();
+    if (root is! RenderBox ||
+        box is! RenderBox ||
+        !root.attached ||
+        !box.attached ||
+        !root.hasSize ||
+        !box.hasSize) {
+      return null;
+    }
+    Rect bounds(RenderBox item) =>
+        item.localToGlobal(Offset.zero, ancestor: root) & item.size;
+    final RenderObject? scroll = RenderAbstractViewport.maybeOf(box);
+    final viewport = scroll is RenderBox
+        ? bounds(scroll)
+        : Offset.zero & root.size;
+    return (ticket: bounds(box), viewport: viewport);
+  }
+}
+
+class _BusinessFlightScope extends InheritedWidget {
+  const _BusinessFlightScope({
+    required this.target,
+    required this.progress,
+    required super.child,
+  });
+
+  final GlobalKey target;
+  final double progress;
+
+  static _BusinessFlightScope? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_BusinessFlightScope>();
+
+  @override
+  bool updateShouldNotify(_BusinessFlightScope oldWidget) =>
+      progress != oldWidget.progress || target != oldWidget.target;
+}
+
+/// Reserve the actual summary's space without painting a second ticket.
+class _BusinessTicketTarget extends StatelessWidget {
+  const _BusinessTicketTarget({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = _BusinessFlightScope.of(context);
+    if (scope == null) return child;
+    return Opacity(
+      key: scope.target,
+      opacity: scope.progress < 1 ? 0 : 1,
+      child: TickerMode(enabled: scope.progress == 1, child: child),
+    );
+  }
+}
+
+/// Only the detail-only station labels unfold. The stations, time and fare
+/// stay opaque and are never stretched vertically.
+class _BusinessStopReveal extends StatelessWidget {
+  const _BusinessStopReveal({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = _BusinessFlightScope.of(context)?.progress ?? 0;
+    if (progress == 0) return const SizedBox.shrink();
+    return ClipRect(
+      child: Align(
+        alignment: Alignment.bottomLeft,
+        heightFactor: progress,
+        child: Opacity(
+          opacity: progress,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MovingBusinessTicket extends StatelessWidget {
+  const _MovingBusinessTicket({
+    required this.anchors,
+    required this.start,
+    required this.progress,
+    required this.child,
+  });
+  final _BusinessFlightAnchors anchors;
+  final Size start;
+  final double progress;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: ExcludeSemantics(
+      child: ClipRect(
+        clipper: _BusinessFlightClip(anchors, start, progress),
+        child: Flow(
+          clipBehavior: Clip.none,
+          delegate: _BusinessFlightLayout(anchors, start.width, progress),
+          children: [
+            Material(
+              key: const ValueKey('trip-flight-ticket'),
+              type: MaterialType.transparency,
+              child: child,
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _BusinessFlightLayout extends FlowDelegate {
+  _BusinessFlightLayout(this.anchors, this.startWidth, this.progress);
+  final _BusinessFlightAnchors anchors;
+  final double startWidth;
+  final double progress;
+
+  @override
+  BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) {
+    final endWidth = math.max(
+      0.0,
+      constraints.maxWidth - 2 * _tripDetailGutter,
+    );
+    return BoxConstraints.tightFor(
+      width: lerpDouble(startWidth, endWidth, progress),
+    );
+  }
+
+  @override
+  void paintChildren(FlowPaintingContext context) {
+    final landing = anchors.measure();
+    if (landing == null) {
+      context.paintChild(0);
+      return;
+    }
+    final target = landing.ticket;
+    // After a long scroll, return from just behind the viewport header.
+    // Off-screen scroll distance must not delay the ticket's reappearance.
+    final y = math.max(target.top, landing.viewport.top - target.height);
+    context.paintChild(
+      0,
+      transform: Matrix4.translationValues(
+        target.left * progress,
+        y * progress,
+        0,
+      ),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_BusinessFlightLayout oldDelegate) =>
+      startWidth != oldDelegate.startWidth || progress != oldDelegate.progress;
+
+  @override
+  bool shouldRepaint(_BusinessFlightLayout oldDelegate) =>
+      anchors != oldDelegate.anchors || shouldRelayout(oldDelegate);
+}
+
+class _BusinessFlightClip extends CustomClipper<Rect> {
+  _BusinessFlightClip(this.anchors, this.start, this.progress);
+  final _BusinessFlightAnchors anchors;
+  final Size start;
+  final double progress;
+
+  @override
+  Rect getClip(Size size) {
+    final viewport = anchors.measure()?.viewport ?? Offset.zero & size;
+    return Rect.lerp(Offset.zero & start, viewport, progress)!;
+  }
+
+  @override
+  bool shouldReclip(_BusinessFlightClip oldClipper) =>
+      start != oldClipper.start ||
+      anchors != oldClipper.anchors ||
+      progress != oldClipper.progress;
+}
+
 class _GalleryTripPaintSurface extends SingleChildRenderObjectWidget {
   const _GalleryTripPaintSurface({
     super.key,
     required this.anchor,
     required this.progress,
-    required this.drawer,
+    required this.corners,
     required this.color,
     required this.border,
     required super.child,
   });
   final Rect anchor;
   final double progress;
-  final bool drawer;
+  final BorderRadius corners;
   final Color color, border;
 
   @override
   _GalleryTripRenderSurface createRenderObject(BuildContext context) =>
-      _GalleryTripRenderSurface(anchor, progress, drawer, color, border);
+      _GalleryTripRenderSurface(anchor, progress, corners, color, border);
 
   @override
   void updateRenderObject(
     BuildContext context,
     _GalleryTripRenderSurface renderObject,
-  ) => renderObject.update(anchor, progress, drawer, color, border);
+  ) => renderObject.update(anchor, progress, corners, color, border);
 }
 
 class _GalleryTripRenderSurface extends RenderProxyBox {
   _GalleryTripRenderSurface(
     this.anchor,
     this.progress,
-    this.drawer,
+    this.corners,
     this.color,
     this.border,
   );
   Rect anchor;
   double progress;
-  bool drawer;
+  BorderRadius corners;
   Color color, border;
 
   void update(
     Rect anchor,
     double progress,
-    bool drawer,
+    BorderRadius corners,
     Color color,
     Color border,
   ) {
     this.anchor = anchor;
     this.progress = progress;
-    this.drawer = drawer;
+    this.corners = corners;
     this.color = color;
     this.border = border;
     markNeedsPaint();
@@ -308,17 +551,7 @@ class _GalleryTripRenderSurface extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     if (child == null || size.isEmpty) return;
     final rect = flightRect;
-    final shape = RRect.fromRectAndCorners(
-      Offset.zero & rect.size,
-      topLeft: Radius.circular(lerpDouble(18, 24, progress)!),
-      topRight: Radius.circular(
-        drawer ? lerpDouble(18, 0, progress)! : lerpDouble(18, 24, progress)!,
-      ),
-      bottomLeft: Radius.circular(
-        drawer ? lerpDouble(18, 24, progress)! : lerpDouble(18, 0, progress)!,
-      ),
-      bottomRight: Radius.circular(lerpDouble(18, 0, progress)!),
-    );
+    final shape = corners.toRRect(Offset.zero & rect.size);
     final translated = offset + rect.topLeft;
     context.canvas.drawRRect(shape.shift(translated), Paint()..color = color);
     context.pushClipRRect(

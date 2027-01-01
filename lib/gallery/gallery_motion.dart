@@ -64,6 +64,12 @@ abstract final class GalleryMotion {
   static double sharedDetailReveal(double progress) =>
       const Interval(.14, .75, curve: standard).transform(progress);
 
+  // Cover the list before the detail fields appear, leaving time for the
+  // moving black ticket to clear the sheet title.
+  static const businessBackdrop = Interval(0, .24);
+  static const businessDetail = Interval(.46, .86, curve: standard);
+  static const businessGoldSweep = Duration(milliseconds: 5200);
+
   static const drawerResize = normal;
   static const railResize = medium;
   static const glanceHighlight = Duration(milliseconds: 850);

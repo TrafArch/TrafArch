@@ -879,22 +879,26 @@ extension _GalleryAnnualPage on _GalleryViewState {
             final labels = trip.cards.values
                 .where((name) => name.trim().isNotEmpty)
                 .toSet();
-            return _stretchColumn([
-              if (showDay) _tripDateHeading('${date.month}月${date.day}日'),
-              _tripGroupRow(
-                record,
-                first: showDay,
-                last: lastOfDay,
-                transitionId: trip.id,
-                card: card,
-                footer: labels.isEmpty
+            return _tripGroupItem(
+              (
+                heading: showDay ? '${date.month}月${date.day}日' : null,
+                trip: record,
+                previous: showDay
                     ? null
-                    : Padding(
-                        padding: const EdgeInsets.only(bottom: 11),
-                        child: _caption(labels.join('、')),
-                      ),
+                    : _annualRecord(trips[index - 1], records),
+                next: lastOfDay
+                    ? null
+                    : _annualRecord(trips[index + 1], records),
+                transitionId: trip.id,
               ),
-            ]);
+              card: card,
+              footer: labels.isEmpty
+                  ? null
+                  : Padding(
+                      padding: const EdgeInsets.only(bottom: 11),
+                      child: _caption(labels.join('、')),
+                    ),
+            );
           },
         ),
     ]);

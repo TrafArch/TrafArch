@@ -171,12 +171,14 @@ class _GalleryNavigator extends StatefulWidget {
 }
 
 class _GalleryNavigatorState extends State<_GalleryNavigator>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   final _navigator = GlobalKey<NavigatorState>();
   final _innerBackStack = _GalleryBackStack();
   final _cardFlightEntries = <String, _WalletOrigin>{};
   late final _innerObservers = <NavigatorObserver>[_innerBackStack];
   final _anchors = _GalleryAnchorRegistry();
+  _BusinessGold? _gold;
+  _BusinessGold get businessGold => _gold ??= _BusinessGold(this);
   final Map<String, ModalRoute<void>> _routes = {};
   ModalRoute<dynamic>? _hostRoute;
   _GalleryBackGesture? _gesture;
@@ -241,6 +243,11 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
 
   @override
   void didChangeMetrics() => _anchors.scheduleMeasure();
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _gold?.setResumed(state == AppLifecycleState.resumed);
+  }
 
   void _navigationChanged() {
     _anchors.track(widget.controller.navigationStack.last.anchorId);
@@ -422,6 +429,7 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     widget.controller.removeListener(_navigationChanged);
     widget.preferences.removeListener(_navigationChanged);
     _gesture = null;
+    _gold?.dispose();
     _anchors.dispose();
     _cardFlightEntries.clear();
     super.dispose();

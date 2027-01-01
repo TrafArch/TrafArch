@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'dart:io' show File, Platform, ZLibCodec;
 import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder;
-import 'dart:ui' as ui show Codec, FrameInfo, Image, Picture;
+import 'dart:ui'
+    as ui
+    show Codec, FrameInfo, Gradient, Image, PathMetric, Picture, Shader;
 import 'dart:ui'
     show
         ImageDescriptor,
@@ -157,6 +159,7 @@ part 'gallery_overlays.dart';
 part 'gallery_modal.dart';
 part 'gallery_trip_detail.dart';
 part 'gallery_business_ticket.dart';
+part 'gallery_business_foil.dart';
 part 'gallery_trip_transition.dart';
 part 'gallery_information.dart';
 part 'gallery_navigation.dart';

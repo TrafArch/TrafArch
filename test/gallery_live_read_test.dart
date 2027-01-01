@@ -78,6 +78,7 @@ import 'qingdao_cu_wallet_regression_test.dart' show qingdaoMetroReplay;
 import 'shanghai_local_terminal_regression_test.dart'
     show scanHarbinMirrorLedger;
 import 'support/gallery_actions.dart';
+import 'support/gallery_view.dart';
 import 'support/test_app.dart';
 import 'support/gallery_async.dart';
 import 'support/gallery_capture.dart';
@@ -6373,6 +6374,7 @@ void main() {
   }
 
   testWidgets('大兴机场线商务座黑金票在卡包、详情和年度列表沿用同笔扣款', (tester) async {
+    tester.disableGalleryAnimations();
     final boundary = await prepareCapture(tester);
     final db = testDatabase();
     final fixture = await _showGallery(
@@ -6474,6 +6476,7 @@ void main() {
   });
 
   testWidgets('恢复现场只给北京大兴机场线的单笔人民币50元扣款加商务座', (tester) async {
+    tester.disableGalleryAnimations();
     final boundary = await prepareCapture(tester);
     final fixture = await _showGallery(tester, captureBoundary: boundary);
     for (final (line, amount, city, label, expected) in [

@@ -13,6 +13,7 @@ import 'package:transit_card_analyzer/gallery/gallery_design.dart';
 import 'package:transit_card_analyzer/services/downloaded_visual_pack.dart';
 
 import 'support/gallery_actions.dart';
+import 'support/gallery_back_gesture.dart';
 import 'support/gallery_async.dart';
 import 'support/gallery_fixture.dart';
 import 'support/rail_visual_fixture.dart';
@@ -94,12 +95,16 @@ void main() {
     expect(find.byType(JourneyTransportIcon), findsOneWidget);
     await tester.waitUntil(() => mark.evaluate().isNotEmpty, '普通票应显示北京地铁公司标志');
     final original = tester.widget<SvgPicture>(mark);
+    expect(original.colorFilter, isNull);
+    const goldLogo = ColorFilter.mode(Color(0xFFFFE1A1), BlendMode.srcIn);
+    final foilMark = find.byKey(const ValueKey('business-foil-emblem'));
+    expect(foilMark, findsNothing);
     final mode = find.text('轨道交通');
     final normal = tester.widget<Text>(mode).style!;
     controller.update(
       () => controller.trips[0] = {...rail, 'seatLabel': '商务座'},
     );
-    await tester.pumpAndSettle();
+    await tester.pumpTicketTransition();
     expect(find.byKey(const ValueKey('trip-vip-ticket')), findsOneWidget);
     expect(find.text('异地用卡'), findsOneWidget);
     expect(find.text('北京'), findsOneWidget);
@@ -110,6 +115,23 @@ void main() {
     expect(premium.height, normal.height);
     await tester.waitUntil(() => mark.evaluate().isNotEmpty, '商务座应沿用北京地铁公司标志');
     final vip = tester.widget<SvgPicture>(mark);
+    expect(vip.colorFilter, goldLogo);
+    expect(foilMark, findsOneWidget);
+    final foilSvg = find.descendant(
+      of: foilMark,
+      matching: find.byType(SvgPicture),
+    );
+    expect(tester.widget<SvgPicture>(foilSvg).key, original.key);
+    expect(tester.widget<SvgPicture>(foilSvg).colorFilter, isNull);
+    expect(
+      tester.getCenter(foilMark).dx,
+      greaterThan(tester.getCenter(mode).dx),
+    );
+    expect(tester.getSize(foilMark).width, greaterThan(3 * original.width!));
+    expect(
+      find.descendant(of: foilMark, matching: find.byType(ClipPath)),
+      findsWidgets,
+    );
     expect(vip.key, original.key);
     expect(vip.width, original.width);
     expect(vip.height, original.height);
@@ -150,7 +172,7 @@ void main() {
     controller.update(
       () => controller.trips[0] = {...controller.trips.first, 'foreign': false},
     );
-    await tester.pumpAndSettle();
+    await tester.pumpTicketTransition();
     expect(foreign, findsNothing);
     expect(tester.getTopLeft(plane), start);
     expect(tester.getCenter(fare).dy, closeTo(tester.getCenter(seat).dy, 1));
@@ -162,6 +184,49 @@ void main() {
       tester.getTopRight(fare).dx,
       closeTo(tester.getTopRight(ticket).dx - 15, 1),
     );
+    // A new overlay subtree must use the verified logo on its first frame.
+    void expectFlyingLogo() {
+      final flight = find.byKey(const ValueKey('trip-flight-ticket'));
+      final flyingLogo = find.descendant(of: flight, matching: mark);
+      expect(find.descendant(of: flight, matching: foilMark), findsOneWidget);
+      expect(flyingLogo, findsOneWidget);
+      expect(tester.widget<SvgPicture>(flyingLogo).key, original.key);
+      expect(tester.widget<SvgPicture>(flyingLogo).colorFilter, goldLogo);
+      expect(
+        find.descendant(
+          of: flight,
+          matching: find.byIcon(Icons.train_outlined),
+        ),
+        findsNothing,
+      );
+    }
+
+    await tester.tapAndPump(ticket);
+    expectFlyingLogo();
+    await tester.pumpTicketTransition();
+    final summary = find.byKey(const ValueKey('trip-vip-summary'));
+    expect(find.descendant(of: summary, matching: foilMark), findsOneWidget);
+    final detailLogo = find.descendant(of: summary, matching: mark);
+    expect(tester.widget<SvgPicture>(detailLogo).colorFilter, goldLogo);
+    await tester.previewBackSwipe(.4);
+    expectFlyingLogo();
+    await sendBackGesture(tester, 'commitBackGesture');
+    await tester.pumpTicketTransition();
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        FakeAccessibilityFeatures(disableAnimations: true);
+    await tester.pumpTicketTransition();
+    expect(foilMark, findsOneWidget);
+    expect(tester.widget<SvgPicture>(foilSvg).key, original.key);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        FakeAccessibilityFeatures(highContrast: true);
+    await tester.pumpTicketTransition();
+    expect(foilMark, findsNothing);
+    expect(tester.widget<SvgPicture>(mark).key, original.key);
+    expect(tester.widget<SvgPicture>(mark).colorFilter, goldLogo);
+    controller.update(() => controller.trips[0] = rail);
+    await tester.pumpTicketTransition();
+    expect(tester.widget<SvgPicture>(mark).colorFilter, isNull);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
