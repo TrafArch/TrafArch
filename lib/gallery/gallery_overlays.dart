@@ -222,9 +222,9 @@ extension _GalleryOverlays on _GalleryViewState {
       key: const PageStorageKey('trip-detail-scroll'),
       controller: scrollController,
       padding: EdgeInsets.fromLTRB(
-        18,
+        _tripDetailGutter,
         12,
-        18,
+        _tripDetailGutter,
         20 + MediaQuery.paddingOf(context).bottom,
       ),
       child: _adaptiveTripDetail(),

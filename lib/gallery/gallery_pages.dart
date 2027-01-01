@@ -853,7 +853,10 @@ extension _GalleryPages on _GalleryViewState {
         if (summaryOnly) ...[
           _caption(label, color: business ? _BusinessInk.secondary : null),
           _gap(6),
-        ],
+        ] else if (business)
+          _BusinessStopReveal(
+            child: _caption(label, color: _BusinessInk.secondary),
+          ),
         if (rail)
           Wrap(
             spacing: 8,
@@ -1006,7 +1009,9 @@ extension _GalleryPages on _GalleryViewState {
       // Keep the city with its badges when the header needs to wrap.
       return LayoutBuilder(
         builder: (_, bounds) {
-          final gap = bounds.maxWidth < 320 ? 4.0 : 8.0;
+          // The ticket changes width as it moves into the trip summary.
+          // Interpolate the compact gaps so the badges don't jump at 320dp.
+          final gap = ((bounds.maxWidth - 296) / 4).clamp(4.0, 8.0);
           final labels = [line(gap, transport), line(gap, location), ?crossDay];
           if (inlineFare == null) return line(gap, labels);
           return _BusinessFareLine(
@@ -1061,12 +1066,13 @@ extension _GalleryPages on _GalleryViewState {
         fareBelow: foreign ? fare() : null,
         route: journeyPath(),
       );
-      if (summaryOnly) return ticket;
+      if (summaryOnly) return _BusinessTicketTarget(child: ticket);
       return _GalleryTripSource(
         key: ValueKey('trip-source-$anchorId'),
         registry: widget.anchors,
         controller: c,
         id: anchorId,
+        business: true,
         child: Semantics(
           button: true,
           label:

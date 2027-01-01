@@ -120,10 +120,33 @@ void main() {
         flight.descendant(find.text('异地用卡')),
         foreign ? findsOneWidget : findsNothing,
       );
-      await tester.pump(const Duration(milliseconds: 90));
+      // Sample the overlap interval, not just the two resting surfaces.
+      double summaryOpacity() => tester
+          .widget<Opacity>(summary.ancestor(find.byType(Opacity)).first)
+          .opacity;
+      Rect movingTicket() {
+        expect(sourceOpacity(), 0);
+        expect(summaryOpacity(), 0);
+        expect(flight.descendant(card), findsOneWidget);
+        return tester.getRect(flight.descendant(card));
+      }
+
+      expect(movingTicket(), original);
+      await tester.pump(const Duration(milliseconds: 50));
+      final middle = movingTicket();
+      await tester.pump(const Duration(milliseconds: 40));
       final opening = paintedSurface(tester);
+      final later = movingTicket();
       await tester.pumpAndSettle();
       final opened = paintedSurface(tester);
+      final target = tester.getRect(summary);
+      expect(summaryOpacity(), 1);
+      expect(middle.height, inExclusiveRange(original.height, target.height));
+      expect(later.height, inExclusiveRange(middle.height, target.height));
+      expect(
+        (later.center - target.center).distance,
+        lessThan((middle.center - target.center).distance),
+      );
       expect(opening.height, greaterThan(original.height));
       expect(opening.height, lessThan(opened.height));
       expect(summary.descendant(find.text('商务座')), findsOneWidget);
@@ -136,13 +159,21 @@ void main() {
 
       await tester.previewBackSwipe(.4);
       expect(paintedSurface(tester).height, lessThan(opened.height));
+      final reversing = movingTicket();
+      final expected = Rect.lerp(target, original, .4)!;
+      expect(reversing.left, closeTo(expected.left, .5));
+      expect(reversing.top, closeTo(expected.top, .5));
+      expect(reversing.width, closeTo(expected.width, .5));
+      expect(reversing.height, closeTo(expected.height, .5));
       await tester.cancelBackSwipeAndSettle();
       expect(paintedSurface(tester), opened);
+      expect(summaryOpacity(), 1);
+      expect(tester.getRect(summary), target);
       expect(sourceOpacity(), 0);
       if (foreign) {
         await tester.previewBackSwipe(1);
         expect(paintedSurface(tester), original);
-        expect(flight.descendant(card), findsOneWidget);
+        expect(movingTicket(), original);
         await sendBackGesture(tester, 'commitBackGesture');
       } else {
         final handle = find.byValueKey('gallery-sheet-handle');
@@ -156,6 +187,62 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('黑金票详情滚过票面后返回，取消保留阅读位置，点遮罩收回原票', (tester) async {
+    showBusinessTicket(foreign: false);
+    controller.trips.single['tuReaderDetails'] = [
+      for (var i = 1; i <= 28; i++) ('明细', '$i'),
+    ];
+    await pumpTrips(tester);
+    final card = find.byValueKey('trip-vip-ticket');
+    final summary = find.byValueKey('trip-vip-summary');
+    final origin = tester.getRect(card);
+    await tester.tapAndSettle(card);
+    final body = find.byStorageKey('trip-detail-scroll');
+    await tester.dragAndSettle(body, const Offset(0, -480));
+    final scrolled = tester.getRect(summary);
+    expect(scrolled.bottom, lessThan(tester.getTopLeft(body).dy));
+    await tester.previewBackSwipe(.6);
+    final moving = find.byValueKey('trip-flight-ticket').descendant(card);
+    expect(
+      tester.getBottomLeft(moving).dy,
+      greaterThan(paintedSurface(tester).top),
+    );
+    await tester.cancelBackSwipeAndSettle();
+    expect(tester.getRect(summary), scrolled);
+    await tester.tapAt(const Offset(8, 5));
+    await tester.pumpAndSettle();
+    expect(transform, findsNothing);
+    expect(tester.getRect(card.hitTestable()), origin);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('黑金票在紧凑宽度交界处跟手移动，转为宽屏后仍能收回', (tester) async {
+    showBusinessTicket(foreign: true);
+    await pumpTrips(tester, size: const Size(384, 850));
+    final card = find.byValueKey('trip-vip-ticket');
+    final plane = find.byIcon(Icons.flight_takeoff_rounded);
+    final from = tester.getCenter(plane).dx;
+    await tester.tapAndSettle(card);
+    final to = tester
+        .getCenter(find.byValueKey('trip-vip-summary').descendant(plane))
+        .dx;
+    await tester.previewBackSwipe(.5);
+    final moving = find.byValueKey('trip-flight-ticket');
+    expect(
+      tester.getCenter(moving.descendant(plane)).dx,
+      closeTo((from + to) / 2, 1),
+    );
+    await tester.cancelBackSwipeAndSettle();
+    tester.view.physicalSize = const Size(1200, 900);
+    await tester.pumpAndSettle();
+    final origin = tester.getRect(card);
+    await tester.previewBackSwipe(1);
+    expect(tester.getRect(moving.descendant(card)), origin);
+    await tester.commitBackSwipeAndSettle();
+    expect(tester.getRect(card.hitTestable()), origin);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'drag cancellation restores and committed drag joins reverse flight',
