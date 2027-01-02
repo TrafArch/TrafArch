@@ -397,7 +397,7 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         }
         continue;
       }
-      for (final slot in _slots(record.sources)) {
+      for (final (ordinal, slot) in _slots(record.sources).indexed) {
         final batches = [for (final source in slot) source.batchId];
         final original = _tuRow(card, record);
         final sides = <String>[
@@ -428,7 +428,13 @@ List<Map<String, dynamic>> _projectArchiveRecords(
           );
           if (recipients == null) {
             if (side == 'exit' &&
-                links.consumeRepeatedFare(record, key, batches, original)) {
+                links.consumeRepeatedFare(
+                  record,
+                  key,
+                  batches,
+                  original,
+                  ordinal: ordinal,
+                )) {
               // A partial reread keeps its independent display evidence. The same
               // charge already has a wallet row in the original linked capture.
               for (final source in slot) {
@@ -1244,11 +1250,7 @@ class _SavedLinks {
         final batch = source.batchId;
         final applicationKey = fields['displayApplicationKey'];
         if (!isRecharge && applicationKey is String) {
-          _uniqueApplicationLinks.update(
-            (batch, applicationKey),
-            (_) => null,
-            ifAbsent: () => transaction,
-          );
+          (_applicationLinks[(batch, applicationKey)] ??= []).add(transaction);
         }
         for (final key in keys) {
           final queue = _byBatch[batch] ??= {};
@@ -1258,16 +1260,17 @@ class _SavedLinks {
     }
   }
   final _byBatch = <String, Map<(String, bool), List<_TransactionRow>>>{};
-  // Null marks an ambiguous key. This index retains the captured links after
-  // the separate display queues have consumed their matching observations.
-  final _uniqueApplicationLinks = <(String, String), _TransactionRow?>{};
+  // Retain the complete claim set even after display queues consume a slot.
+  final _applicationLinks = <(String, String), List<_TransactionRow>>{};
+  final _verifiedExits = <(ArchiveHistoryRecord, String)>{};
 
   bool consumeRepeatedFare(
     ArchiveHistoryRecord record,
     String key,
     List<String> batches,
-    Map<String, dynamic> fare,
-  ) {
+    Map<String, dynamic> fare, {
+    int ordinal = 0,
+  }) {
     final application = record.kind != ArchiveRecordKind.process;
     if (application &&
         (record.context.applicationId?.isNotEmpty != true ||
@@ -1284,26 +1287,55 @@ class _SavedLinks {
     }
     // Only a link saved within one of this slot's own batches can witness
     // payment. Do not assign a shared terminal or a conflicting wallet.
+    bool matches(_TransactionRow wallet) =>
+        wallet.record.fields['isEntry'] != true &&
+        wallet.record.context.systemId == record.context.systemId &&
+        wallet.record.context.applicationId == record.context.applicationId &&
+        wallet.matchesFare(epoch, fare);
     final queues = <List<_TransactionRow>>[];
-    final candidates = <_TransactionRow>{};
     for (final batch in batches) {
       final queue = _byBatch[batch]?[(key, false)];
       if (queue == null || queue.isEmpty) continue;
-      if (queue.length != 1) return false;
-      // Using an earlier slot must not turn a disputed 1A link into proof.
-      if (application && _uniqueApplicationLinks[(batch, key)] != queue.single) {
+      if (application) {
+        final claims = _applicationLinks[(batch, key)];
+        if (claims == null ||
+            claims.length != queue.length + ordinal ||
+            queue.last.record.fields['displayApplicationKey'] != key) {
+          return false;
+        }
+        if (claims.length > 1 && !_verifiedExits.contains((record, batch))) {
+          // Equal exits are interchangeable only if the whole original batch
+          // is covered by distinct, consistent wallet debits.
+          final slots = record.sources.where((s) => s.batchId == batch);
+          if (slots.length != claims.length) return false;
+          final sequences = <int>{};
+          for (final claim in claims) {
+            final sequence = claim.record.fields['sequence'];
+            if (sequence is! int ||
+                sequence < 0 ||
+                sequence > 0xffff ||
+                !sequences.add(sequence) ||
+                !matches(claim) ||
+                archiveFieldDebit(claim.row) == null) {
+              return false;
+            }
+          }
+          _verifiedExits.add((record, batch));
+        }
+      } else if (queue.length != 1) {
+        return false;
+      }
+      // Multiple captures must point to the same wallet observations.
+      if (queues.isNotEmpty &&
+          (queue.length != queues.first.length ||
+              queue.indexed.any((e) => e.$2 != queues.first[e.$1]))) {
         return false;
       }
       queues.add(queue);
-      candidates.add(queue.single);
     }
-    final wallet = candidates.singleOrNull;
-    if (wallet == null ||
+    if (queues.isEmpty ||
         queues.length == batches.length ||
-        wallet.record.fields['isEntry'] == true ||
-        wallet.record.context.systemId != record.context.systemId ||
-        wallet.record.context.applicationId != record.context.applicationId ||
-        !wallet.matchesFare(epoch, fare)) {
+        !matches(queues.first.last)) {
       return false;
     }
     for (final queue in queues) {

@@ -667,15 +667,15 @@ void main() {
       exitTerminalId: terminal,
       rawHex: raw,
     );
-    final wallet = TransitTrip(
+    TransitTrip wallet(int sequence, {int amount = 300}) => TransitTrip(
       time: exit,
-      amountFen: 300,
+      amountFen: amount,
       overdraftLimitFen: 0,
       isConsume: true,
       typeName: '消费',
       rideStatusName: bus ? '下车' : '出站',
       terminalId: terminal,
-      sequence: 1,
+      sequence: sequence,
       displayApplicationKey: tunionDisplayKey(
         bus ? '1A-bus-false' : '1A-rail-false',
         exit,
@@ -683,15 +683,23 @@ void main() {
         raw,
       ),
     );
-    String capture(int count, {bool linked = false}) => CardSessionSnapshot(
-      context: tunionContext,
-      rails: List.filled(bus ? 0 : count, rail),
-      buses: List.filled(bus ? count : 0, ride),
-      trips: [if (linked) wallet],
-    ).encode();
+    String capture(int count, {bool linked = false, TransitTrip? second}) =>
+        CardSessionSnapshot(
+          context: tunionContext,
+          rails: List.filled(bus ? 0 : count, rail),
+          buses: List.filled(bus ? count : 0, ride),
+          trips: [if (linked) wallet(1), ?second],
+        ).encode();
     const fare = ('TU 0x1A', '-3.00');
     const linked = [('TU 0x18 + 0x1A', '-3.00'), fare];
     const rolled = [('TU 0x18', '-3.00'), ('TU 0x1A', null), fare];
+    const bothRolled = [
+      ('TU 0x18', '-3.00'),
+      ('TU 0x18', '-3.00'),
+      ('TU 0x1A', null),
+      ('TU 0x1A', null),
+    ];
+    final paidTwice = capture(2, linked: true, second: wallet(2));
     for (final (name, snapshots, expected) in [
       ('同批两笔相同扣款', [capture(2)], [fare, fare]),
       ('其中一笔已关联钱包', [capture(2, linked: true)], linked),
@@ -705,6 +713,13 @@ void main() {
       ('重读时钱包已滚出', [capture(2, linked: true), capture(2)], rolled),
       ('钱包滚出且少读一笔', [capture(2, linked: true), capture(1)], rolled),
       ('钱包滚出且多读一笔', [capture(1, linked: true), capture(2)], rolled),
+      ('两笔同键钱包均已滚出', [paidTwice, capture(2)], bothRolled),
+      ('两批同键钱包相同再滚出', [paidTwice, paidTwice, capture(2)], bothRolled),
+      (
+        '两笔同键钱包滚出后少读一个槽位',
+        [paidTwice, capture(1)],
+        [('TU 0x18', '-3.00'), ('TU 0x18 + 0x1A', '-3.00'), ('TU 0x1A', null)],
+      ),
     ]) {
       test('0x1A ${bus ? '公交' : '轨道'}$name，字段回导保留两笔', () async {
         final original = historyFromCaptures(
@@ -731,6 +746,25 @@ void main() {
         );
       });
     }
+    test('0x1A ${bus ? '公交' : '轨道'}同键钱包争用槽位或证据冲突时不抵消独立金额', () async {
+      for (final (count, previous) in [
+        (1, [capture(1, linked: true, second: wallet(2))]),
+        (3, [capture(3, linked: true, second: wallet(2))]),
+        (2, [capture(2, linked: true, second: wallet(2, amount: 400))]),
+        (2, [capture(2, linked: true, second: wallet(1))]),
+        (2, [paidTwice, capture(2, linked: true, second: wallet(3))]),
+      ]) {
+        final restored = await reimportArchiveFields(
+          capture(count),
+          previousSnapshots: previous,
+        );
+        final rows = restored.importedRecords.where(
+          (row) => row['source'] == 'TU 0x1A',
+        );
+        expect(rows, hasLength(count));
+        expect(rows.map((row) => row['amount']), everyElement('-3.00'));
+      }
+    });
   }
 
   test('字段回导保留分别捕获的上下车站线名与原始编码', () async {
