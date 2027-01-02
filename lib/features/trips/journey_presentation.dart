@@ -173,6 +173,7 @@ class JourneyEvent<T> {
     this.cityCode,
     this.cityLabel,
     this.sequence,
+    this.isWalletRecharge = false,
     this.railAppTypeCode,
     this.processPositions = const {},
     this.applicationRecordId,
@@ -194,6 +195,9 @@ class JourneyEvent<T> {
   final String? cityCode;
   final String? cityLabel;
   final int? sequence;
+
+  /// Explicit wallet transaction type, independent of balance reconstruction.
+  final bool isWalletRecharge;
 
   /// Original rail application classification, separate from wallet scope.
   /// Metro and suburban railway cannot form the two halves of one ride.
@@ -239,6 +243,7 @@ class JourneyEvent<T> {
     cityCode: cityCode,
     cityLabel: cityLabel,
     sequence: sequence,
+    isWalletRecharge: isWalletRecharge,
     railAppTypeCode: railAppTypeCode,
     processPositions: processPositions,
     applicationRecordId: applicationRecordId,
@@ -316,8 +321,8 @@ class JourneyPresentation<T> {
   }
 }
 
-/// Pairs only explicit application-record halves or adjacent, consecutive
-/// transaction events. No balance, fare or station-name heuristic is involved.
+/// Pairs explicit application halves or consecutive ride events. Only verified
+/// wallet recharges may separate otherwise consecutive rail endpoints.
 /// Input order is evidence: callers must provide the complete unfiltered stream.
 List<JourneyPresentation<T>> projectJourneys<T>(
   Iterable<JourneyEvent<T>> events,
@@ -392,10 +397,17 @@ List<JourneyPresentation<T>> projectJourneys<T>(
     }
   }
 
-  // Do not remove already consumed or unknown events before checking adjacency:
-  // doing so would conceal an intervening transaction or a missing timestamp.
+  // Never filter the source: consumed, ambiguous and untimed events are barriers.
   for (var i = 0; i + 1 < source.length; i++) {
-    final j = i + 1;
+    if (source[i].isWalletRecharge) continue;
+    var j = i + 1;
+    while (j < source.length &&
+        source[j].isWalletRecharge &&
+        !consumed.contains(j) &&
+        !ambiguousApplication.contains(j)) {
+      j++;
+    }
+    if (j == source.length) break;
     if (consumed.contains(i) ||
         consumed.contains(j) ||
         ambiguousApplication.contains(i) ||
@@ -409,11 +421,35 @@ List<JourneyPresentation<T>> projectJourneys<T>(
     if (!_compatible(entry, exit)) continue;
     final entrySequence = entry.sequence;
     final exitSequence = exit.sequence;
-    final consecutiveTransaction =
+    var consecutiveTransaction =
         entrySequence != null &&
         exitSequence != null &&
         entrySequence >= 0 &&
         exitSequence == entrySequence + 1;
+    Set<String>? rechargeBatches;
+    if (j > i + 1) {
+      if (entry.role != JourneyEventRole.entry ||
+          entry.mode != TripModeFilter.rail ||
+          entry.displayCityCode != exit.displayCityCode ||
+          _journeyCityCode(entry.cityCode) != _journeyCityCode(exit.cityCode)) {
+        continue;
+      }
+      final step = entryIndex < exitIndex ? 1 : -1;
+      final recharges = [
+        for (var k = entryIndex + step; k != exitIndex; k += step) source[k],
+      ];
+      rechargeBatches = _rechargeIntervalBatches(entry, exit, recharges);
+      if (rechargeBatches.isEmpty) continue;
+      // Some wallets use a separate load counter; others number every operation.
+      if (!consecutiveTransaction &&
+          entrySequence != null &&
+          entrySequence >= 0 &&
+          exitSequence == entrySequence + recharges.length + 1) {
+        consecutiveTransaction = recharges.indexed.every(
+          (item) => item.$2.sequence == entrySequence + item.$1 + 1,
+        );
+      }
+    }
     // Original 1E slots are a separate evidence type. Their positive physical
     // indexes may run in either direction, but never bridge a hole or wrap.
     bool uniqueNeighbors(MapEntry<String, int> position, int other) {
@@ -433,6 +469,7 @@ List<JourneyPresentation<T>> projectJourneys<T>(
           final a = position.value;
           final b = exit.processPositions[batch];
           return batch.trim().isNotEmpty &&
+              (rechargeBatches == null || rechargeBatches.contains(batch)) &&
               entry.sourceIds.contains(batch) &&
               exit.sourceIds.contains(batch) &&
               a > 0 &&
@@ -462,7 +499,7 @@ List<JourneyPresentation<T>> projectJourneys<T>(
     final end = exit.endpoint.time!;
     final blocked = source.indexed.any((indexed) {
       final (index, event) = indexed;
-      if (index == entryIndex || index == exitIndex) return false;
+      if (index >= i && index <= j) return false;
       final time = event.endpoint.time;
       return time != null && !time.isBefore(start) && !time.isAfter(end);
     });
@@ -507,6 +544,32 @@ List<JourneyPresentation<T>> projectJourneys<T>(
     return byTime != 0 ? byTime : a.$1.compareTo(b.$1);
   });
   return [for (final item in projected) item.$2];
+}
+
+Set<String> _rechargeIntervalBatches<T>(
+  JourneyEvent<T> entry,
+  JourneyEvent<T> exit,
+  List<JourneyEvent<T>> recharges,
+) {
+  final batches = entry.sourceIds.intersection(exit.sourceIds)
+    ..removeWhere((id) => id.trim().isEmpty);
+  var previous = entry.endpoint.time!;
+  for (final recharge in recharges) {
+    final time = recharge.endpoint.time;
+    if (recharge.evidenceSource != JourneyEvidenceSource.transaction ||
+        recharge.mode != TripModeFilter.other ||
+        recharge.role != JourneyEventRole.unknown ||
+        recharge.applicationRecordId != null ||
+        recharge.scopeKey != entry.scopeKey ||
+        time == null ||
+        time.isUtc != previous.isUtc ||
+        !time.isAfter(previous)) {
+      return const {};
+    }
+    batches.retainAll(recharge.sourceIds);
+    previous = time;
+  }
+  return previous.isBefore(exit.endpoint.time!) ? batches : const {};
 }
 
 class _JourneyOperation<T> {
