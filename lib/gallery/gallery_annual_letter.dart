@@ -63,46 +63,57 @@ class _AnnualLetterHost extends StatefulWidget {
 }
 
 class _AnnualLetterHostState extends State<_AnnualLetterHost> {
-  var _celebrating = false;
+  (int, int)? _celebrationRevision;
 
-  GalleryController get _c =>
-      context.findAncestorStateOfType<_GalleryViewState>()!.c;
+  _GalleryViewState get _view =>
+      context.findAncestorStateOfType<_GalleryViewState>()!;
 
   void _open() {
-    if (_celebrating || widget.blocked) return;
-    final first = !_c.annualLetterOpenedYears.contains(widget.year);
+    if (_celebrationRevision != null || widget.blocked) return;
+    final view = _view;
+    final first = !view.c.annualLetterOpenedYears.contains(widget.year);
     if (!first || widget.reduceMotion) {
-      _c.openAnnualLetter(widget.snapshot);
+      view.c.openAnnualLetter(widget.snapshot);
       return;
     }
-    setState(() => _celebrating = true);
+    setState(() => _celebrationRevision = view.widget.navigationRevision());
   }
 
   void _finishCelebration() {
-    if (!_celebrating) return;
-    setState(() => _celebrating = false);
-    _c.openAnnualLetter(widget.snapshot);
+    final revision = _celebrationRevision;
+    if (revision == null) return;
+    setState(() => _celebrationRevision = null);
+    // The report stays mounted while a city list covers it. A quick round
+    // trip also invalidates the delayed open, even on the original report.
+    final view = _view;
+    if (!view._ownsPageAction(revision)) return;
+    view.c.openAnnualLetter(widget.snapshot);
   }
 
   @override
   void didUpdateWidget(_AnnualLetterHost oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.year != oldWidget.year || widget.blocked) {
-      _celebrating = false;
+    final revision = _celebrationRevision;
+    if (revision != null &&
+        (widget.year != oldWidget.year ||
+            widget.blocked ||
+            !_view._ownsPageAction(revision))) {
+      _celebrationRevision = null;
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final celebrating = _celebrationRevision != null;
     return _AnnualLetterPull(
-      read: _c.annualLetterOpenedYears.contains(widget.year),
-      blocked: widget.blocked || _celebrating,
+      read: _view.c.annualLetterOpenedYears.contains(widget.year),
+      blocked: widget.blocked || celebrating,
       onOpen: _open,
       child: Stack(
         children: [
           widget.child,
           _AnnualLetterCelebration(
-            playing: _celebrating,
+            playing: celebrating,
             reduceMotion: widget.reduceMotion,
             onReady: _finishCelebration,
           ),

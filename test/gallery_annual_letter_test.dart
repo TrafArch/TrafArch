@@ -422,6 +422,47 @@ void main() {
     });
   }
 
+  for (final returnEarly in [false, true]) {
+    testWidgets('来信礼炮期间查看城市行程${returnEarly ? '并立即返回' : ''}，旧请求不会打开信纸', (
+      tester,
+    ) async {
+      final app = await boot(tester);
+      await openTicket(
+        tester,
+        app,
+        id: 'letter-city-$returnEarly',
+        cities: const {'3100': '上海市', '6900': '重庆市'},
+      );
+      final open = find.byValueKey('annual-letter-open');
+      final sheet = find.byValueKey('annual-letter-sheet');
+      final trips = find.text('2026 年 · 1 趟');
+      await tester.ensureVisibleAndSettle(open);
+      await tester.tapAndPump(open, advanceMs: 100);
+      expect(sheet, findsNothing);
+      await tester.tapAndPump(find.text('重庆'), advanceMs: 100);
+      expect(trips, findsOneWidget);
+      if (returnEarly) {
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+      }
+      await tester.pump(GalleryMotion.letterConfettiOpen);
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+      if (!returnEarly) {
+        expect(trips, findsOneWidget);
+        await tester.popAndSettle();
+      }
+      expect(find.text('打开来信'), findsOneWidget);
+      expect(open.hitTestable(), findsOneWidget);
+      await tester.tapAndPump(open, advanceMs: 600);
+      await tester.pumpAndSettle();
+      expect(sheet, findsOneWidget);
+      await tester.popAndSettle();
+      expect(find.text('再读一次'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('全部行程横向滑入，行程卡片仍从原位展开', (tester) async {
     final app = await boot(tester);
     await openTicket(tester, app, id: 'annual-slide-2026');
