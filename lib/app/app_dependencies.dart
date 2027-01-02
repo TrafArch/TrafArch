@@ -251,7 +251,7 @@ class AppDependencies extends OwnedNotifier {
   String? pendingRecoveryRoute;
   bool pendingRecoveryNavigation = false;
   final Map<String, List<String>> recoveryFilters = {};
-  Completer<void>? _recoveredSave;
+  Completer<bool>? _recoveredSave;
   bool get savingRecoveredCapture => _recoveredSave != null;
 
   Future<void> _recoveryIo = Future.value();
@@ -269,6 +269,21 @@ class AppDependencies extends OwnedNotifier {
 
   bool get _ownsRecoveryStore =>
       identical(_recoveryOwners[_recoveryStoreKey], _recoveryOwner);
+
+  Future<void> _writeOwnedRecovery(RecoveryState state) async {
+    // The owner can change while this write waits behind a QR operation.
+    if (!_ownsRecoveryStore) return;
+    if (disposed) {
+      // A failed save may have no other copy after startup consumed the file.
+      // Preserve an existing checkpoint verbatim, including unknown fields.
+      if (state.capture?.canSave != true ||
+          await _memory.readRecovery() != null ||
+          !_ownsRecoveryStore) {
+        return;
+      }
+    }
+    await _memory.writeRecovery(state.encode());
+  }
 
   Future<void> _clearOwnedRecovery({PendingCardSave? committed}) async {
     if (!_ownsRecoveryStore) return;
@@ -319,7 +334,8 @@ class AppDependencies extends OwnedNotifier {
         _preparingRecovery) {
       return ArchiveSaveResult.stale;
     }
-    final done = _recoveredSave = Completer<void>();
+    final done = _recoveredSave = Completer<bool>();
+    var committed = false;
     archive.pending = item;
     try {
       final result = await archive.savePending(
@@ -332,8 +348,9 @@ class AppDependencies extends OwnedNotifier {
         expectedCardId: expectedCardId,
         onCommitted: () => _discardRecoveryFile(committed: item),
       );
+      committed = result.succeeded;
       if (!disposed && identical(capture, recoveredCapture)) {
-        if (result.succeeded) {
+        if (committed) {
           recoveredCapture = capture.withoutPendingSave(
             result == ArchiveSaveResult.skipped
                 ? CaptureSaveDisposition.skipped
@@ -352,7 +369,7 @@ class AppDependencies extends OwnedNotifier {
     } finally {
       if (identical(archive.pending, item)) archive.pending = null;
       _recoveredSave = null;
-      done.complete();
+      done.complete(committed);
       notifyListeners();
     }
   }
@@ -549,7 +566,7 @@ class AppDependencies extends OwnedNotifier {
 
   Future<bool> _prepareRecovery() async {
     // Never overwrite an unconsumed recovery file during cold-start loading.
-    if (!recoveryReady) return false;
+    if (!recoveryReady || !_ownsRecoveryStore) return false;
     _preparingRecovery = true;
     if (scan.listening) unawaited(stopListening());
     // A checkpoint request does not dismiss an open scanner or picker. If
@@ -563,7 +580,10 @@ class AppDependencies extends OwnedNotifier {
       // Queue a fresh checkpoint after the save's post-commit cleanup. A
       // rolled-back transaction must leave the previous checkpoint usable.
       if (_recoveredSave case final save?) {
-        await save.future.timeout(budget);
+        final committed = await save.future.timeout(budget);
+        // Disposal suppresses the UI update, leaving a stale pending capture.
+        // Its transaction already queued cleanup of the original checkpoint.
+        if (committed && disposed) return false;
       }
       final active =
           scan.scanning || (_gallerySave && !hasCompletedRead && scanning);
@@ -651,7 +671,7 @@ class AppDependencies extends OwnedNotifier {
           .finishWrites(
             waitingFor: [
               if (!_unreadRecovery)
-                _withRecoveryStore(() => _memory.writeRecovery(state.encode())),
+                _withRecoveryStore(() => _writeOwnedRecovery(state)),
               flushDiagnostics(),
               archive.finishWrites(),
               archiveTransfer.finishWrites(),
@@ -672,7 +692,9 @@ class AppDependencies extends OwnedNotifier {
         if (!replaced) return false;
         if (!preferencesSaved) consentSaved = false;
       }
-      return !_unreadRecovery &&
+      return !disposed &&
+          _ownsRecoveryStore &&
+          !_unreadRecovery &&
           consentSaved &&
           consentFailures == settings.consentFailureRevision?.call() &&
           !settings.hasUnsavedSettings &&
@@ -1016,11 +1038,13 @@ class AppDependencies extends OwnedNotifier {
     DateTime? capturedAt,
   ) async {
     try {
-      await _withRecoveryStore(() async {
+      return await _withRecoveryStore(() async {
+        if (!_ownsRecoveryStore) return false;
         final text = await _memory.readRecovery();
-        if (text == null) return;
+        if (!_ownsRecoveryStore) return false;
+        if (text == null) return true;
         final checkpoint = jsonDecode(text) as Map<String, dynamic>;
-        if (bytes == null && checkpoint['qrBytes'] == null) return;
+        if (bytes == null && checkpoint['qrBytes'] == null) return true;
         checkpoint['qrBytes'] = bytes;
         if (bytes == null || capturedAt == null) {
           checkpoint.remove('qrCapturedAt');
@@ -1028,8 +1052,8 @@ class AppDependencies extends OwnedNotifier {
           checkpoint['qrCapturedAt'] = capturedAt.toUtc().toIso8601String();
         }
         await _memory.writeRecovery(jsonEncode(checkpoint));
+        return _ownsRecoveryStore;
       });
-      return true;
     } catch (_) {
       return false;
     }

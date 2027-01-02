@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:drift/drift.dart'
+    show ApplyInterceptor, QueryExecutor, QueryInterceptor;
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1000,6 +1003,119 @@ void main() {
     expect(memory.text, isNot(contains('captured-attempt')));
   });
 
+  for (final (outcome, rollback, hasCopy) in [
+    ('提交后清除旧现场', false, true),
+    ('回滚后保留原文件', true, true),
+    ('回滚后补存唯一副本', true, false),
+    ('新实例接管', false, true),
+  ]) {
+    test('KILL 等待恢复卡写入期间退出，$outcome', () async {
+      final gate = _BlockedCardInsert();
+      final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+      addTearDown(db.close);
+      final previous = _state();
+      final memory = _Memory()..text = previous.encode();
+      final first = appFor(memory, database: db);
+      await first.init();
+      await expectEmptyArchive(first);
+      if (hasCopy) {
+        expect(await first.handleMemoryPressure(true), isTrue);
+      }
+      gate.armed = true;
+      final saving = first.saveRecoveredCapture();
+      await gate.entered.future;
+      final kill = first.handleMemoryPressure(true);
+      first.dispose();
+      String? expected = rollback ? memory.text : null;
+      try {
+        if (outcome == '新实例接管') {
+          final nfc = _Nfc();
+          final next = appFor(memory, nfc: nfc, database: db);
+          await next.init();
+          final reading = next.scanOnce();
+          nfc.discover('new-tag');
+          await reading;
+          expect(next.parseQrBytes(sampleQr()), isTrue);
+          expect(await next.handleMemoryPressure(true), isTrue);
+          expected = memory.text!;
+        }
+      } finally {
+        if (rollback) {
+          gate.release.completeError(StateError('archive insert failed'));
+        } else {
+          gate.release.complete();
+        }
+      }
+      expect(
+        await saving,
+        rollback ? ArchiveSaveResult.failed : ArchiveSaveResult.created,
+      );
+      final acknowledged = await kill;
+      await Future<void>.delayed(Duration.zero);
+      if (hasCopy) expect(memory.text == expected, isTrue);
+      expect(acknowledged, isFalse);
+      final reopened = appFor(memory, database: db);
+      await reopened.init();
+      if (rollback) {
+        expect(reopened.recoveredCapture?.canSave, isTrue);
+        expect(reopened.recoveredCapture?.toJson(), previous.capture!.toJson());
+        await expectEmptyArchive(reopened);
+      } else {
+        expect(await reopened.cardRepository.getAllCards(), hasLength(1));
+        if (outcome == '新实例接管') {
+          expect(reopened.qrRaw, sampleQr());
+          expect(reopened.recoveredCapture?.pending, isNull);
+        } else {
+          expect(reopened.recoveredCapture, isNull);
+        }
+      }
+    });
+  }
+
+  test('新实例接管后，旧实例排队的 KILL 和换码都不能改写新现场', () async {
+    final memory = _Memory();
+    final first = appFor(memory);
+    await first.init();
+    final gate = memory.blockRead = Completer<void>();
+    expect(first.parseQrBytes(sampleQr()), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    final kill = first.handleMemoryPressure(true);
+    memory.blockRead = null;
+    final next = appFor(memory, database: first.cardRepository.db);
+    final replacement = sampleQr()..[131] = 0x42;
+    final String expected;
+    try {
+      await next.init();
+      expect(next.parseQrBytes(replacement), isTrue);
+      expect(await next.handleMemoryPressure(true), isTrue);
+      expected = memory.text!;
+    } finally {
+      gate.complete();
+    }
+    final acknowledged = await kill;
+    expect(memory.text == expected, isTrue);
+    expect(await first.qrCheckpointSaved, isFalse);
+    expect(acknowledged, isFalse);
+    expect(await first.handleMemoryPressure(true), isFalse);
+    expect(memory.writes, 1);
+  });
+
+  test('KILL 已交给存储后退出，保留待保存原文但不回报旧实例仍然就绪', () async {
+    final previous = _state();
+    final memory = _Memory()..text = previous.encode();
+    final first = appFor(memory);
+    await first.init();
+    memory.blockWrite = Completer<void>();
+    final kill = first.handleMemoryPressure(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(memory.writes, 1);
+    first.dispose();
+    memory.blockWrite!.complete();
+    expect(await kill, isFalse);
+    final restored = RecoveryState.decode(memory.text!);
+    expect(restored.capture?.toJson(), previous.capture!.toJson());
+  });
+
   for (final save in [true, false]) {
     test('恢复后${save ? '保存' : '放弃'}卡片遇到短暂清理失败，重启不再提示待保存', () async {
       final memory = _Memory()..text = _state().encode();
@@ -1016,7 +1132,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(app.recoveredCapture!.canSave, isFalse);
       expect(memory.text, isNull);
-      final restarted = appFor(memory);
+      final restarted = appFor(memory, database: app.cardRepository.db);
       await restarted.init();
       expect(restarted.recoveredCapture, isNull);
     });
@@ -1939,6 +2055,25 @@ RecoveryState _state({DateTime? savedAt}) {
       ),
     ),
   );
+}
+
+class _BlockedCardInsert extends QueryInterceptor {
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  bool armed = false;
+
+  @override
+  Future<int> runInsert(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    if (armed && !entered.isCompleted) {
+      entered.complete();
+      await release.future;
+    }
+    return executor.runInsert(statement, args);
+  }
 }
 
 class _PendingSettings extends MemorySettingsStore {
