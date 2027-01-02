@@ -1040,6 +1040,10 @@ void main() {
       final first = appFor(memory, database: db);
       await first.init();
       await expectEmptyArchive(first);
+      if (outcome == '新实例接管') {
+        expect(first.parseQrBytes(sampleQr()..[131] = 0x42), isTrue);
+        expect(await first.qrCheckpointSaved, isTrue);
+      }
       if (hasCopy) {
         expect(await first.handleMemoryPressure(true), isTrue);
       }
@@ -1091,6 +1095,106 @@ void main() {
           expect(reopened.recoveredCapture, isNull);
         }
       }
+    });
+  }
+
+  for (final scenario in [
+    '已有副本',
+    '启动已消费',
+    '旧码无获取时间',
+    '换码',
+    '清码',
+    '未再次回收',
+    '其他卡片',
+    '过期',
+    '暂时写入失败',
+    '持续写入失败',
+  ]) {
+    test('恢复卡提交期间退出，独立乘车码跟随本次回收请求和最后选择 $scenario', () async {
+      final gate = _BlockedCardInsert();
+      final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+      addTearDown(db.close);
+      final original = sampleQr();
+      final memory = _Memory()
+        ..text = jsonEncode({
+          ...jsonDecode(_state().encode()) as Map,
+          if (scenario == '旧码无获取时间') 'qrBytes': original,
+        });
+      final app = appFor(memory, database: db);
+      await app.init();
+      final captured = DateTime.utc(2026, 12, 1, 10, 6, 50, 123, 456);
+      if (scenario != '旧码无获取时间') {
+        expect(app.parseQrBytes(original, capturedAt: captured), isTrue);
+        expect(await app.qrCheckpointSaved, isTrue);
+      }
+      if (scenario != '启动已消费') {
+        expect(await app.handleMemoryPressure(true), isTrue);
+      }
+      gate.armed = true;
+      final save = app.saveRecoveredCapture();
+      await gate.entered.future;
+      final kill = scenario == '未再次回收' ? null : app.handleMemoryPressure(true);
+      final next = sampleQr()..[131] = 0x42;
+      final later = captured.add(const Duration(minutes: 1));
+      String? unrelated;
+      try {
+        if (scenario == '已有副本') {
+          memory.blockWrite = Completer<void>();
+        } else if (scenario == '清码') {
+          expect(await app.clearQr(), isTrue);
+        } else if (scenario == '换码') {
+          expect(app.parseQrBytes(next, capturedAt: later), isTrue);
+          expect(await app.qrCheckpointSaved, isTrue);
+        } else if (scenario == '暂时写入失败' || scenario == '持续写入失败') {
+          memory.failedWrites = scenario == '暂时写入失败' ? 1 : 2;
+        } else if (scenario == '其他卡片' || scenario == '过期') {
+          final previous = jsonDecode(memory.text!) as Map;
+          if (scenario == '其他卡片') {
+            previous['capture']['pending']['fingerprint'] = 'TU::987654';
+          } else {
+            previous['savedAt'] = DateTime.now()
+                .toUtc()
+                .subtract(const Duration(days: 2))
+                .toIso8601String();
+          }
+          memory.text = unrelated = jsonEncode(previous);
+        }
+        app.dispose();
+      } finally {
+        gate.release.complete();
+      }
+      expect(await save, ArchiveSaveResult.created);
+      if (memory.blockWrite case final blocked?) {
+        var returned = false;
+        unawaited(kill!.then((_) => returned = true));
+        try {
+          await Future<void>.delayed(Duration.zero);
+          expect(memory.writes, 2);
+          expect(returned, isFalse);
+        } finally {
+          blocked.complete();
+        }
+      }
+      if (kill != null) expect(await kill, isFalse);
+      await Future<void>.delayed(Duration.zero);
+      if (unrelated != null ||
+          scenario == '清码' ||
+          scenario == '未再次回收' ||
+          scenario == '持续写入失败') {
+        expect(memory.text, unrelated);
+        return;
+      }
+      final reopened = appFor(memory, database: db);
+      await reopened.init();
+      expect(reopened.recoveredCapture, isNull);
+      expect(reopened.pendingCardSave, isNull);
+      expect(await reopened.cardRepository.getAllCards(), hasLength(1));
+      expect(reopened.qrRaw, scenario == '换码' ? next : original);
+      expect(reopened.qr.capturedAt, switch (scenario) {
+        '换码' => later,
+        '旧码无获取时间' => null,
+        _ => captured,
+      });
     });
   }
 
@@ -2184,6 +2288,7 @@ class _Memory implements MemoryPlatform {
   int writes = 0;
   int failedReads = 0;
   int failedClears = 0;
+  int failedWrites = 0;
   Completer<void>? blockRead;
   Completer<void>? blockWrite;
   @override
@@ -2213,6 +2318,10 @@ class _Memory implements MemoryPlatform {
   Future<void> writeRecovery(String content) async {
     writes++;
     await blockWrite?.future;
+    if (failedWrites > 0) {
+      failedWrites--;
+      throw PlatformException(code: 'RECOVERY_IO_FAILED');
+    }
     text = content;
   }
 }

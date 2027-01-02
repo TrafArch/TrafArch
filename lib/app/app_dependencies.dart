@@ -296,21 +296,41 @@ class AppDependencies extends OwnedNotifier {
       // The write outlived the UI. Only consume its original pending read.
       // A new instance may claim the file during either asynchronous step.
       final saved = await _memory.readRecovery();
-      if (saved == null || !_ownsRecoveryStore) return;
-      final capture = (await _decodeRecovery(saved))?.capture;
-      final item = capture?.pending;
-      if (!_ownsRecoveryStore ||
-          capture?.canSave != true ||
-          item == null ||
-          committed.pendingSaveId.isEmpty ||
-          committed.fingerprint.isEmpty ||
-          item.pendingSaveId != committed.pendingSaveId ||
-          item.fingerprint != committed.fingerprint ||
-          item.readAt?.microsecondsSinceEpoch !=
-              committed.readAt?.microsecondsSinceEpoch ||
-          item.sessionDataJson != committed.sessionDataJson) {
-        return;
+      if (!_ownsRecoveryStore) return;
+      if (saved != null) {
+        final capture = (await _decodeRecovery(saved))?.capture;
+        final item = capture?.pending;
+        if (!_ownsRecoveryStore ||
+            capture?.canSave != true ||
+            item == null ||
+            committed.pendingSaveId.isEmpty ||
+            committed.fingerprint.isEmpty ||
+            item.pendingSaveId != committed.pendingSaveId ||
+            item.fingerprint != committed.fingerprint ||
+            item.readAt?.microsecondsSinceEpoch !=
+                committed.readAt?.microsecondsSinceEpoch ||
+            item.sessionDataJson != committed.sessionDataJson) {
+          return;
+        }
       }
+      // Only a KILL waiting for this recovered save needs a new checkpoint.
+      // Use the last QR choice, never the code in an older copy on disk.
+      if (_preparingRecovery &&
+          identical(recoveredCapture?.pending, committed) &&
+          qr.qrRaw?.isNotEmpty == true) {
+        try {
+          final content = _recoveryState(null).encode();
+          await _retryRecoveryIo(
+            () => _memory.writeRecovery(content),
+            canRetry: () => _preparingRecovery && _ownsRecoveryStore,
+          );
+          return;
+        } catch (_) {
+          // A failed replacement must not offer the committed card again.
+          if (!_ownsRecoveryStore) return;
+        }
+      }
+      if (saved == null) return;
     }
     await _memory.clearRecovery();
   }
@@ -464,11 +484,17 @@ class AppDependencies extends OwnedNotifier {
     recoveryFilters.clear();
   }
 
-  Future<T> _retryRecoveryIo<T>(Future<T> Function() operation) async {
+  Future<T> _retryRecoveryIo<T>(
+    Future<T> Function() operation, {
+    bool Function()? canRetry,
+  }) async {
     try {
       return await operation();
     } on PlatformException catch (error) {
-      if (disposed || error.code != 'RECOVERY_IO_FAILED') rethrow;
+      if (error.code != 'RECOVERY_IO_FAILED' ||
+          !(canRetry?.call() ?? !disposed)) {
+        rethrow;
+      }
       return operation();
     }
   }
@@ -574,6 +600,16 @@ class AppDependencies extends OwnedNotifier {
     }
   }
 
+  RecoveryState _recoveryState(RecoveryCapture? capture) => RecoveryState(
+    savedAt: DateTime.now(),
+    tab: recoveryTab,
+    route: recoveryRoute,
+    capture: capture,
+    qrBytes: qr.qrRaw,
+    qrCapturedAt: qr.capturedAt,
+    filters: Map.of(recoveryFilters),
+  );
+
   Future<bool> _prepareRecovery() async {
     // Never overwrite an unconsumed recovery file during cold-start loading.
     if (!recoveryReady || !_ownsRecoveryStore) return false;
@@ -591,9 +627,12 @@ class AppDependencies extends OwnedNotifier {
       // rolled-back transaction must leave the previous checkpoint usable.
       if (_recoveredSave case final save?) {
         final committed = await save.future.timeout(budget);
-        // Disposal suppresses the UI update, leaving a stale pending capture.
-        // Its transaction already queued cleanup of the original checkpoint.
-        if (committed && disposed) return false;
+        // Disposal leaves a stale pending capture in memory. Its transaction
+        // already queued the cleanup and any independent QR handoff.
+        if (committed && disposed) {
+          await _recoveryIo.timeout(budget - elapsed.elapsed);
+          return false;
+        }
       }
       final active =
           scan.scanning || (_gallerySave && !hasCompletedRead && scanning);
@@ -669,15 +708,7 @@ class AppDependencies extends OwnedNotifier {
         await _pendingQrClear!.timeout(budget - elapsed.elapsed);
       }
       var savedQrRevision = _qrContentRevision;
-      final state = RecoveryState(
-        savedAt: DateTime.now(),
-        tab: recoveryTab,
-        route: recoveryRoute,
-        capture: capture,
-        qrBytes: qr.qrRaw,
-        qrCapturedAt: qr.capturedAt,
-        filters: Map.of(recoveryFilters),
-      );
+      final state = _recoveryState(capture);
       var consentSaved = await settings
           .finishWrites(
             waitingFor: [
