@@ -10,7 +10,7 @@ import 'support/gallery_view.dart';
 
 void main() {
   for (final kind in ['rail', 'other']) {
-    testWidgets('$kind 换乘与推测优惠可并列，起算证据空白时不显示', (tester) async {
+    testWidgets('$kind 票面与详情保留换乘和月累计，隐藏推测优惠和空白起算', (tester) async {
       final controller = sampleGalleryController();
       addTearDown(controller.dispose);
       tester.useGallerySize(const Size(390, 892));
@@ -28,17 +28,18 @@ void main() {
       controller.navigate(GalleryPage.trips);
       await tester.mountAndSettle(GalleryApp(controller: controller));
       expect(find.text('换乘'), findsOneWidget);
-      expect(find.text('推测优惠'), findsOneWidget);
+      expect(find.text('推测优惠'), findsNothing);
       expect(find.text('优惠'), findsNothing);
       expect(find.text('起算'), findsNothing);
       expect(find.text('月累计'), findsOneWidget);
       controller.showOverlay(GalleryOverlay.trip, trip: trip);
       await tester.pumpAndSettle();
       final surface = find.byValueKey('gallery-modal-surface');
-      for (final label in ['换乘', '推测优惠', '月累计']) {
+      for (final label in ['换乘', '月累计']) {
         expect(surface.descendant(find.text(label)), findsOneWidget);
       }
       for (final label in [
+        '推测优惠',
         '识别依据',
         '换乘依据',
         '推测优惠依据',

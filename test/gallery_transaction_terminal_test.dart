@@ -98,7 +98,7 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('上海 CU 单笔地铁按附加时间识别优惠、起算和月累计', (tester) async {
+  testWidgets('上海 CU 单笔地铁仅展示起算和月累计', (tester) async {
     final app = await _readCard(
       tester,
       _TerminalReader(
@@ -112,7 +112,8 @@ void main() {
       '显示上海 CU 消费',
     );
     expect(find.text('换乘'), findsNothing);
-    for (final label in ['推测优惠', '起算', '月累计']) {
+    expect(find.text('推测优惠'), findsNothing);
+    for (final label in ['起算', '月累计']) {
       expect(find.text(label), findsOneWidget);
     }
     const counter = '2024年5月 · ¥70.00 · 1 次';
@@ -134,7 +135,8 @@ void main() {
       '已打开上海卡',
     );
     await tester.pumpAndSettle();
-    expect(find.text('推测优惠'), findsOneWidget);
+    expect(find.text('推测优惠'), findsNothing);
+    expect(find.text('起算'), findsOneWidget);
     await tester.tap(find.text('卡片信息'));
     await tester.pumpAndSettle();
     expect(find.text('上海 CU 月累计'), findsOneWidget);
@@ -144,7 +146,7 @@ void main() {
   });
 
   for (final cu in [false, true]) {
-    testWidgets('上海 ${cu ? 'CU' : 'TU'} 两笔钱包消费同时显示普通换乘和本笔优惠', (tester) async {
+    testWidgets('上海 ${cu ? 'CU' : 'TU'} 两笔钱包消费显示换乘，隐藏推测优惠', (tester) async {
       await _readCard(
         tester,
         _TerminalReader(
@@ -159,7 +161,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(cu ? '-¥10.00' : '-¥ 10.00'), findsNWidgets(2));
       expect(find.text('换乘'), findsOneWidget);
-      expect(find.text('推测优惠'), findsOneWidget);
+      expect(find.text('推测优惠'), findsNothing);
       expect(find.textContaining('2024年5月 · ¥70.00 · 1 次'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
@@ -186,14 +188,14 @@ void main() {
     await tester.tap(find.byValueKey('nav-trips'));
     await tester.pumpAndSettle();
     expect(find.text('换乘'), findsNWidgets(2));
-    expect(find.text('推测优惠'), findsNWidgets(2));
+    expect(find.text('推测优惠'), findsNothing);
     expect(find.textContaining('再减'), findsNothing);
     expect(find.textContaining(RegExp(r'-¥\s*2\.00')), findsNWidgets(3));
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
 
-  testWidgets('苏州 CU 地铁转公交显示换乘及推测优惠，原金额不变', (tester) async {
+  testWidgets('苏州 CU 地铁转公交只显示换乘，原金额不变', (tester) async {
     await _readCard(
       tester,
       _TerminalReader(
@@ -203,11 +205,11 @@ void main() {
     await tester.tap(find.byValueKey('nav-trips'));
     await tester.pumpAndSettle();
     await tester.waitUntil(
-      () => find.text('推测优惠').evaluate().isNotEmpty,
-      '苏州公交换乘推测优惠',
+      () => find.text('换乘').evaluate().isNotEmpty,
+      '苏州公交换乘',
     );
     expect(find.text('-¥10.00'), findsNWidgets(2));
-    expect(find.text('推测优惠'), findsOneWidget);
+    expect(find.text('推测优惠'), findsNothing);
     expect(find.text('换乘'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

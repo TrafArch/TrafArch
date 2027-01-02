@@ -94,8 +94,6 @@ import '../features/transit_analysis/cu_transaction_analysis.dart'
 import '../features/transit_analysis/shanghai_balance_display.dart';
 import '../features/transit_analysis/tft_balances.dart';
 import '../features/transit_analysis/transaction_scene.dart';
-import '../features/transit_analysis/transfer_benefits.dart'
-    show cityTransferRule;
 import '../features/transit_analysis/tunion_analysis_models.dart';
 import '../features/trips/annual_footprints.dart';
 import '../features/trips/journey_transport_icon.dart';

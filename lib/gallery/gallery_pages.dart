@@ -1166,7 +1166,6 @@ extension _GalleryPages on _GalleryViewState {
   Iterable<String> _benefitLabels(GalleryRecord trip) sync* {
     for (final (key, label) in const [
       ('transferEvidence', '换乘'),
-      ('discountEvidence', '推测优惠'),
       ('discountStartEvidence', '起算'),
       ('monthlyEvidence', '月累计'),
     ]) {

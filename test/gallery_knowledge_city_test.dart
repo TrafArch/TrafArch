@@ -92,28 +92,23 @@ void main() {
     (widget) => widget is SvgPicture && widget.bytesLoader is SvgBytesLoader,
   );
 
-  testWidgets('福州城市页在线路之前展示换乘依据，按体系区分同码城市', (tester) async {
+  testWidgets('福州城市页保留线路，不显示换乘规则与票价说明', (tester) async {
     await openCity(
       tester,
       city(name: '福州市', code: '3910', lines: [line('1号线')]),
     );
-    expect(find.text('换乘依据'), findsOneWidget);
-    expect(find.textContaining('3–90 分钟'), findsOneWidget);
-    expect(find.textContaining('公交、地铁刷卡均享 9 折'), findsOneWidget);
-    expect(find.textContaining('公交转地铁：地铁再减 1 元'), findsOneWidget);
-    expect(find.textContaining('地铁转公交、公交转公交：后程公交再减 0.5 元'), findsOneWidget);
-    expect(find.textContaining('地铁按出闸时间'), findsOneWidget);
-    expect(find.textContaining('重新计时'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text('换乘依据')).dy,
-      lessThan(tester.getTopLeft(card(0)).dy),
-    );
+    expect(card(0), findsOneWidget);
+    expect(find.text('换乘依据'), findsNothing);
+    expect(find.textContaining('3–90 分钟'), findsNothing);
+    expect(find.textContaining('9 折'), findsNothing);
+    expect(find.textContaining('再减'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('非福州 TU 城市不套用同码 CU 换乘规则', (tester) async {
-    await openCity(tester, city(code: '3500', lines: []));
-    expect(find.textContaining('地铁按出闸时间'), findsNothing);
+  testWidgets('上海城市页不显示换乘依据', (tester) async {
+    await openCity(tester, city(name: '上海市', code: '2900', lines: []));
+    expect(find.text('换乘依据'), findsNothing);
+    expect(find.textContaining('120 分钟'), findsNothing);
   });
 
   testWidgets('a line icon replaces the name and keeps the line accessible', (
