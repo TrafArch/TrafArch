@@ -106,6 +106,11 @@ class ArchiveDisplayIndex {
 
   // Increment whenever projection, matching or presentation semantics change.
   static const format = 20;
+  // Repository getters create short-lived indexes. Share only the decision
+  // for a few recent old rows on this connection, never the source or body.
+  static final _verifiedDetails =
+      Expando<Map<String, ({String revision, int format})>>();
+  static const _recentDetails = 8;
   // A wallet containing many short histories is still a large report.
   // Inspect only small envelopes. Never parse a large document in a trigger.
   static const _alwaysIndex = 8 * 1024;
@@ -338,15 +343,30 @@ class ArchiveDisplayIndex {
   Future<({ArchiveDisplayEntry entry, int format})?> readWithFormat(
     String id,
   ) async {
-    final row = await _eligibleRow(
-      'v.card_id, v.revision, v.body, v.format',
-      id,
-      detail: true,
-    );
+    const columns = 'v.card_id, v.revision, v.body, v.format';
+    final known = _verifiedDetails[db]?[id];
+    QueryRow? row;
+    if (known != null) {
+      // Never skip wallet ownership, newly paired imports or revision checks.
+      // A background repack can change the format with the same revision.
+      row = await _eligibleRow(columns, id, revision: known.revision);
+      if (row?.read<int>('format') != known.format) {
+        _verifiedDetails[db]?.remove(id);
+        if (row?.read<int>('format') != format) row = null;
+      }
+    }
+    row ??= await _eligibleRow(columns, id, detail: true);
     if (row == null) return null;
+    final version = row.read<int>('format');
+    if (version < format) {
+      final checked = _verifiedDetails[db] ??= {};
+      checked.remove(id);
+      checked[id] = (revision: row.read<String>('revision'), format: version);
+      if (checked.length > _recentDetails) checked.remove(checked.keys.first);
+    }
     return (
       entry: (key: _key(row), body: row.read<Uint8List>('body')),
-      format: row.read<int>('format'),
+      format: version,
     );
   }
 

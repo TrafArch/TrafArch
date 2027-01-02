@@ -140,6 +140,57 @@ void main() {
     expect(await index.pending(), isEmpty);
   });
 
+  test('重复打开已核实的旧详情无需重扫正文，同修订换格式和改档均须重验', () async {
+    await repo.importDocuments([
+      _document('甲').copyWith(importedRecords: const [
+        {
+          'entry_time': '2026-11-30T23:50:00',
+          'amount': '-3.00',
+          'currency': 'CNY',
+          'source': 'TU 0x1A',
+        },
+      ]),
+    ]);
+    final input = await source();
+    await index.publish(input.key, _data);
+    await db.customStatement('UPDATE archive_display_index SET format=19');
+    await db.close();
+    final log = <String>[];
+    final previous = driftRuntimeOptions.debugPrint;
+    driftRuntimeOptions.debugPrint = log.add;
+    try {
+      db = AppDatabase(NativeDatabase(file, logStatements: true));
+      repo = CardRepository(db);
+      expect((await repo.displayIndex.read('stored'))?.key, input.key);
+      log.clear();
+      expect((await repo.displayIndex.read('stored'))?.key, input.key);
+      expect(log.where((s) => s.contains('payload_json')), isEmpty);
+      await db.customStatement(
+        "INSERT INTO archive_identity_keys VALUES('import','other:identity','new')",
+      );
+      expect(await repo.displayIndex.read('stored'), isNull);
+      await db.customStatement(
+        "DELETE FROM archive_identity_keys WHERE kind='import'",
+      );
+      expect((await repo.displayIndex.read('stored'))?.key, input.key);
+      await db.customStatement('UPDATE archive_display_index SET format=18');
+      expect(await repo.displayIndex.read('stored'), isNull);
+      await db.customStatement('UPDATE archive_display_index SET format=19');
+      expect((await repo.displayIndex.read('stored'))?.key, input.key);
+      await repo.renameCard('stored', '乙');
+      expect(await repo.displayIndex.read('stored'), isNull);
+      final next = (await repo.displayIndex.pending()).single;
+      expect(next.revision, isNot(input.key.revision));
+      await repo.displayIndex.publish(next, _data);
+      await db.customStatement('UPDATE archive_display_index SET format=19');
+      log.clear();
+      expect((await repo.displayIndex.read('stored'))?.key, next);
+      expect(log.where((s) => s.contains('payload_json')), isNotEmpty);
+    } finally {
+      driftRuntimeOptions.debugPrint = previous;
+    }
+  });
+
   Future<void> expectReplayedAfterUpgrade(String snapshot, int version) async {
     final doc = _document('甲');
     await repo.importDocuments([
