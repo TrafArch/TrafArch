@@ -17,6 +17,7 @@ import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/app/legal_consent_gate.dart';
 import 'package:transit_card_analyzer/app/startup_placeholder.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
+import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/gallery/gallery_color_engine.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
@@ -128,6 +129,7 @@ void main() {
         await prepareGalleryCapture(tester, outputDirectory: directory);
       }
       final boundary = GlobalKey();
+      final database = testDatabase();
       var store = _Store()..values.remove(SettingsKeys.monetEnabled);
       for (final (stage, seed) in [('cold', gold), ('restart', green)]) {
         final wallpaper = Completer<Color?>();
@@ -136,7 +138,7 @@ void main() {
           calls++;
           return wallpaper.future;
         });
-        await _start(tester, store, system, boundary);
+        await _start(tester, store, system, boundary, database: database);
         expect(calls, 1);
         store.mode.complete(mode.name);
         await tester.pump();
@@ -228,6 +230,94 @@ void main() {
     expect(store.paletteWrites, 0);
     await _stop(tester, store);
   });
+
+  testWidgets('壁纸缓存写入失败，回到前台重试同色并用于下次启动超时回退', (tester) async {
+    final database = testDatabase();
+    final first = Completer<void>();
+    final store = _Store()
+      ..values[SettingsKeys.monetEnabled] = 'true'
+      ..values[SettingsKeys.galleryMonetPalette] = cachedGold
+      ..firstPaletteWrite = first;
+    _wallpaper(tester, () async => green);
+    await _start(
+      tester,
+      store,
+      Brightness.light,
+      GlobalKey(),
+      database: database,
+    );
+    store.mode.complete('light');
+    await tester.pumpAndSettle();
+    _expectHome(tester, Brightness.light, seed: green);
+    first.completeError(FileSystemException('disk full'));
+    await tester.pumpAndSettle();
+    expect(store.values[SettingsKeys.galleryMonetPalette], cachedGold);
+    expect(store.paletteWrites, 1);
+
+    _resume(tester);
+    await tester.pumpAndSettle();
+    expect(
+      decodeGalleryMonetColors(store.values[SettingsKeys.galleryMonetPalette])
+          ?.primary,
+      green,
+    );
+    _resume(tester);
+    await tester.pumpAndSettle();
+    expect(store.paletteWrites, 2);
+    await _stop(tester, store);
+
+    final restarted = _Store()..values.addAll(store.values);
+    final pending = Completer<Color?>();
+    _wallpaper(tester, () => pending.future);
+    await _start(
+      tester,
+      restarted,
+      Brightness.light,
+      GlobalKey(),
+      database: database,
+    );
+    restarted.mode.complete('light');
+    await tester.pumpFromStart(500);
+    await tester.pump();
+    _expectHome(tester, Brightness.light, seed: green);
+    pending.complete(green);
+    await _stop(tester, restarted);
+  });
+
+  for (final revert in [false, true]) {
+    testWidgets('旧写入延迟时立即显示最新壁纸，合并重复缓存请求，改回原色=$revert', (tester) async {
+      final first = Completer<void>();
+      final store = _Store()
+        ..values[SettingsKeys.monetEnabled] = 'true'
+        ..firstPaletteWrite = first;
+      var color = gold;
+      _wallpaper(tester, () async => color);
+      await _start(tester, store, Brightness.light, GlobalKey());
+      store.mode.complete('light');
+      await tester.pumpAndSettle();
+      expect(store.paletteWrites, 1);
+      color = green;
+      _resume(tester);
+      await tester.pumpAndSettle();
+      _expectHome(tester, Brightness.light, seed: green);
+      if (revert) color = gold;
+      _resume(tester);
+      await tester.pumpAndSettle();
+      expect(store.paletteWrites, 1);
+      first.complete();
+      await tester.pumpAndSettle();
+      _expectHome(tester, Brightness.light, seed: color);
+      expect(
+        decodeGalleryMonetColors(store.values[SettingsKeys.galleryMonetPalette])
+            ?.primary,
+        color,
+      );
+      _resume(tester);
+      await tester.pumpAndSettle();
+      expect(store.paletteWrites, revert ? 1 : 2);
+      await _stop(tester, store);
+    });
+  }
 
   testWidgets('莫奈首帧：缓存阻塞不挡系统色，迟到旧缓存不能覆盖', (tester) async {
     final cache = Completer<String?>();
@@ -514,14 +604,20 @@ class _Store extends MemorySettingsStore {
 
   Completer<String?>? receipt;
   Completer<String?>? cache;
+  Completer<void>? firstPaletteWrite;
   final mode = Completer<String?>();
   final other = Completer<void>();
   int reads = 0;
   int paletteWrites = 0;
 
   @override
-  Future<void> write(String key, String value) {
-    if (key == SettingsKeys.galleryMonetPalette) paletteWrites++;
+  Future<void> write(String key, String value) async {
+    if (key == SettingsKeys.galleryMonetPalette) {
+      paletteWrites++;
+      if (paletteWrites == 1 && firstPaletteWrite != null) {
+        await firstPaletteWrite!.future;
+      }
+    }
     return super.write(key, value);
   }
 
@@ -546,15 +642,16 @@ Future<void> _start(
   WidgetTester tester,
   _Store store,
   Brightness system,
-  GlobalKey boundary,
-) async {
+  GlobalKey boundary, {
+  AppDatabase? database,
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(390, 844);
   tester.platformDispatcher.platformBrightnessTestValue = system;
   addTearDown(tester.view.reset);
   addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
   _mockAnalytics(tester);
-  final database = testDatabase();
+  final archive = database ?? testDatabase();
   tester.binding.resetFirstFrameSent();
   await tester.pumpWidget(
     RepaintBoundary(
@@ -564,7 +661,7 @@ Future<void> _start(
         child: TransitCardAnalyzerApp(
           enableUpdateChecks: false,
           createDependencies: () => AppDependencies(
-            database: database,
+            database: archive,
             channel: IdleNfcChannel(),
             settingsStore: store,
             bundle: MissingTestAssets(),

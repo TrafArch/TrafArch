@@ -228,8 +228,10 @@ class _GalleryAppState extends State<GalleryApp> {
   // Null while bootstrapping or when there is no live preference listener.
   bool? _monetEnabled;
 
-  /// The encoded palette persisted by an earlier run; `null` until it is read.
+  /// Last palette read from storage or written successfully.
   String? _cachedMonet;
+  bool _writingMonet = false;
+  String? _pendingMonet;
   final _appearance = _GalleryAppearance();
   final _rootBackStack = _GalleryBackStack();
   late final _rootObservers = <NavigatorObserver>[_rootBackStack];
@@ -431,13 +433,29 @@ class _GalleryAppState extends State<GalleryApp> {
     GalleryMonetColors? monet,
   ) async {
     if (!app.monetEnabled) return;
-    final encoded = monet == null ? '' : encodeGalleryMonetColors(monet);
-    if (encoded == (_cachedMonet ?? '')) return;
-    _cachedMonet = encoded;
-    try {
-      await app.settings.store.write(SettingsKeys.galleryMonetPalette, encoded);
-    } catch (_) {
-      // A failed cache write only costs the next launch its first frame.
+    var encoded = monet == null ? '' : encodeGalleryMonetColors(monet);
+    if (_writingMonet) {
+      // Keep only the latest request, even if it restores the previous color.
+      _pendingMonet = encoded;
+      return;
+    }
+    while (encoded != (_cachedMonet ?? '')) {
+      _writingMonet = true;
+      try {
+        await app.settings.store.write(
+          SettingsKeys.galleryMonetPalette,
+          encoded,
+        );
+        _cachedMonet = encoded;
+      } catch (_) {
+        // The next refresh can retry the same palette without blocking paint.
+      } finally {
+        _writingMonet = false;
+      }
+      final next = _pendingMonet;
+      _pendingMonet = null;
+      if (next == null || !mounted || !app.monetEnabled) return;
+      encoded = next;
     }
   }
 
