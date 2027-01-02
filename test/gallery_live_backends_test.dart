@@ -89,6 +89,8 @@ void main() {
     expect(app.parseQrBytes([0x91, 0xfe]), isFalse);
     await tester.pumpAndSettle();
     expect(find.text('原始数据（2 字节）'), findsOneWidget);
+    expect(find.textContaining('二维码数据不完整'), findsOneWidget);
+    expect(find.textContaining('FormatException'), findsNothing);
     final clear = find.text('清除解析结果');
     await tester.ensureVisible(clear);
     await tester.tapAndSettle(clear);
