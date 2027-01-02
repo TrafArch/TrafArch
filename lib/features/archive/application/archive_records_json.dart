@@ -324,9 +324,10 @@ List<Map<String, dynamic>> _projectArchiveRecords(
   for (final history in histories) {
     final card = history.card;
     if (card == null) continue;
+    final hasImports = history.importedRecords.isNotEmpty;
     final wallets = <(TuReaderWalletKey, String?, Map<String, dynamic>)>[];
     void witness(String aid, int sfi, Object? raw, Map<String, dynamic> row) {
-      if (history.importedRecords.isEmpty) return;
+      if (!hasImports) return;
       final hex = tuReaderHex(raw);
       if (hex != null) {
         wallets.add(((aid, sfi, hex), tuReaderDay(row['time']), row));
@@ -348,7 +349,6 @@ List<Map<String, dynamic>> _projectArchiveRecords(
     for (final record in history.records) {
       if (record.kind == ArchiveRecordKind.transaction) {
         for (final transaction in transactions[record]!) {
-          witness('A000000632010105', 0x18, record.fields['rawHex'], transaction.row);
           result.add(transaction.row);
         }
         continue;
@@ -543,22 +543,36 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         }
       }
     }
-    // Keep both sets of exported fields when a reread fills in missing
-    // details. Only the preferred observation carries the signed amount.
-    // Delay this until saved 1A/1E links have used the original amounts.
-    if (reconcileFares &&
-        history.batches.length > 1 &&
-        _mayRepeatWalletTransaction(transactions.keys)) {
-      final repeats = {
-        for (final journey in projection.journeys)
-          ...projection.repeatedTransactionSources(journey),
-      };
-      if (repeats.isNotEmpty) {
-        for (final MapEntry(key: record, value: rows) in transactions.entries) {
-          final count = record.occurrenceCount(excluding: repeats);
-          for (final transaction in rows.skip(count)) {
-            transaction.row['amount'] = null;
+    // A reread can fill in a balance without adding a wallet operation.
+    // Keep each field row, but use the same occurrences for signing and
+    // TU-Reader matching, including when only counting the exported rows.
+    // Wait until the saved 1A/1E links have used the original amounts.
+    final repeats =
+        (reconcileFares || hasImports) &&
+            history.batches.length > 1 &&
+            _mayRepeatWalletTransaction(transactions.keys)
+        ? {
+            for (final journey in projection.journeys)
+              ...projection.repeatedTransactionSources(journey),
           }
+        : const <(String, String)>{};
+    if (hasImports || repeats.isNotEmpty) {
+      for (final MapEntry(key: record, value: rows) in transactions.entries) {
+        final count = repeats.isEmpty
+            ? rows.length
+            : record.occurrenceCount(excluding: repeats);
+        if (hasImports) {
+          for (final transaction in rows.take(count)) {
+            witness(
+              'A000000632010105',
+              0x18,
+              record.fields['rawHex'],
+              transaction.row,
+            );
+          }
+        }
+        for (final transaction in rows.skip(count)) {
+          transaction.row['amount'] = null;
         }
       }
     }
@@ -584,8 +598,7 @@ List<Map<String, dynamic>> _projectArchiveRecords(
       // TU-Reader pairing changes row membership even on the count-only
       // path. Count a debit's wallet slot once across location updates.
       final repeated =
-          (reconcileFares || history.importedRecords.isNotEmpty) &&
-          repeatedCu.contains(view);
+          (reconcileFares || hasImports) && repeatedCu.contains(view);
       final row = {
         ..._base(card),
         'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
