@@ -2,6 +2,8 @@ import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../../../protocols/transit/local/local_card_models.dart';
 import '../../../protocols/transit/tunion/tunion_codec.dart';
 import '../../transit_analysis/cu_transaction_analysis.dart';
+import '../../transit_analysis/monthly_benefits.dart';
+import '../../transit_analysis/nanjing_transfers.dart';
 import '../../transit_analysis/transaction_scene.dart';
 import '../../transit_analysis/transfer_benefits.dart';
 import '../../trips/cu_trip_presenter.dart';
@@ -11,6 +13,7 @@ import '../../trips/trip_card_presentation.dart';
 import '../../trips/trip_entry_presenter.dart';
 import '../application/archive_history.dart';
 import '../application/cu_archive_projection.dart';
+import 'archive_discount_evidence.dart';
 import 'archive_journey_merge.dart';
 import 'archive_record_presenter.dart';
 import 'archive_trip_presenter.dart';
@@ -21,6 +24,11 @@ class ArchiveBenefits {
   ArchiveBenefits(this.batches);
   final List<ArchiveBatchEvidence> batches;
   late final _cuCities = CuArchiveProjection.issuerCities(batches);
+  late final _aux = {
+    for (final b in batches)
+      if (b.decoded.snapshot case final snapshot?)
+        b.id: ArchiveDiscountEvidence(snapshot),
+  };
   final _rows = <BenefitRide, Map<String, dynamic>>{};
   final _suxin = <String, Map<int, BenefitRide>>{};
 
@@ -57,9 +65,7 @@ class ArchiveBenefits {
     }
     final record = observation.record;
     final fields = record.fields;
-    final scene = _scene(row);
-    if (scene == null ||
-        record.isTunionRecharge ||
+    if (record.isTunionRecharge ||
         record.context.currencyCode != 'CNY' ||
         record.context.minorUnitDigits != 2) {
       return;
@@ -88,17 +94,31 @@ class ArchiveBenefits {
             (cycle is Map && const {2, 4, 5, 6}.contains(cycle['typeCode'])));
     final raw = field('rawHex')?.replaceAll(RegExp(r'\s+'), '');
     // Do not use a stale paired cycle for single-record city markers.
-    final stamp = time
-        .toIso8601String()
-        .substring(0, 19)
-        .replaceAll(RegExp('[^0-9]'), '');
+    final stamp = civilStamp(time);
     final sameCycle =
         raw != null &&
         raw.length == 96 &&
+        RegExp(r'^[0-9a-fA-F]+$').hasMatch(raw) &&
         raw.substring(2, 18).toUpperCase() ==
             field('terminalId')?.toUpperCase() &&
         raw.substring(50, 64) == stamp &&
         raw.substring(64, 68) == event.cityCode;
+    final wallet =
+        record.kind == ArchiveRecordKind.transaction &&
+            fields['consume'] == true
+        ? fields['rawHex']
+        : null;
+    final types = <String, int>{};
+    for (final id in event.sourceIds) {
+      final aux = _aux[id];
+      if (aux?.issuer == '2900' &&
+          (event.cityCode == null || event.cityCode == '2900')) {
+        final subtype = aux?.subtype(false, wallet, time);
+        if (subtype != null) types[id] = subtype;
+      }
+    }
+    final scene = _resolvedScene(row, types.values);
+    if (scene == null) return;
     // The start may be on the entry half of this ride. Preserve that
     // observation without submitting the entry as another paid journey.
     if (exit && event.cityCode == '3040' && journey.start?.time != null) {
@@ -146,25 +166,64 @@ class ArchiveBenefits {
         break;
       }
     }
-    _rows[BenefitRide(
-          scope: 'tu:$scope',
-          batches: event.sourceIds,
-          time: time,
-          scene: scene,
-          city: event.cityCode,
-          issuer: record.cardCityCode,
-          terminal:
-              field('terminalId') ?? (terminal is String ? terminal : null),
-          amountFen: amount,
-          isCu: false,
-          boarding: exit ? journey.start?.time : null,
-          isExit: exit,
-          line: field('lineStationCode'),
-          rawHex: sameCycle ? raw : null,
-          sequence: event.sequence,
-          finished: finished,
-        )] =
-        row;
+    for (final id in event.sourceIds) {
+      final aux = _aux[id];
+      final issuer = aux?.issuer;
+      final management = aux?.management;
+      final type = issuer != null && sameCycle ? management?.$2 : null;
+      final subtype = types[id];
+      final sideEvidence = issuer == '2900'
+          ? aux?.shanghaiSide(false, wallet, time)
+          : null;
+      DateTime? start;
+      if (issuer == event.cityCode &&
+          (issuer == '2900' && type == 1 ||
+              issuer == '3010' && const {1, 2}.contains(type))) {
+        if (aux!.matchesStart(false, raw, time)) {
+          start = time;
+        } else if (exit && journey.start?.time != null) {
+          for (final entry in journey.events.where(
+            (e) =>
+                e.role == JourneyEventRole.entry &&
+                e.sourceIds.contains(id) &&
+                e.scopeKey == scope &&
+                e.cityCode == issuer,
+          )) {
+            final src = observations[entry.payload]?.record;
+            final data = src?.kind == ArchiveRecordKind.process
+                ? src?.fields
+                : src?.fields['matchedProcess'];
+            if (data is Map &&
+                aux.matchesStart(false, data['rawHex'], journey.start!.time!)) {
+              start = journey.start!.time;
+            }
+          }
+        }
+      }
+      _rows[BenefitRide(
+            scope: 'tu:$scope',
+            batches: {id},
+            time: time,
+            scene: scene,
+            city: event.cityCode ?? (subtype != null ? '2900' : null),
+            issuer: issuer ?? record.cardCityCode,
+            managementCity: management?.$1,
+            cardType: type,
+            cuSubtype: subtype,
+            transferStart: start,
+            terminal:
+                field('terminalId') ?? (terminal is String ? terminal : null),
+            amountFen: amount,
+            isCu: false,
+            boarding: exit ? journey.start?.time : null,
+            isExit: exit || sideEvidence?.exit == true,
+            line: field('lineStationCode'),
+            rawHex: sameCycle ? raw : null,
+            sequence: event.sequence,
+            finished: finished && sideEvidence?.entry != true,
+          )] =
+          row;
+    }
   }
 
   void cityUnion(
@@ -177,10 +236,8 @@ class ArchiveBenefits {
     final event = journey.events.last;
     final source = sources[event.payload];
     final time = event.endpoint.time;
-    final scene = _scene(row);
     if (source == null ||
         time == null ||
-        scene == null ||
         !cny.contains(source) ||
         event.payload.info.isRecharge ||
         journey.isCrossCity) {
@@ -191,29 +248,58 @@ class ArchiveBenefits {
           in projection.sources[source] ?? const <ArchiveRecordSource>[])
         s.batchId,
     };
-    final issuer = ids.map((id) => _cuCities[id]).toSet().singleOrNull;
+    final wallet =
+        source.record.sfi == 0x18 &&
+            source.record.kind == CityUnionTransactionKind.consumption
+        ? source.record.rawHex
+        : null;
+    final types = <String, int>{};
+    for (final id in ids) {
+      if (_cuCities[id] != '2000' ||
+          source.regionCode != null && source.regionCode != '2000') {
+        continue;
+      }
+      final subtype = _aux[id]?.subtype(true, wallet, time);
+      if (subtype != null) types[id] = subtype;
+    }
+    final scene = _resolvedScene(row, types.values);
+    if (scene == null) return;
     final amount = source.interpretedAmountFen?.abs();
-    _rows[BenefitRide(
-          scope: 'cu',
-          batches: ids,
-          time: time,
-          scene: scene,
-          city: source.qingdaoMetro == null
-              ? source.regionCode
-              : event.cityCode,
-          issuer: issuer,
-          terminal: source.record.terminalHex,
-          amountFen: amount,
-          isCu: true,
-          sequence: source.record.sequence,
-          boarding: journey.end == null ? null : journey.start?.time,
-          isExit: event.role == JourneyEventRole.exit,
-          finished:
-              event.role != JourneyEventRole.entry &&
-              amount != null &&
-              amount > 0,
-        )] =
-        row;
+    for (final id in ids) {
+      final issuer = _cuCities[id];
+      final sideEvidence = issuer == '2000'
+          ? _aux[id]?.shanghaiSide(true, wallet, time)
+          : null;
+      final region = source.regionCode ?? (types[id] != null ? '2000' : null);
+      final start =
+          issuer == '2000' &&
+          region == '2000' &&
+          _aux[id]?.matchesStart(true, wallet, time) == true;
+      _rows[BenefitRide(
+            scope: 'cu',
+            batches: {id},
+            time: time,
+            scene: scene,
+            city: source.qingdaoMetro == null ? region : event.cityCode,
+            issuer: issuer,
+            transferStart: start ? time : null,
+            cuSubtype: types[id],
+            terminal: source.record.terminalHex,
+            amountFen: amount,
+            isCu: true,
+            sequence: source.record.sequence,
+            boarding: journey.end == null ? null : journey.start?.time,
+            isExit:
+                event.role == JourneyEventRole.exit ||
+                sideEvidence?.exit == true,
+            finished:
+                sideEvidence?.entry != true &&
+                event.role != JourneyEventRole.entry &&
+                amount != null &&
+                amount > 0,
+          )] =
+          row;
+    }
   }
 
   void local(
@@ -280,6 +366,47 @@ class ArchiveBenefits {
   }
 
   void apply() {
+    final groups = <(String, String), List<BenefitRide>>{};
+    for (final ride in _rows.keys) {
+      if (ride.transferStart != null && ride.scene.carrierCode < 20) {
+        _rows[ride]!['discountStartEvidence'] = ride.city == '3010'
+            ? '南京 · 0x07 #1 起算时间与本程记录精确匹配到秒'
+            : '上海 · 0x10 #2 月日时分唯一匹配本程记录';
+      }
+      for (final id in ride.batches) {
+        (groups[(ride.scope, id)] ??= []).add(ride);
+      }
+    }
+    for (final entry in groups.entries) {
+      final (scope, id) = entry.key;
+      final aux = _aux[id];
+      if (aux == null) continue;
+      final rides = entry.value;
+      final tu = scope.startsWith('tu:');
+      if (tu && aux.issuer == '3010') {
+        rides.sort((a, b) => civilStamp(a.time).compareTo(civilStamp(b.time)));
+        for (final e in nanjingTransfers(rides).entries) {
+          _rows[e.key]!['discountEvidence'] = e.value;
+        }
+      }
+      final city = tu
+          ? aux.issuer
+          : scope == 'cu'
+          ? _cuCities[id]
+          : scope == 'local:beijing'
+          ? '1000'
+          : null;
+      if (city == null) continue;
+      final total = tu
+          ? aux.tuTotal
+          : scope == 'cu'
+          ? aux.cuTotal
+          : aux.localTotal;
+      if (total == null) continue;
+      for (final e in monthlyBenefits(rides, total, city).entries) {
+        _rows[e.key]!['monthlyEvidence'] = e.value;
+      }
+    }
     for (final entry in analyzeBenefits(_rows.keys.toList()).entries) {
       final flags = entry.value;
       _rows[entry.key]!.addAll({
@@ -347,10 +474,20 @@ class ArchiveBenefits {
   }
 }
 
-TransactionScene? _scene(Map<String, dynamic> row) {
+TransactionScene? _resolvedScene(
+  Map<String, dynamic> row,
+  Iterable<int> types,
+) {
+  final subtype = types.toSet().singleOrNull;
+  final extra = shanghaiScene(subtype);
+  if (extra != null && (row['scene'] == null || row['scene'] == 'unknown')) {
+    row['scene'] = extra.name;
+    row['sceneEvidence'] =
+        '上海 · 0x07 附加子型 0x${TUnionCodec.hexByte(subtype!)}，与 0x18 交易时间匹配到秒';
+  }
   final name = row['scene'];
-  return name == null
-      ? null
+  return name == null || name == 'unknown'
+      ? TransactionScene.unknown
       : TransactionScene.values
             .where((s) => s.name == name && s.carrierCode < 20)
             .firstOrNull;

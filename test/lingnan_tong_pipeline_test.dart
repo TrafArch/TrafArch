@@ -143,6 +143,14 @@ List<_Step> _throughTu({
     _Step.reject('00B202F400'),
   ] else
     _Step.reject('00B201F400'),
+  // This fixture's public issuer is 2900, even for a 3100 management
+  // city. Optional Shanghai reads must stay inside the selected TU AID.
+  _Step.reject('00B2028410'),
+  _Step.reject('00B2028C10'),
+  _Step.reject('00B2018C10'),
+  _Step.reject('00B204A410'),
+  _Step.reject('00B205A410'),
+  _Step.reject('00B2013C10'),
   _Step.reject(_tuCashSelect),
 ];
 

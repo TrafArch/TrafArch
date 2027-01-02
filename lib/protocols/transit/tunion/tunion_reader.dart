@@ -185,6 +185,7 @@ class CommonUnitTu {
       await _readTransactions(transactions);
       await _readVarProcessRecords(variableRecords);
       await _readCycleProcessRecords(cycleRecords);
+      await _readBenefitEvidence(merged, transactions.length);
     } finally {
       // Publish the observed prefix even if a later physical exchange fails.
       // The caller retains the exception independently from this partial card.
@@ -311,6 +312,50 @@ class CommonUnitTu {
   // A rejected record is distinct from a successful empty slot.
   static List<int>? _recordData(List<int> response) =>
       ApduSw.isSuccess(response) ? ApduSw.data(response) : null;
+
+  /// Optional files belong to the selected TU wallet, never the CU or cash
+  /// applications. A rejected slot is a local miss; a broken NFC exchange
+  /// still terminates I/O through the normal partial-capture path above.
+  Future<void> _readBenefitEvidence(TUnionCardInfo info, int shortRows) async {
+    final public = observations['SFI 0x15'];
+    if (public == null ||
+        public.length < 40 ||
+        public.substring(20, 40) != info.applicationSerial) {
+      return;
+    }
+    Future<bool> slot(String region, int sfi, int number, int length) async {
+      final raw = _recordData(
+        await _exchange(TUnionApdu.readRecord(sfi, number, le: length)),
+      );
+      if (raw == null || raw.length != length || isPaddingOnly(raw)) {
+        return false;
+      }
+      observations['benefit.$region.${TUnionCodec.hexByte(sfi)}.$number'] =
+          compactHex(raw);
+      return true;
+    }
+
+    // Use the issuer bytes directly, not the management/acceptance city.
+    switch (public.substring(4, 8)) {
+      case '2900':
+        await slot('sh', 0x10, 2, 16);
+        await slot('sh', 0x11, 2, 16);
+        if (shortRows > 0) {
+          await slot('sh', 0x11, 1, 16);
+          await slot('sh', 0x14, 4, 16);
+          await slot('sh', 0x14, 5, 16);
+        }
+        // One auxiliary row can match at most one short wallet transaction.
+        for (var i = 1; i <= shortRows && i <= _maxTransactionRecords; i++) {
+          if (!await slot('sh', 0x07, i, 16)) break;
+        }
+      case '1000':
+        await slot('bj', 0x08, 1, 50);
+      case '3010':
+        await slot('nj', 0x07, 1, 64);
+        await slot('nj', 0x07, 2, 64);
+    }
+  }
 
   Future<void> _readTransactions(List<TUnionTransaction> records) async {
     _transactionFileObserved = false;

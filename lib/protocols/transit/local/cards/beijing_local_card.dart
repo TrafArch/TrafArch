@@ -66,7 +66,10 @@ class BeijingLocalCard {
       strict: true,
       verbose: true,
     );
-    if (raw == null || raw.length != 50 || raw[37] == 0) return;
+    if (raw == null || raw.length != 50) return;
+    // Signed byte > 0 in this layout. Keep invalid witnesses out of the
+    // decoded summary, but preserve the response for independent validation.
+    if (raw[37] == 0 || raw[37] >= 0x80) return;
     extras.dateRaw = raw.sublist(37, 39);
     // This DF stores the three-byte amount least significant byte first.
     extras.amount = raw[40] | (raw[41] << 8) | (raw[42] << 16);

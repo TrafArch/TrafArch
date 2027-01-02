@@ -3,7 +3,8 @@ import '../../../protocols/transit/local/card_aid.dart';
 import '../../../protocols/transit/local/local_hex.dart';
 import '../../../protocols/transit/multiapp/application_evidence.dart';
 
-/// MOT.BMAC001 publishes a record at SFI 03, slot 1. Its layout is unknown.
+/// SFI 03 is only a potential witness for a separately confirmed Beijing TU
+/// application. It never establishes a wallet or a balance by itself.
 class MotBmacScan {
   MotBmacScan(this.apdu);
   final ApduExchange apdu;

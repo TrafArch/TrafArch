@@ -98,6 +98,27 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('上海 CU 单笔地铁按附加时间识别优惠、起算和月累计', (tester) async {
+    await _readCard(
+      tester,
+      _TerminalReader(
+        _walletReplay(cu: true, terminals: ['200011023401'], shanghai: true),
+      ),
+    );
+    await tester.tap(find.byValueKey('nav-trips'));
+    await tester.pumpAndSettle();
+    await tester.waitUntil(
+      () => find.text('-¥10.00').evaluate().isNotEmpty,
+      '显示上海 CU 消费',
+    );
+    expect(find.text('换乘'), findsNothing);
+    for (final label in ['推测优惠', '起算', '月累计']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
   testWidgets('苏州 CU 地铁转公交显示换乘及推测优惠，原金额不变', (tester) async {
     await _readCard(
       tester,
@@ -370,6 +391,7 @@ Future<List<int>> Function(List<int>) _walletReplay({
   required bool cu,
   required List<String> terminals,
   String hour = '08',
+  bool shanghai = false,
 }) {
   final aid = cu ? 'A00000000386980701' : 'A000000632010105';
   var selected = false;
@@ -389,6 +411,14 @@ Future<List<int>> Function(List<int>) _walletReplay({
             : '6A82',
       _ when !selected => '6A82',
       0x5C => '000027109000',
+      0xB0 when shanghai && slot & 0x1F == 0x15 =>
+        '012320000126000001020A011122334455667788202401012030123100009000',
+      0xB2 when shanghai && hex(apdu) == '00B2013C10' =>
+        '26${'00' * 9}01850A2100009000',
+      0xB2 when shanghai && hex(apdu) == '00B2028410' =>
+        '010203050108330000000000000000009000',
+      0xB2 when shanghai && hex(apdu) == '00B2028C10' =>
+        '012405010833000000000001581B00009000',
       0xB0 when slot & 0x1F == 0x15 =>
         cu
             ? '01230A010126000001020A011122334455667788202401012030123100009000'

@@ -147,7 +147,53 @@ class CommonUnitCu {
         );
       }
     }
+    if (public?.cityCode == '2000' && debits.isNotEmpty) {
+      await _readShanghaiBenefits(files, debits.length);
+    }
     if (public != null) await _readDisplayNumber(public, files);
+  }
+
+  // Still under the selected CU AID. Never publish these as wallet entries.
+  // Match the two series by time later, not by their physical record numbers.
+  Future<void> _readShanghaiBenefits(
+    List<CityUnionFileView> files,
+    int debitCount,
+  ) async {
+    Future<String?> capture(int sfi, int slot, {String? first}) async {
+      final data = await _readSlot(sfi, slot, le: 16);
+      if (data == null || data.length != 16 || isPaddingOnly(data)) return null;
+      final hex = CityUnionCodec.hex(data);
+      if (hex == first) return null;
+      observations['benefit.sh.${CityUnionCodec.hexByte(sfi)}.$slot'] = hex;
+      return hex;
+    }
+
+    // A standard 0x10 recharge may also support a truncated read with Le=16.
+    // Do not reinterpret its prefix as a start time, or reread a complete
+    // 16-byte observation already obtained via Le correction.
+    final channel = files.where((file) => file.sfi == 0x10);
+    final existing = channel
+        .whereType<CityUnionRawFileView>()
+        .where((file) => file.recordNumber == 2)
+        .firstOrNull;
+    if (existing != null) {
+      final hex = existing.rawHex.replaceAll(' ', '');
+      if (hex.length == 32) observations['benefit.sh.10.2'] = hex;
+    } else if (!channel.whereType<CityUnionWalletTransaction>().any(
+      (file) => file.recordNumber == 2,
+    )) {
+      await capture(0x10, 2);
+    }
+    await capture(0x11, 2);
+    await capture(0x11, 1);
+    await capture(0x14, 4);
+    await capture(0x14, 5);
+    String? first;
+    for (var slot = 1; slot <= debitCount; slot++) {
+      final hex = await capture(0x07, slot, first: first);
+      if (hex == null) break;
+      first ??= hex;
+    }
   }
 
   /// Publish one CU capture, using only bytes already read from the card.
@@ -162,6 +208,7 @@ class CommonUnitCu {
     final public = files.whereType<CjT331PublicInfo>().firstOrNull;
     stalePublicFile = _matchesTuIdentity(public, tuWallet);
     if (stalePublicFile) {
+      observations.removeWhere((key, _) => key.startsWith('benefit.sh.'));
       for (final file in files) {
         final slot = switch (file) {
           CityUnionRawFileView(:final recordNumber) => recordNumber,

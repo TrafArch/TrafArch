@@ -79,7 +79,8 @@ void main() {
   });
   test('Shanghai requires local and auxiliary subtype; 120-minute discount is independent of ordinary transfer', () {
     final a = ride(0, city: '2900', subtype: 5, exit: true);
-    BenefitFlags? b(int minute, {int? subtype = 5, int? boarding}) => flags(
+    // Use a neutral metro subtype to isolate the cross-ride time window.
+    BenefitFlags? b(int minute, {int? subtype = 7, int? boarding}) => flags(
       a,
       ride(
         minute,
@@ -93,6 +94,7 @@ void main() {
     expect(b(120)?.transfer, isNull);
     expect(b(120)?.discount, contains('上海'));
     expect(b(121), isNull);
+    expect(b(121, subtype: 0x26)?.discount, contains('0x07'));
     expect(b(121, boarding: 90)?.discount, contains('上车时间'));
     for (final invalid in [null, 0, 6, 255]) {
       expect(b(60, subtype: invalid)?.discount, isNull);

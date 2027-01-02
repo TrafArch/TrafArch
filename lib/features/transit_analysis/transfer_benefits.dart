@@ -16,6 +16,8 @@ class BenefitRide {
     this.boarding,
     this.line,
     this.cardType,
+    this.managementCity,
+    this.transferStart,
     this.rawHex,
     this.cuSubtype,
     this.sequence,
@@ -32,6 +34,10 @@ class BenefitRide {
   final int? amountFen, cardType, cuSubtype, sequence;
   final bool isCu, isExit, finished, shenzhenLocal;
   final DateTime? boarding;
+  final String? managementCity;
+
+  /// Verified against a single entry or settlement in the same capture.
+  final DateTime? transferStart;
 
   /// The 48-byte TU cycle for this side, not the paired wallet record.
   final String? rawHex;
@@ -140,6 +146,11 @@ class _Ride {
       return '天津 · 0x1E 第 42/43 字节（从 0 起）含优惠特征';
     }
     if (amount == null || !local) return null;
+    if (r.city == (r.isCu ? '2000' : '2900') &&
+        (const {0x05, 0x26, 0x28, 0x35}.contains(r.cuSubtype) ||
+            r.cuSubtype == 0x34 && code == 3)) {
+      return '上海 · 0x07 附加记录与钱包流水精确匹配到秒，优惠子型 0x${r.cuSubtype!.toRadixString(16).padLeft(2, '0').toUpperCase()}';
+    }
     if (ordinaryTu &&
         r.city == '4510' &&
         code == 1 &&
