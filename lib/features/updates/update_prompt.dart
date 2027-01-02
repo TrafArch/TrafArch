@@ -330,7 +330,9 @@ class UpdateCheckButton extends StatefulWidget {
 }
 
 class _UpdateCheckButtonState extends State<UpdateCheckButton>
-    with AutomaticKeepAliveClientMixin<UpdateCheckButton> {
+    with
+        AutomaticKeepAliveClientMixin<UpdateCheckButton>,
+        WidgetsBindingObserver {
   bool _checking = false;
   bool _offerReleasePage = false;
   Object? _openingReleasePage;
@@ -341,7 +343,25 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadChannel();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Resuming before the manifest or presenter returns must not revive a
+    // manual custom-source prompt. The controller owns ongoing APK tasks.
+    if (_checking &&
+        widget.controller == null &&
+        state != AppLifecycleState.resumed) {
+      _taskRevision++;
+    }
   }
 
   void _loadChannel() {

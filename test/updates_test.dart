@@ -89,10 +89,15 @@ void main() {
     expect(presentations, 1);
   });
 
-  for (final waitingForPresenter in [false, true]) {
-    testWidgets('手动检查自定义源切到后台不弹窗，返回后可重新检查（已收到清单=$waitingForPresenter）', (
-      tester,
-    ) async {
+  for (final (waitingForPresenter, resumeEarly) in [
+    (false, false),
+    (true, false),
+    (false, true),
+    (true, true),
+  ]) {
+    final phase = waitingForPresenter ? '等待展示' : '等待清单';
+    final resume = resumeEarly ? '先回前台' : '完成后回前台';
+    testWidgets('手动检查自定义源$phase时切到后台，$resume不弹旧结果且可重新检查', (tester) async {
       final response = Completer<Uint8List>();
       final resumePresentation = Completer<void>();
       var requests = 0;
@@ -103,6 +108,11 @@ void main() {
       });
       void lifecycle(AppLifecycleState state) =>
           tester.binding.handleAppLifecycleStateChanged(state);
+      void interrupt() {
+        lifecycle(AppLifecycleState.inactive);
+        if (resumeEarly) lifecycle(AppLifecycleState.resumed);
+      }
+
       lifecycle(AppLifecycleState.resumed);
       addTearDown(() => lifecycle(AppLifecycleState.resumed));
       await tester.pumpWidget(
@@ -122,15 +132,15 @@ void main() {
       );
       await tester.tap(find.text('检查更新'));
       await tester.pump();
-      if (!waitingForPresenter) lifecycle(AppLifecycleState.inactive);
+      if (!waitingForPresenter) interrupt();
       response.complete(_manifestBytes(2));
       await tester.pump();
-      if (waitingForPresenter) lifecycle(AppLifecycleState.inactive);
+      if (waitingForPresenter) interrupt();
       resumePresentation.complete();
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsNothing);
       expect(presentations, waitingForPresenter ? 1 : 0);
-      lifecycle(AppLifecycleState.resumed);
+      if (!resumeEarly) lifecycle(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsNothing);
       expect(requests, 1);
