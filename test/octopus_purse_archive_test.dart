@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/recovery/capture_read_result.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
@@ -109,6 +111,38 @@ void main() {
     expect(restored.canSave, isFalse);
     expect(restored.snapshotJson, item.sessionDataJson);
   });
+
+  for (final hasSystemId in [true, false]) {
+    test('独立八达通恢复时拒绝冲突的钱包 IDm，系统 IDm 存在=$hasSystemId', () {
+      final view = ScanPresentation(
+        FelicaReadOutcome(_octopus(const OctopusPurseValue(350))),
+        KnowledgeBase.empty(),
+      );
+      archive.stage(view, 'purse', _at, const []);
+      final item = archive.pending!;
+      final wire = RecoveryCapture(
+        readAt: _at,
+        pending: item,
+        snapshotJson: item.sessionDataJson,
+        canSave: true,
+        summary: const {},
+        frames: const [
+          {'seq': 1},
+        ],
+      ).toJson();
+      final snapshot = jsonDecode(item.sessionDataJson!) as Map;
+      if (!hasSystemId) snapshot['felicaSystems']['8008'].remove('idm');
+      wire['snapshotJson'] = jsonEncode(snapshot);
+      expect(RecoveryCapture.fromJson(wire).canSave, isTrue);
+      snapshot['octopusPurse']['idm'] = '0101010203040507';
+      wire['snapshotJson'] = jsonEncode(snapshot);
+      final restored = RecoveryCapture.fromJson(wire);
+      expect(restored.canSave, isFalse);
+      expect(restored.pending, isNull);
+      expect(restored.snapshotJson, wire['snapshotJson']);
+      expect(restored.frames, wire['frames']);
+    });
+  }
 
   test('双应用同次归档，HKD 和 TU 的 CNY 可独立恢复', () async {
     final card = ParsedCard(

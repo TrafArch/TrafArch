@@ -1616,8 +1616,10 @@ class _GalleryLiveRead extends ChangeNotifier
     final balanceSummary = genericFelica ? const <String, Object?>{} : summary;
     final capturedBalance = tuReaderText(balanceSummary['balanceText']);
     final snapshot = capturedHistory?.latestCapture?.snapshot;
-    final purse = capturedOctopusPurse(snapshot);
-    final blankPurse = purse == null && hasBlankOctopusPurse(snapshot);
+    final conflict = RecoveryCapture.hasConflictingOctopusIds(snapshot);
+    final purse = conflict ? null : capturedOctopusPurse(snapshot);
+    final rejectedPurse =
+        conflict || (purse == null && hasBlankOctopusPurse(snapshot));
     final hkdText =
         capturedBalance?.startsWith(r'HK$') == true ||
         capturedBalance?.startsWith('港币') == true;
@@ -1625,7 +1627,7 @@ class _GalleryLiveRead extends ChangeNotifier
     // Keep the card face bound to the Octopus HKD amount or its read status.
     final octopusBalance =
         purse != null ||
-        blankPurse ||
+        rejectedPurse ||
         balanceSummary['octopusInclusiveBalanceMinor'] is int ||
         capture.pending?.identity.cardType == CardTypes.octopusTunion ||
         capture.pending?.identity.cardType == CardTypes.octopus ||
@@ -1647,7 +1649,7 @@ class _GalleryLiveRead extends ChangeNotifier
         ? switch (purse?.balanceMinor) {
             final minor? => GalleryCurrency.hkd.format(minor),
             null when purse != null => '港币净余额未知（卡类未确认）',
-            null when blankPurse => '港币余额未读取',
+            null when rejectedPurse => '港币余额未读取',
             null => hkdText ? capturedBalance!.split(' (￥').first : '港币余额未读取',
           }
         : capturedBalance;
@@ -1800,7 +1802,7 @@ class _GalleryLiveRead extends ChangeNotifier
       octopusInclusiveBalanceMinor:
           purse?.includingReserveMinor ??
           switch (balanceSummary['octopusInclusiveBalanceMinor']) {
-            final int minor when !blankPurse => minor,
+            final int minor when !rejectedPurse => minor,
             _ => null,
           },
       city: saved?.card.city ?? tuReaderText(identity?.cityName) ?? '未知',
@@ -4553,6 +4555,8 @@ extension _GalleryLivePages on _GalleryViewState {
     final app = live.app;
     final octopusPurse = app.recoveredCapture == null
         ? app.currentOctopusResult?.purseValue
+        : RecoveryCapture.hasConflictingOctopusIds(live.recoveredSnapshot)
+        ? null
         : capturedOctopusPurse(live.recoveredSnapshot);
     final parsed = app.parsedCard;
     final info = parsed?.info ?? live.recoveredApplicationInfo;

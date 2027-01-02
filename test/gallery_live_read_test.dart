@@ -10398,6 +10398,33 @@ void main() {
   );
 
   group('settings toggles after a completed read', () {
+    testWidgets('独立八达通恢复时钱包与系统 IDm 冲突，不能按任一标识展示或保存余额', (tester) async {
+      final app = await recoverWallet(
+        tester,
+        _Reader(_CardKind.octopus),
+        '50.00',
+      );
+      final capture = app.recoveredCapture!;
+      final wire = capture.toJson();
+      final snapshot = jsonDecode(capture.snapshotJson!) as Map;
+      snapshot['octopusPurse']['idm'] = '0101010203040507';
+      wire['snapshotJson'] = jsonEncode(snapshot);
+      app.recoveredCapture = RecoveryCapture.fromJson(wire);
+      final controller = tester.gallery;
+      for (final include in [true, false]) {
+        await app.setIncludeOctopusOverdraft(include);
+        await _settleIo(tester);
+        expect(controller.balanceFor(controller.current), '港币余额未读取');
+      }
+      expect(app.recoveredCapture?.canSave, isFalse);
+      expect(app.recoveredCapture?.frames, capture.frames);
+      await tester.openTransitData();
+      expect(find.text('港币余额未读取'), findsWidgets);
+      expect(find.text('可透支额度'), findsNothing);
+      expect((await tester.savedCards(app.cardRepository))!, isEmpty);
+      await _unmount(tester);
+    });
+
     for (final fill in [0, 0xFF]) {
       testWidgets('八达通旧现场和卡包不把整块 $fill 填充的历史读数当成港币余额', (tester) async {
         final app = await recoverWallet(

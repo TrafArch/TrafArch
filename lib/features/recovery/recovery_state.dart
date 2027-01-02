@@ -181,6 +181,20 @@ class RecoveryCapture {
     );
   }
 
+  // Some older snapshots have only one of these two identity fields.
+  static Set<String> _octopusIdms(CardSessionSnapshot snapshot) {
+    final fields = snapshot.extensions;
+    String normalize(String idm) => idm.replaceAll(' ', '').toUpperCase();
+    return {
+      if (fields['felicaSystems'] case {'8008': {'idm': final String idm}})
+        normalize(idm),
+      if (fields['octopusPurse'] case {'idm': final String idm}) normalize(idm),
+    };
+  }
+
+  static bool hasConflictingOctopusIds(CardSessionSnapshot? snapshot) =>
+      snapshot != null && _octopusIdms(snapshot).length > 1;
+
   // Only compare a primary wallet's own frozen identity. A dual application
   // TU capture may include the Octopus purse without using its IDm as a key.
   static bool _matchesCapturedIdentity(
@@ -205,9 +219,11 @@ class RecoveryCapture {
               item.fingerprint == CardFingerprint.buildAmusementIc(code);
         }
       case 'felica_octopus':
-        if (fields['felicaSystems'] case {'8008': {'idm': final String idm}}) {
-          final hex = idm.replaceAll(' ', '').toUpperCase();
+        final ids = _octopusIdms(snapshot);
+        if (ids.isNotEmpty) {
+          final hex = ids.singleOrNull;
           return item.identity.cardType == CardTypes.octopus &&
+              hex != null &&
               !CardFingerprint.isPlaceholderIdm(hex) &&
               item.fingerprint == 'felica:octopus:idm:$hex';
         }
