@@ -444,9 +444,11 @@ class GalleryController extends ChangeNotifier {
     // The crop session belongs to the face overlay alone; leaving the overlay
     // by any path cancels the uncommitted edit.
     if (overlay != GalleryOverlay.face && faceCrop != null) faceCrop = null;
+    // A sidebar destination can cover the report without ending its session.
     if (page != GalleryPage.annual &&
         page != GalleryPage.annualRanks &&
-        page != GalleryPage.annualList) {
+        page != GalleryPage.annualList &&
+        !_history.any((entry) => entry.page == GalleryPage.annual)) {
       _clearAnnualLetterSession();
     }
     _syncNavigation();

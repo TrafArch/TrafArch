@@ -290,6 +290,60 @@ void main() {
     });
   }
 
+  for (final exitFromDetail in [false, true]) {
+    final action = exitFromDetail ? '切回首页后清空来信草稿' : '返回同一报告保留草稿，退出后清空';
+    testWidgets('侧栏最近使用$action', (tester) async {
+      final id = 'letter-rail-$exitFromDetail';
+      await openCard(tester, id);
+      final field = find.byValueKey('annual-letter-nickname');
+      final open = find.byValueKey('annual-letter-open');
+      final night = find.text('夜间');
+      final nightSurface = night.ancestor(find.byType(Material)).first;
+      bool nightSelected() =>
+          tester.widget<Material>(nightSurface).color != Colors.transparent;
+      await tester.tapAndSettle(night);
+      expect(nightSelected(), isTrue);
+      await tester.ensureVisibleAndSettle(field);
+      await tester.enterText(field, '小满');
+      await tester.tapAndSettle(find.byTooltip('关闭'));
+      expect(find.text('再读一次'), findsOneWidget);
+
+      tester.view.physicalSize = const Size(1200, 900);
+      await tester.pumpAndSettle();
+      final report = ModalRoute.of(tester.element(open))!;
+      await tester.tapAndSettle(find.byValueKey('gallery-rail-toggle'));
+      await tester.waitForText('最近使用 · 来信测试卡$id', '侧栏加载最近使用的卡片');
+      await tester.tapAndPump(find.byValueKey('gallery-glance-recentCard'));
+      await tester.waitForText('最近交易', '从侧栏打开卡片详情');
+      await tester.pumpAndSettle();
+      expect(report.isCurrent, isFalse);
+      if (exitFromDetail) {
+        await tester.tapAndSettle(find.byValueKey('nav-home'));
+      } else {
+        await tester.popAndSettle();
+        await tester.waitUntil(() => open.evaluate().isNotEmpty, '返回原年度报告');
+        expect(ModalRoute.of(tester.element(open)), same(report));
+        expect(find.text('再读一次'), findsOneWidget);
+        await makeCard(tester);
+        await tester.ensureVisibleAndSettle(field);
+        expect(tester.widget<TextField>(field).controller!.text, '小满');
+        expect(nightSelected(), isTrue);
+        await tester.tapAndSettle(find.byTooltip('关闭'));
+        await tester.popAndSettle();
+      }
+
+      await tester.tapAndPump(find.byTooltip('年度总结'));
+      await tester.waitUntil(() => open.evaluate().isNotEmpty, '重新进入年度报告');
+      expect(ModalRoute.of(tester.element(open)), isNot(same(report)));
+      expect(find.text('打开来信'), findsOneWidget);
+      await makeCard(tester);
+      await tester.ensureVisibleAndSettle(field);
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      expect(nightSelected(), isFalse);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('昵称输入时系统返回逐层收起输入框、制卡和来信', (tester) async {
     await openCard(tester, 'letter-editing-back');
     final field = find.byValueKey('annual-letter-nickname');
