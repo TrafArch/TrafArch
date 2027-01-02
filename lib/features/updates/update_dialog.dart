@@ -43,13 +43,15 @@ class _UpdateDialogState extends State<UpdateDialog> {
   UpdateController get c => widget.controller;
   bool _linkFailed = false;
   bool _opening = false;
+  bool _resolving = false;
+  bool _retryFailed = false;
 
   void _close() {
     if (ModalRoute.isCurrentOf(context) == true) Navigator.pop(context);
   }
 
   Future<void> _releasePage() async {
-    if (_opening) return;
+    if (_opening || c.device?.canUpdateApk != true) return;
     setState(() {
       _opening = true;
       _linkFailed = false;
@@ -69,10 +71,51 @@ class _UpdateDialogState extends State<UpdateDialog> {
     }
   }
 
+  Future<void> _retryChannel() async {
+    if (_resolving || !c.foreground || !c.resolver.failed || c.disposed) return;
+    setState(() => _resolving = true);
+    // Only identify the local channel. A download or installation still
+    // requires a separate user action after the lookup succeeds.
+    final device = await c.resolver.resolve();
+    if (!mounted) return;
+    setState(() {
+      _resolving = false;
+      _retryFailed = device == null;
+    });
+  }
+
+  Widget _channelStatus() {
+    final message = switch (c.device) {
+      null when _retryFailed => '仍无法识别发行渠道，请稍后重试。',
+      null => '暂时无法识别发行渠道，请重试后继续更新。',
+      final device when device.isGooglePlay => '请通过 Google Play 商店更新。',
+      _ => '当前应用不支持应用内更新。',
+    };
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('检查更新'),
+      content: Semantics(liveRegion: true, child: Text(message)),
+      actions: [
+        TextButton(onPressed: _close, child: const Text('关闭')),
+        if (c.resolver.failed)
+          FilledButton(
+            onPressed: _resolving || c.working || c.checking || !c.foreground
+                ? null
+                : _retryChannel,
+            child: Text(_resolving ? '正在识别…' : '重试识别'),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: c,
+    listenable: Listenable.merge([c, c.resolver]),
     builder: (context, _) {
+      if (c.device?.canUpdateApk != true &&
+          !(c.resolver.failed && c.transferring)) {
+        return _channelStatus();
+      }
       final theme = Theme.of(context);
       final tokens =
           theme.extension<GalleryTokens>() ??

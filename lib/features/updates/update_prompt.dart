@@ -539,16 +539,23 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
         final device = _resolver?.device;
         final play = device?.isGooglePlay == true;
         final direct = device?.canUpdateApk == true;
-        final task = direct && controller?.hasTask == true;
+        final failed = _resolver?.failed == true;
+        // A failed refresh must leave an existing transfer cancellable.
+        final task = direct
+            ? controller?.hasTask == true
+            : failed && controller?.transferring == true;
         final hint = play
             ? '通过 Google Play 商店更新'
-            : _resolver?.failed == true
+            : failed
             ? '暂时无法识别发行渠道，点击重试'
             : device != null && !direct
             ? '当前应用签名不支持自动更新'
             : direct && controller != null
             ? '通过 CNB 获取最新版本'
             : null;
+        final subtitle = task
+            ? [controller!.taskLabel, if (failed) ?hint].join('\n')
+            : hint;
         final theme = Theme.of(context);
         return ListTile(
           contentPadding: const EdgeInsets.symmetric(
@@ -597,11 +604,9 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
                   child: const Text('查看发布页'),
                 )
               : const Icon(Icons.chevron_right_rounded, size: 18),
-          subtitle: task
-              ? Text(controller!.taskLabel, style: theme.textTheme.bodySmall)
-              : hint == null
+          subtitle: subtitle == null
               ? null
-              : Text(hint, style: theme.textTheme.bodySmall),
+              : Text(subtitle, style: theme.textTheme.bodySmall),
         );
       },
     );
