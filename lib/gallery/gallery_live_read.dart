@@ -1605,7 +1605,16 @@ class _GalleryLiveRead extends ChangeNotifier
         primaryWalletExpiry ??
         capturedCardExpiryDate(capturedHistory?.latestCapture?.snapshot);
     final countWallet = recoveredCountWallet;
-    final capturedBalance = tuReaderText(summary['balanceText']);
+    // Older checkpoints could label an unsuccessful 8008 selection as an
+    // unread HKD purse. A generic FeliCa result has no such account evidence.
+    final product = FelicaCardType.values
+        .where((type) => type.name == summary['productType'])
+        .firstOrNull;
+    final genericFelica =
+        product == FelicaCardType.unknown ||
+        (product == null && summary['cardType'] == 'felica_generic');
+    final balanceSummary = genericFelica ? const <String, Object?>{} : summary;
+    final capturedBalance = tuReaderText(balanceSummary['balanceText']);
     final snapshot = capturedHistory?.latestCapture?.snapshot;
     final purse = capturedOctopusPurse(snapshot);
     final blankPurse = purse == null && hasBlankOctopusPurse(snapshot);
@@ -1617,7 +1626,7 @@ class _GalleryLiveRead extends ChangeNotifier
     final octopusBalance =
         purse != null ||
         blankPurse ||
-        summary['octopusInclusiveBalanceMinor'] is int ||
+        balanceSummary['octopusInclusiveBalanceMinor'] is int ||
         capture.pending?.identity.cardType == CardTypes.octopusTunion ||
         capture.pending?.identity.cardType == CardTypes.octopus ||
         evidence.any((app) => app.appId == 'octopus' && app.confirmed) ||
@@ -1667,14 +1676,14 @@ class _GalleryLiveRead extends ChangeNotifier
         ? 'MOP'
         : octopusBalance
         ? 'HKD'
-        : tuReaderText(summary['currencyCode']) ??
+        : tuReaderText(balanceSummary['currencyCode']) ??
               tuReaderText(capture.pending?.currencyCode) ??
               decodedCurrency ??
               context?.currencyCode;
     final cardNumber =
         tuReaderText(summary['cardNumber']) ??
         tuReaderText(fallback?.cardNumber);
-    final balanceFen = switch (summary['balanceFen']) {
+    final balanceFen = switch (balanceSummary['balanceFen']) {
       final int amount => amount,
       _ when rawBalance == null => _recoveredPendingBalance(
         fallback,
@@ -1683,9 +1692,6 @@ class _GalleryLiveRead extends ChangeNotifier
       ),
       _ => null,
     };
-    final product = FelicaCardType.values
-        .where((type) => type.name == summary['productType'])
-        .firstOrNull;
     final isFelica = summary['idm'] is String || product != null;
     final applications = <String>{
       if (product == FelicaCardType.suica) 'suica',
@@ -1793,7 +1799,7 @@ class _GalleryLiveRead extends ChangeNotifier
           : currency ?? (sameSavedRead ? saved.card.currencyCode : null),
       octopusInclusiveBalanceMinor:
           purse?.includingReserveMinor ??
-          switch (summary['octopusInclusiveBalanceMinor']) {
+          switch (balanceSummary['octopusInclusiveBalanceMinor']) {
             final int minor when !blankPurse => minor,
             _ => null,
           },
@@ -4274,6 +4280,7 @@ extension _GalleryLivePages on _GalleryViewState {
       _balanceCurrency(c.current) ??
       c.current.currencyCode ??
       (app.recoveredCapture != null ||
+              app.felicaResult?.cardProductType == FelicaCardType.unknown ||
               app.parsedCard?.parserId == CardParserIds.tunionCash
           ? '未知'
           : app.accountCurrency.code);

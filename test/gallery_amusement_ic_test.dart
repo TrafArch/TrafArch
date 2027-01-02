@@ -65,6 +65,40 @@ class _Reader implements NfcChannel, FelicaChannel {
   Future<void> stopScan() async {}
 }
 
+enum _Probe { mismatched8008, missing090f, denied0117 }
+
+class _ProbeReader extends _Reader {
+  _ProbeReader(this.probe) : super(0, null);
+  final _Probe probe;
+
+  @override
+  String get system => probe == _Probe.missing090f ? '0003' : 'FFFF';
+
+  @override
+  Future<List<int>> transceive(List<int> command) async {
+    const octopus = [1, 1, 3, 4, 5, 6, 7, 8];
+    return switch (command) {
+      [6, 0, 0xFF, 0xFF, 0, 0] || [6, 0, 0, 3, 0, 0] => pollReply(sampleIdm),
+      [10, 12, ...] => systemsReply(sampleIdm, [
+        probe == _Probe.missing090f ? 3 : 0x8008,
+      ]),
+      [6, 0, 0x80, 8, 1, 0] => pollReply(
+        octopus,
+        ic: 0x043B,
+        system: probe == _Probe.mismatched8008 ? 3 : 0x8008,
+      ),
+      [13, 2, ..., 1, 0x0F, 9] => felicaFrame([3, ...sampleIdm, 1, 255, 255]),
+      [16, 6, ..., 1, 0x17, 1, 1, 0x80, 0] => felicaFrame([
+        7,
+        ...octopus,
+        1,
+        0xA1,
+      ]),
+      _ => fail('意外命令 $command'),
+    };
+  }
+}
+
 class _SuicaReader extends _Reader {
   _SuicaReader({bool withAic = false, this.octopusIc, this.denyPurse = false})
     : super(0x78, withAic ? amusementIcSamples.first.encrypted : null);
@@ -147,6 +181,38 @@ Future<void> _close(WidgetTester tester, AppDependencies app) async {
   await tester.pumpWidget(const SizedBox.shrink());
   await tester.pump();
   app.dispose();
+}
+
+Future<void> _checkProbeDisplay(WidgetTester tester, _Probe probe) async {
+  final confirmed = probe == _Probe.denied0117;
+  void checkCurrency(String label) {
+    final row = find
+        .ancestor(of: find.text(label), matching: find.byType(Row))
+        .first;
+    expect(
+      find.descendant(of: row, matching: find.text(confirmed ? 'HKD' : '未知')),
+      findsOneWidget,
+    );
+  }
+
+  final status = confirmed ? '港币余额未读取' : '余额未知';
+  expect(find.text(status), findsWidgets);
+  expect(
+    find.bySemanticsLabel('八达通 Octopus'),
+    confirmed ? findsWidgets : findsNothing,
+  );
+  if (!confirmed) expect(find.textContaining('港币'), findsNothing);
+  await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+  if (probe != _Probe.missing090f) {
+    expect(
+      find.textContaining(confirmed ? '余额块拒绝读取' : '应答未确认八达通系统'),
+      findsWidgets,
+    );
+  }
+  checkCurrency('货币');
+  await tester.tapAndSettle(find.text('交通数据解析'));
+  checkCurrency('币种');
+  expect(find.text(status), findsWidgets);
 }
 
 Future<void> _openOctopusSystem(WidgetTester tester) async {
@@ -488,6 +554,79 @@ void main() {
     expect(find.text(copy), findsNothing);
     expect(find.text('保存卡片'), findsNothing);
     expect(reader.commands, hasLength(3));
+    await _close(tester, restored);
+  });
+
+  for (final probe in _Probe.values) {
+    testWidgets('FeliCa 恢复后保留确认状态和探测结果 ${probe.name}', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final db = testDatabase();
+      final memory = ArchiveRecovery();
+      final first = await _launch(
+        tester,
+        db,
+        reader: _ProbeReader(probe),
+        memory: memory,
+      );
+      await _read(tester);
+      final confirmed = probe == _Probe.denied0117;
+      final application = first.applications.single;
+      expect(application.probed, probe != _Probe.missing090f);
+      expect(application.confirmed, confirmed);
+      expect(first.currentOctopusResult, isNull);
+      if (probe == _Probe.missing090f) {
+        expect(first.felicaResult!.frames.last.response!.sublist(10), [
+          1,
+          255,
+          255,
+        ]);
+      } else {
+        expect(application.readError, isNotNull);
+      }
+      expect(
+        await tester.runAsync(() => first.handleMemoryPressure(true)),
+        isTrue,
+      );
+      await _close(tester, first);
+      final restored = await _launch(tester, db, memory: memory);
+      final capture = restored.recoveredCapture!;
+      expect(capture.frames, isNotEmpty);
+      expect(capture.summary['balanceText'], confirmed ? '港币余额未读取' : null);
+      await _checkProbeDisplay(tester, probe);
+      await _close(tester, restored);
+    });
+
+    testWidgets('FeliCa 首页和专家按确认结果显示品牌和币种 ${probe.name}', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final app = await _launch(
+        tester,
+        testDatabase(),
+        reader: _ProbeReader(probe),
+      );
+      await _read(tester);
+      await _checkProbeDisplay(tester, probe);
+      await _close(tester, app);
+    });
+  }
+
+  testWidgets('FeliCa 未确认卡种时旧现场遗留的港币提示不能成为钱包依据', (tester) async {
+    tester.useGallerySize(const Size(412, 892));
+    final db = testDatabase();
+    final memory = ArchiveRecovery();
+    final app = await _launch(
+      tester,
+      db,
+      reader: _ProbeReader(_Probe.mismatched8008),
+      memory: memory,
+    );
+    await _read(tester);
+    expect(await tester.runAsync(() => app.handleMemoryPressure(true)), isTrue);
+    await _close(tester, app);
+    final stored = jsonDecode((await memory.readRecovery())!) as Map;
+    stored['capture']['summary']['balanceText'] = '港币余额未读取';
+    await memory.writeRecovery(jsonEncode(stored));
+    final restored = await _launch(tester, db, memory: memory);
+    await _checkProbeDisplay(tester, _Probe.mismatched8008);
     await _close(tester, restored);
   });
 

@@ -864,7 +864,8 @@ class AppDependencies extends OwnedNotifier {
         final f? when f.systemResults.isNotEmpty =>
           f.cardProductType.isOctopusFamily &&
               f.systemResults[0x8008]?.cardProductType.isOctopusFamily == true,
-        final f? => f.systemCodes.contains(0x8008),
+        final f? =>
+          f.cardProductType.isOctopusFamily && f.systemCodes.contains(0x8008),
         null => false,
       };
   OctopusBalanceResult? get currentOctopusResult => _view?.octopusBalance;
