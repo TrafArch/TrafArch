@@ -906,6 +906,7 @@ extension _GalleryInspection on _GalleryViewState {
           'live-qr:time',
           '时间信息',
           () => [
+            if (capturedAt != null) _kv('获取时间', _qrClock(capturedAt)),
             _kv('授权过期时间', _qrClock(qr.authorizationExpiryUtc)),
             _kv('二维码有效时间', '${qr.qrValiditySeconds} 秒'),
             _kv('二维码生成时间', _qrClock(qr.generationTimeUtc)),
@@ -954,7 +955,14 @@ extension _GalleryInspection on _GalleryViewState {
         _expandLazy(
           'live-qr:failed-raw',
           '原始数据（${raw.length} 字节）',
-          () => [_hexBox(hexBytes(raw))],
+          () => [
+            if (capturedAt == null)
+              _caption('获取时间未记录')
+            else
+              _kv('获取时间', _qrClock(capturedAt)),
+            _gap(8),
+            _hexBox(hexBytes(raw)),
+          ],
           initiallyOpen: true,
           surface: false,
         )

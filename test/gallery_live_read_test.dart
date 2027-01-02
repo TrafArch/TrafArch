@@ -1815,20 +1815,45 @@ void main() {
 
   testWidgets('恢复现场后获取时的判断与当前过期状态分别显示', (tester) async {
     final fixture = await _showGallery(tester);
-    final captured = DateTime.utc(2020);
+    final generated = DateTime(2020, 1, 3, 8, 10);
+    final captured = generated.add(const Duration(seconds: 30));
     expect(
-      fixture.app.qr.restoreQrBytes(sampleQr(generated: captured), captured),
+      fixture.app.qr.restoreQrBytes(
+        sampleQr(generated: generated),
+        captured.toUtc(),
+      ),
       isTrue,
     );
     final c = tester.gallery;
     c.navigate(GalleryPage.qr);
     await tester.pumpAndSettle();
     expect(find.text('获取时有效'), findsOneWidget);
+    expect(find.text('获取时间'), findsOneWidget);
+    expect(find.text('2020-01-03 08:10:30'), findsOneWidget);
+    expect(find.text('2020-01-03 08:10:00'), findsOneWidget);
     // This restored scan is long expired; the capture verdict is historical.
     expect(find.text('已超出生效窗口', skipOffstage: false), findsOneWidget);
     c.update(() {});
     await tester.pumpAndSettle();
     expect(find.text('获取时有效'), findsOneWidget);
+  });
+
+  testWidgets('未能解析的乘车码仍显示真实获取时间，未记录时不借用上一条', (tester) async {
+    final app = (await _showGallery(tester)).app;
+    tester.gallery.navigate(GalleryPage.qr);
+    final captured = DateTime(2026, 12, 1, 15, 8, 21).toUtc();
+    expect(app.qr.restoreQrBytes([1, 2, 3], captured), isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('原始数据（3 字节）'), findsOneWidget);
+    expect(find.text('2026-12-01 15:08:21'), findsOneWidget);
+    expect(app.qr.restoreQrBytes([4, 5], null), isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('获取时间未记录'), findsOneWidget);
+    expect(find.text('2026-12-01 15:08:21'), findsNothing);
+    expect(app.qr.restoreQrBytes(sampleQr(), null), isTrue);
+    await tester.pumpAndSettle();
+    expect(find.text('获取时间未记录'), findsOneWidget);
+    await _unmount(tester);
   });
 
   testWidgets('生成时间尚未到达的乘车码显示未生效', (tester) async {
