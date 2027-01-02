@@ -1684,6 +1684,44 @@ void main() {
       await _unmount(tester);
     });
 
+    for (final action in ['重读', '手动保存']) {
+      testWidgets('$action确认时原卡已删除，保留待保存项并说明需要重新确认', (tester) async {
+        final fixture = await _showGallery(tester);
+        final app = fixture.app;
+        await app.setArchiveConflictPolicy(ArchiveConflictPolicy.ask);
+        if (action == '重读') {
+          await _read(tester, '开始读取', saveNew: true);
+          fixture.native.balanceFen = 8000;
+          fixture.native.readAt = _readAt.add(const Duration(minutes: 1));
+          await _read(tester, '再次读取');
+        } else {
+          fixture.native.balanceFen = 8000;
+          await _read(tester, '开始读取');
+          await _saveEarlier(tester, app, app.pendingCardSave!);
+          await tester.tapAndLoad(find.text('保存到卡包'));
+        }
+        final saved = (await tester.savedCards(fixture.repository))!.single;
+        final pending = app.pendingCardSave!;
+        await tester.openDeleteConfirmation();
+        await tester.tapAndLoad(find.text('删除卡片'));
+        await tester.tapAndLoad(find.text('更新'));
+        expect(await tester.savedCards(fixture.repository), isEmpty);
+        expect(app.pendingCardSave, same(pending));
+        expect(find.text('原卡片已变化，请重新确认保存'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+        await tester.tapAndLoad(find.text('撤回'));
+        expect(await tester.savedCards(fixture.repository), [saved]);
+        await _navigate(tester, 'home');
+        await tester.tapAndLoad(find.text('保存到卡包'));
+        await tester.tapAndLoad(find.text('更新'));
+        final updated = (await tester.savedCards(fixture.repository))!.single;
+        expect(updated.id, saved.id);
+        expect(updated.balanceFen, 8000);
+        await _unmount(tester);
+      });
+    }
+
     for (final choice in ['跳过', '覆盖']) {
       testWidgets('恢复保存确认时原卡已删除，$choice 不应新建同卡或阻止撤回', (tester) async {
         final fixture = await _recoverOverExisting(tester);
