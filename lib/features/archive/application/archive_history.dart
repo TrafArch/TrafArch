@@ -10,7 +10,7 @@ import '../../../protocols/transit/local/card_aid.dart' show CardAid;
 import '../../../protocols/transit/local/cards/lingnan_tong.dart';
 import '../../../protocols/transit/local/cards/tft_local_card.dart';
 import '../../../protocols/transit/local/local_card_models.dart'
-    show currentLocalCardLabel, suzhouCitizenCardName;
+    show currentLocalCardLabel, suzhouCitizenCardName, tuIdentityDigits;
 import '../../../protocols/transit/local/local_hex.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart'
     show TUnionTripRecord;
@@ -818,6 +818,81 @@ class ArchiveHistory {
     return number;
   }
 
+  // APPY holds the identity, while TICL can still return complete fares
+  // after a short APPY read. Use the number only to compare those fares.
+  static String? _uniqueLingnanWallet(Iterable<ArchiveBatchEvidence> batches) {
+    String? tuSerial;
+    String? number;
+    String? issuer;
+    final serialBytes = <int, int>{};
+    for (final batch in batches) {
+      final snapshot = batch.decoded.snapshot;
+      if (snapshot?.context.systemId != CardParserIds.lingnanTunion) continue;
+      final wallet = snapshot!.extensions['lingnanTong'];
+      if (wallet is! Map) continue;
+      final apps = snapshot.extensions['applicationEvidence'];
+      if (apps is! List) return null;
+      Map? app(String id) => apps
+          .whereType<Map>()
+          .where((a) => a['appId'] == id && a['confirmed'] == true)
+          .singleOrNull;
+      final tu = app('tu');
+      final appy = app('lingnan_appy');
+      final serial = snapshot.recordProvenance['rawApplicationSerial'];
+      final aid = snapshot.context.applicationId;
+      final tuPayload = tu?['payload'];
+      if (serial is! String ||
+          serial.length != 20 ||
+          !LingnanTong.matchesTuIdentity(
+            confirmed: tu != null,
+            cardNumber: serial,
+          ) ||
+          tu?['cardNumber'] != tuIdentityDigits(serial) ||
+          (tuSerial ??= serial) != serial ||
+          aid != 'A000000632010105' ||
+          tuPayload is! Map ||
+          tuPayload['selectedAid'] != aid) {
+        return null;
+      }
+      final payload = appy?['payload'];
+      final ticl = app('lingnan')?['payload'];
+      final observations = wallet['observations'];
+      if (payload is! Map ||
+          ticl is! Map ||
+          ticl['currencyCode'] != 'CNY' ||
+          observations is! Map ||
+          observations['lnt.appyConfirmed'] != true ||
+          observations['lnt.ticlConfirmed'] != true) {
+        return null;
+      }
+      final raw = _evidenceBytes(payload['rawInfo']);
+      final copy = _evidenceBytes(observations['lnt.infoRaw']);
+      if (raw == null ||
+          raw.isEmpty ||
+          copy == null ||
+          !bytesEqual(raw, copy)) {
+        return null;
+      }
+      final info = LingnanTong.decodeAppyInfo(raw);
+      final value = info.cardNumber;
+      if (wallet['cardNumber'] != (value ?? '') ||
+          appy?['cardNumber'] != value ||
+          payload['cardNumber'] != value ||
+          wallet['issuerCode'] != (info.issuerCode ?? '') ||
+          payload['issuerCode'] != info.issuerCode ||
+          (info.issuerCode != null &&
+              (issuer ??= info.issuerCode) != info.issuerCode) ||
+          (value == null && raw.length >= 16) ||
+          (value != null && (number ??= value) != value)) {
+        return null;
+      }
+      for (var i = 11; i < 16 && i < raw.length; i++) {
+        if ((serialBytes[i] ??= raw[i]) != raw[i]) return null;
+      }
+    }
+    return number;
+  }
+
   // DF 1001 is also used by BMAC. A directory alone is not a wallet.
   static bool _beijingWallet(Object? id, Object? payload) =>
       switch ((id, payload)) {
@@ -859,6 +934,7 @@ class ArchiveHistory {
   ) {
     final unique = <String, LocalCardHistoryRecord>{};
     late final shenzhenWallet = _uniqueShenzhenWallet(batches);
+    late final lingnanWallet = _uniqueLingnanWallet(batches);
     late final beijingWallet = _uniqueBeijingWallet(batches);
     late final tftMirrors = TftArchiveMirrors(
       batches.map((b) => b.decoded.snapshot?.extensions['applicationEvidence']),
@@ -920,6 +996,12 @@ class ArchiveHistory {
         if (section == 'macauPass') {
           key = jsonEncode([section, fields['walletCardNumber'], raw]);
         } else if (rotates && hasFullLog && fields['recordNumber'] is int) {
+          if (section == 'lingnanTong' &&
+              cyclic &&
+              snapshot.context.systemId == CardParserIds.lingnanTunion &&
+              walletNumber == '') {
+            walletNumber = lingnanWallet ?? walletNumber;
+          }
           if (section == 'shenzhenTong' &&
               snapshot.context.systemId == CardParserIds.shenzhenTunion &&
               (walletNumber == null || walletNumber == '')) {

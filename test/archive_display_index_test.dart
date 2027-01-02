@@ -218,6 +218,21 @@ void main() {
     await expectReplayedAfterUpgrade(snapshot, 13);
   });
 
+  test('旧版岭南通双钱包详情重新核对短读身份', () async {
+    final snapshot = CardSessionSnapshot(
+      extensions: const {
+        'lingnanTong': {
+          'cardNumber': '',
+          'observations': {
+            'lnt.appyConfirmed': true,
+            'lnt.ticlConfirmed': true,
+          },
+        },
+      },
+    ).encode();
+    await expectReplayedAfterUpgrade(snapshot, 14);
+  });
+
   test('旧登记规则升级时补齐单笔记录，保留有效大卡修订，空卡仍直接读取', () async {
     final key = (await source()).key;
     await index.publish(key, _data);

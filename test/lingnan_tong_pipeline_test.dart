@@ -1,12 +1,19 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/application/card_identification_service.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart'
+    show kTripParseVersion;
 import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
@@ -15,8 +22,12 @@ import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart
 
 // Reuse the real attachment bytes, not the permissive transport in that test.
 import 'lingnan_tong_test.dart' show realInfo, realFares;
+import 'support/archive_captures.dart';
+import 'support/archive_field_round_trip.dart';
+import 'support/archive_fixtures.dart';
 import 'support/hex_fixture.dart';
 import 'support/local_wallet_fixture.dart';
+import 'support/trip_archive_replay.dart';
 
 const _mf = '00A40000023F0000';
 const _tuSelect = '00A4040008A00000063201010500';
@@ -237,7 +248,152 @@ void _expectLnt(ReadResult local) {
 IdentifiedCard? _identify(ParsedCard card) =>
     CardIdentificationService(KnowledgeBase.empty()).identify(card);
 
+final _appyInfo = '${'01' * 11}0000123456${'00' * 32}01015100';
+
+Future<String> _captureLingnan(
+  String info, {
+  String serial = '00310487030000123456',
+  bool secondSlot = false,
+}) async {
+  final scan = await _scanVerified([
+    ..._lnt(info: info, fare: _debit).take(6),
+    if (secondSlot) _Step('00B202C417', _debit),
+    _Step.reject(secondSlot ? '00B203C417' : '00B202C417'),
+    ..._throughTu(serial: serial),
+  ]);
+  final card = scan.result!.parsedCard;
+  expect(card.parserId, CardParserIds.lingnanTunion);
+  return withStagedTrips(
+    ScanPresentation(
+      TransitReadOutcome(card, applications: scan.applications),
+      KnowledgeBase.empty(),
+    ),
+    'scan-${info.length}',
+    DateTime.utc(2026, 12, 5),
+    inspect: (payload, _) => payload,
+  );
+}
+
+ArchiveHistoryResult _lingnanHistory(List<String> snapshots) =>
+    historyFromCaptures(
+      savedCardFixture(cardType: CardTypes.lingnanTunion),
+      snapshots,
+      versionAt: (_) => kTripParseVersion,
+    );
+
 void main() {
+  test('岭南通双应用 APPY 短读后重读同一 TICL 扣款，卡包和字段导回仅计一次', () async {
+    final full = await _captureLingnan(_appyInfo);
+    final short = await _captureLingnan('0102');
+    for (final captures in [
+      [full, short],
+      [short, full],
+    ]) {
+      final history = _lingnanHistory(captures);
+      final before = savedRecordFields(history);
+      expect(history.batches, hasLength(2));
+      expect(
+        history.batches.map((batch) {
+          final wallet = batch.decoded.snapshot!.extensions['lingnanTong'];
+          return (wallet as Map)['cardNumber'];
+        }),
+        unorderedEquals(['0000123456', '']),
+      );
+      // One TU debit of 200 fen and one TICL debit of 100 fen.
+      expect(projectGalleryArchiveSpending(history).total, 300);
+      expect(history.localCardRecords, hasLength(1));
+      expect(
+        projectArchiveRecords([history]).map((row) => row['amount']),
+        unorderedEquals(['-2.00', '-1.00']),
+      );
+      expectPreservedCaptures(history, captures, before);
+    }
+    final imported = await reimportArchiveFields(
+      short,
+      previousSnapshots: [full],
+    );
+    expect(projectGalleryArchiveSpending(imported).total, 300);
+  });
+
+  test('岭南通短读仅识别出部分卡号时，保留同批两个独立 TICL 槽位', () async {
+    final history = _lingnanHistory([
+      await _captureLingnan(_appyInfo),
+      await _captureLingnan(_appyInfo.substring(0, 30), secondSlot: true),
+    ]);
+    expect(history.localCardRecords, hasLength(2));
+    expect(projectGalleryArchiveSpending(history).total, 400);
+  });
+
+  test('岭南通 APPY 部分卡号冲突、钱包不唯一或 TU 不同不合并扣款', () async {
+    final full = await _captureLingnan(_appyInfo);
+    final prefix = _appyInfo.substring(0, 30);
+    final conflict = await _captureLingnan(prefix.replaceRange(28, 30, '99'));
+    final short = await _captureLingnan(prefix);
+    final other = await _captureLingnan(_appyInfo.replaceRange(30, 32, '98'));
+    final otherTu = await _captureLingnan(
+      prefix,
+      serial: '00310487030000123457',
+    );
+    for (final captures in [
+      [full, conflict],
+      [full, otherTu],
+      [full, short, other],
+    ]) {
+      expect(
+        _lingnanHistory(captures).localCardRecords,
+        hasLength(captures.length),
+      );
+    }
+  });
+
+  test('岭南通短读缺失或冲突的逐应用身份不能用相同原文补足', () async {
+    final full = await _captureLingnan(_appyInfo);
+    final short = await _captureLingnan('0102');
+    for (final field in [
+      'tu',
+      'lingnan',
+      'lingnan_appy',
+      'serial',
+      'aid',
+      'number',
+      'appyRaw',
+      'appyNumber',
+      'walletRaw',
+      'ticlConfirmed',
+      'ticlCurrency',
+    ]) {
+      final data = jsonDecode(short) as Map;
+      final apps = (data['applicationEvidence'] as List).cast<Map>();
+      Map app(String id) => apps.singleWhere((a) => a['appId'] == id);
+      final wallet = data['lingnanTong']['observations'] as Map;
+      switch (field) {
+        case 'serial':
+          (data['recordProvenance'] as Map).remove('rawApplicationSerial');
+        case 'aid':
+          data['context']['applicationId'] = 'A000000632010106';
+        case 'number':
+          app('tu')['cardNumber'] = '310487030000123457';
+        case 'appyRaw':
+          app('lingnan_appy')['payload'].remove('rawInfo');
+        case 'appyNumber':
+          app('lingnan_appy')['cardNumber'] = '0000123457';
+        case 'walletRaw':
+          wallet['lnt.infoRaw'] = [1, 3];
+        case 'ticlConfirmed':
+          wallet['lnt.ticlConfirmed'] = false;
+        case 'ticlCurrency':
+          app('lingnan')['payload']['currencyCode'] = 'MOP';
+        default:
+          app(field)['confirmed'] = false;
+      }
+      expect(
+        _lingnanHistory([full, jsonEncode(data)]).localCardRecords,
+        hasLength(2),
+        reason: field,
+      );
+    }
+  });
+
   for (final wrapped in [false, true]) {
     for (final confirmed in [false, true]) {
       test('TU 过程文件尾段不全时保留完整出站且只配对一次 模板=$wrapped 复核=$confirmed', () async {
