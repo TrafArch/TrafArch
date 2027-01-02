@@ -4,6 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 
+import 'support/online_reference_fixture.dart';
+import 'support/reference_storage.dart';
+import 'support/test_database.dart' show MissingTestAssets;
 import 'support/tu_scenario.dart';
 
 void main() {
@@ -18,6 +21,37 @@ void main() {
 
   String package(String name, List<int> bytes) =>
       (File.fromUri(directory.uri.resolve(name))..writeAsBytesSync(bytes)).path;
+
+  for (final view in [null, ...CuView.values]) {
+    test('CU 不同城市复用站点 ID 时，终端编码只归属本市站点 ${view ?? '完整视图'}', () async {
+      setSupportPath((_) async => directory.path);
+      addTearDown(() => setSupportPath(null));
+      final controller = testReferences(MissingTestAssets());
+      final bytes = cuFixture(
+        view: view,
+        addRows: (db) => db.execute('''
+          INSERT INTO regions VALUES (2,'3000','3000','乙市','station_lookup',1);
+          INSERT INTO station_lookup (region_code,match_key,match_mode,
+            required_transaction_type,priority,station_id,transport_type,
+            line_name,station_name,source_field,source_key)
+            VALUES ('3000','300011023400','exact',-1,1,1,'metro',
+              '乙线','乙站','乙来源','30001102');
+          INSERT INTO station_registry SELECT region_code,station_id FROM station_lookup;
+          INSERT INTO terminal_index VALUES ('3000','300011023400','exact',-1,1,1);
+        '''),
+      );
+      await installStations(controller, 'CU', 1, bytes);
+      final index = await GalleryKnowledgeIndex.loadPaths(
+        controller.knowledge!.packagePaths,
+      );
+      List<(String, String, String?)> hits(String key) => index
+          .search(key)[GalleryKnowledgeKind.code]!
+          .map((hit) => (hit.city.code, hit.station!.name, hit.source))
+          .toList();
+      expect(hits('300011023400'), [('3000', '乙站', '乙来源')]);
+      expect(hits('200011023400'), [('2000', '测试站', 'M0.B.b')]);
+    });
+  }
 
   test('浏览索引跳过不展示的原始字段，精简表仍保留原码和来源', () async {
     final path = File.fromUri(directory.uri.resolve('compact.sqlite')).path;
