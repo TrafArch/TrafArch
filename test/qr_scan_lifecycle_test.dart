@@ -11,6 +11,7 @@ import 'package:transit_card_analyzer/features/qr/presentation/qr_scan_page.dart
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_color_space.dart';
 import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
+import 'package:transit_card_analyzer/gallery/gallery_popup.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
@@ -472,6 +473,80 @@ void main() {
     expect(camera.stops, 2);
   });
 
+  testWidgets('重命名弹窗遮挡相机后忽略识别帧，保留草稿并在前台恢复扫码', (tester) async {
+    final camera = _installCamera();
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final result = _pushScanner(tester);
+    await tester.pumpAndSettle();
+    _openRenameDialog(tester);
+    // The route is already covered before its dependencies rebuild.
+    _detect(tester, 'before dialog frame');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.enterText(find.byType(TextField), '通勤卡');
+    _detect(tester, 'covered');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('通勤卡'), findsOneWidget);
+    expect(camera.stops, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(camera.starts, 1);
+    _detect(tester, 'still covered');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(camera.starts, 2);
+    _detect(tester, 'fresh');
+    await tester.pumpAndSettle();
+    expect(find.byType(QrScanPage), findsNothing);
+    expect(await result, 'fresh'.codeUnits);
+    expect(camera.stops, 2);
+  });
+
+  for (final failStop in [false, true]) {
+    testWidgets('相机关闭期间弹出重命名，保留草稿和首次识别结果 关闭失败=$failStop', (tester) async {
+      final camera = _installCamera();
+      final app = _scanApp();
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      final context = tester.element(find.byType(Scaffold));
+      final result = scanQrAndParse(context, app, onNotice: (_, _) {});
+      await tester.pumpAndSettle();
+      final stop = camera.stopping = Completer<void>();
+      final bytes = sampleQr();
+      _detect(tester, String.fromCharCodes(bytes));
+      await tester.pump();
+      expect(camera.stops, 1);
+      _openRenameDialog(tester);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.enterText(find.byType(TextField), '通勤卡');
+      if (failStop) {
+        stop.completeError(StateError('close failed'));
+      } else {
+        stop.complete();
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('通勤卡'), findsOneWidget);
+      expect(app.qrRaw, isNull);
+      camera.stopping = null;
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      if (failStop) {
+        expect(find.textContaining('相机尚未确认关闭'), findsOneWidget);
+        expect(app.qrAcquiring, isTrue);
+        await tester.tapAndSettle(find.text('重试相机'));
+      }
+      expect(find.byType(QrScanPage), findsNothing);
+      expect(app.qrAcquiring, isFalse);
+      await result;
+      expect(app.qrRaw, bytes);
+      expect(camera.starts, 1);
+      expect(camera.stops, failStop ? 2 : 1);
+    });
+  }
+
   for (final sameFrame in [false, true]) {
     testWidgets('快速回前台只接收新一轮扫码结果，同帧切换=$sameFrame', (tester) async {
       final camera = _installCamera();
@@ -695,6 +770,16 @@ Future<List<int>?> _pushScanner(WidgetTester tester) {
 void _detect(WidgetTester tester, String value) {
   final scanner = tester.widget<MobileScanner>(find.byType(MobileScanner));
   scanner.onDetect!(BarcodeCapture(barcodes: [Barcode(rawValue: value)]));
+}
+
+void _openRenameDialog(WidgetTester tester) {
+  unawaited(
+    showGalleryDialog<void>(
+      context: tester.element(find.byType(QrScanPage)),
+      builder: (_) =>
+          const AlertDialog(title: Text('重命名'), content: TextField()),
+    ),
+  );
 }
 
 Widget _scanLauncher(WidgetBuilder buildPage) => MaterialApp(

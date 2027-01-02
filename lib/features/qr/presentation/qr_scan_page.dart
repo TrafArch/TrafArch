@@ -31,10 +31,12 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
 
   /// 防止 onDetect 连续多帧回调重复触发返回。
   bool _handled = false;
-  bool _cameraWanted = true;
+  ModalRoute<dynamic>? _route;
+  bool _cameraWanted = false;
   int _cameraRequest = 0;
   int? _startedRequest;
   bool _finishing = false;
+  bool _returnPending = false;
   bool _stopFailed = false;
   bool _permissionDenied = false;
   bool _frameFailed = false;
@@ -46,15 +48,26 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final state = WidgetsBinding.instance.lifecycleState;
-    _cameraWanted = state == null || state == AppLifecycleState.resumed;
-    if (_cameraWanted) _syncCamera();
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _cameraWanted = state == AppLifecycleState.resumed;
-    _syncCamera();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+    _updateVisibility(WidgetsBinding.instance.lifecycleState);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      _updateVisibility(state);
+
+  void _updateVisibility(AppLifecycleState? state) {
+    final wanted =
+        _route?.isCurrent != false &&
+        (state == null || state == AppLifecycleState.resumed);
+    if (wanted == _cameraWanted) return;
+    _cameraWanted = wanted;
+    if (!_handled) _syncCamera();
   }
 
   void _retryCamera() {
@@ -189,6 +202,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
       mounted &&
       !_handled &&
       _cameraWanted &&
+      _route?.isCurrent != false &&
       _startedRequest == _cameraRequest;
 
   void _onDetectError(Object error, StackTrace stackTrace) {
@@ -218,7 +232,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     try {
       await _cameraWork;
       await _stopCamera();
-      if (mounted) Navigator.of(context).pop<List<int>>(payload);
+      _returnResult();
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -229,8 +243,25 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     }
   }
 
+  // A window-level action can push a dialog while native stop is in flight.
+  // Only the scanner may receive the payload, after that dialog has closed.
+  void _returnResult() {
+    if (!mounted) return;
+    if (_route?.isCurrent == false) {
+      setState(() => _returnPending = true);
+      return;
+    }
+    _returnPending = false;
+    Navigator.of(context).pop<List<int>>(_pendingPayload);
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_returnPending && _route?.isCurrent == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_returnPending) _returnResult();
+      });
+    }
     final bars = gallerySystemBars(Colors.black);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: bars,
@@ -333,7 +364,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                           : _retryCamera,
                     ),
                   ),
-                if (_finishing)
+                if (_finishing && !_returnPending)
                   const Center(
                     child: CircularProgressIndicator(semanticsLabel: '正在关闭相机'),
                   ),
