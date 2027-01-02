@@ -3240,9 +3240,9 @@ List<GalleryRecord> _galleryRecords(
 }) {
   final records = <GalleryRecord>[];
   final cardType = history.card?.cardType;
-  final observations = annual == null
-      ? null
-      : <TripCardPresentation<ArchiveRecordKind>, ArchiveJourneyObservation>{};
+  final observations =
+      <TripCardPresentation<ArchiveRecordKind>, ArchiveJourneyObservation>{};
+  final benefits = ArchiveBenefits(history.batches);
   final tu = presentArchiveJourneys(
     history.records,
     batches: history.batches,
@@ -3271,7 +3271,8 @@ List<GalleryRecord> _galleryRecords(
       'independentTuFares': fares[journey] ?? const <ArchiveJourneyFare>[],
     };
     records.add(row);
-    annual?.tunion(row, journey, observations!);
+    if (repeated.isEmpty) benefits.tunion(row, journey, observations);
+    annual?.tunion(row, journey, observations);
   }
   final suica = projectSuicaArchive(history);
   if (suica.issues.isNotEmpty) annual?.partial = true;
@@ -3317,9 +3318,8 @@ List<GalleryRecord> _galleryRecords(
   final cuJourneys = projectJourneys(
     cuEntries.map((entry) => entry.journeyEvent!.withPayload(entry)),
   );
-  final cuSources = annual == null
-      ? null
-      : Map.fromIterables(cuEntries, independent);
+  final cuSources = Map.fromIterables(cuEntries, independent);
+  late final isRemoteCu = cu.remoteUseCheck(history.batches);
   for (final journey in cuJourneys) {
     final entry = journey.events.first.payload;
     final row = _recordFromPresentation(
@@ -3331,12 +3331,18 @@ List<GalleryRecord> _galleryRecords(
       includeWalletKeys: history.importedRecords.isNotEmpty,
       repeatedWalletInfos: repeatedInfos,
     );
+    row['foreign'] = journey.events.every((event) {
+      final source = cuSources[event.payload]!;
+      return !event.payload.info.isRecharge &&
+          source.qingdaoMetro == null &&
+          isRemoteCu(source);
+    });
     records.add(row);
-    if (annual != null &&
-        !journey.events.any(
-          (event) => repeatedCu.contains(cuSources![event.payload]),
-        )) {
-      annual.cityUnion(row, journey, cu, cuSources!);
+    if (!journey.events.any(
+      (event) => repeatedCu.contains(cuSources[event.payload]),
+    )) {
+      benefits.cityUnion(row, journey, cu, cuSources, cnyCu);
+      annual?.cityUnion(row, journey, cu, cuSources);
     }
   }
   for (final local in history.localCardRecords) {
@@ -3374,6 +3380,7 @@ List<GalleryRecord> _galleryRecords(
       },
     };
     records.add(row);
+    benefits.local(row, local, trip, profile, entry.info);
     if (annual != null &&
         !entry.info.isRecharge &&
         entry.mode != TripModeFilter.other) {
@@ -3405,6 +3412,7 @@ List<GalleryRecord> _galleryRecords(
       );
     }
   }
+  benefits.apply();
   if (history.importedRecords.isNotEmpty) {
     _appendImportedRecords(
       records,
@@ -3688,6 +3696,29 @@ GalleryRecord _tuReaderGalleryRecord(Map<String, dynamic> row) {
   };
 }
 
+/// Keep the original journey grouping. More specific, consistent witnesses
+/// refine the icon only; contradictory endpoints cannot name the whole ride.
+SceneResult? _displayScene(
+  Iterable<TripEntryInfo> infos, {
+  required bool completed,
+}) {
+  SceneResult? basic;
+  SceneResult? specific;
+  for (final info in infos) {
+    final result = info.sceneResult;
+    if (result == null || result.scene == TransactionScene.unknown) continue;
+    if (completed && result.scene == TransactionScene.fareAdjustment) continue;
+    if (result.scene == TransactionScene.bus ||
+        result.scene == TransactionScene.metro) {
+      basic ??= result;
+    } else {
+      if (specific != null && specific.scene != result.scene) return null;
+      specific ??= result;
+    }
+  }
+  return specific ?? basic;
+}
+
 GalleryRecord _recordFromPresentation<T extends Enum>(
   TripCardPresentation<T> entry, {
   required List<TripEntryInfo> infos,
@@ -3736,6 +3767,13 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
         };
   final ride = kind == 'rail' || kind == 'bus';
   final completed = journey?.state == JourneyState.completed;
+  final scene = facility == null
+      ? _displayScene(visibleInfos, completed: completed)
+      : null;
+  // A completed ticket shows the exit clock, not the boarding period.
+  final period = completed && citySystem != null
+      ? transactionTimePeriod(end?.time)
+      : info.timePeriod;
   final startDay = completed && start?.time != null
       ? _tripIsoDay(start!.time!)
       : null;
@@ -3868,6 +3906,9 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   return <String, dynamic>{
     'kind': kind,
     'facility': ?facility,
+    'scene': ?scene?.scene.name,
+    'sceneEvidence': ?scene?.evidence,
+    'timePeriod': ?period,
     if (businessSeat()) 'seatLabel': daxingBusinessSeat,
     'date': clock.date,
     'isoDate': ?clock.isoDate,
@@ -4792,7 +4833,13 @@ extension _GalleryLivePages on _GalleryViewState {
     ['交易序号', trip.sequence],
     ['终端编号', trip.terminal],
     ['终端解码', trip.location],
+    if (trip.scene case final result?) ..._expertSceneRows(result),
     if (trip.raw case final raw? when raw.isNotEmpty) ['原始数据', raw],
+  ];
+
+  List<List<String>> _expertSceneRows(SceneResult result) => [
+    ['展示分类', '${result.scene.label}（${result.scene.carrierCode}）'],
+    ['识别依据', result.evidence],
   ];
 
   List<GalleryRecord> _liveProcessSections(
@@ -4996,6 +5043,8 @@ extension _GalleryLivePages on _GalleryViewState {
     ['交易类型', codeName(trip.typeCode, trip.typeName)],
     ['终端编号', trip.terminalId],
     ['应用分类码', codeName(trip.appTypeCode, trip.appTypeName)],
+    if (resolveTuCycleScene(trip) case final result?)
+      ..._expertSceneRows(result),
     ['线路', expertValue(trip.lineCode)],
     ['站点', expertValue(trip.stationCode)],
     ['运营代码', expertValue(trip.operatorCode)],

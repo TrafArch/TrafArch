@@ -1,0 +1,353 @@
+import 'transaction_scene.dart';
+
+/// A projected ride, not a raw tap. Clocks are civil coordinates in [scope];
+/// [amountFen] is a verified debit magnitude, never a parsed display string.
+class BenefitRide {
+  const BenefitRide({
+    required this.scope,
+    required this.batches,
+    required this.time,
+    required this.scene,
+    required this.city,
+    required this.issuer,
+    required this.terminal,
+    required this.amountFen,
+    required this.isCu,
+    this.boarding,
+    this.line,
+    this.cardType,
+    this.rawHex,
+    this.cuSubtype,
+    this.sequence,
+    this.shenzhenLocal = false,
+    this.isExit = false,
+    this.finished = true,
+  });
+
+  final String scope;
+  final Set<String> batches;
+  final DateTime time;
+  final TransactionScene scene;
+  final String? city, issuer, terminal, line;
+  final int? amountFen, cardType, cuSubtype, sequence;
+  final bool isCu, isExit, finished, shenzhenLocal;
+  final DateTime? boarding;
+
+  /// The 48-byte TU cycle for this side, not the paired wallet record.
+  final String? rawHex;
+}
+
+/// Non-null fields explain the badge. Even an exact byte-pattern match is
+/// historical reader evidence, not a verified fare or an amount saved.
+class BenefitFlags {
+  const BenefitFlags({this.transfer, this.discount, this.start});
+  final String? transfer, discount, start;
+}
+
+final _hex = RegExp(r'^[0-9A-F]+$');
+final _city = RegExp(r'^[0-9]{4}$');
+final _spaces = RegExp(r'\s+');
+
+String? _pos(String? value) {
+  final text = value?.replaceAll(_spaces, '').toUpperCase();
+  if (text == null ||
+      !_hex.hasMatch(text) ||
+      RegExp(r'^(0+|F+)$').hasMatch(text)) {
+    return null;
+  }
+  return text;
+}
+
+bool _valid(DateTime time) =>
+    time.year >= 2000 &&
+    time.year < 2100 &&
+    time.millisecondsSinceEpoch != 978307200000;
+
+int _civil(DateTime t) => DateTime.utc(
+  t.year,
+  t.month,
+  t.day,
+  t.hour,
+  t.minute,
+  t.second,
+  t.millisecond,
+  t.microsecond,
+).microsecondsSinceEpoch;
+
+String? _cycle(BenefitRide r) {
+  if (r.isCu) return null;
+  final raw = r.rawHex?.replaceAll(_spaces, '').toUpperCase();
+  if (raw == null || raw.length != 96 || !_hex.hasMatch(raw)) return null;
+  return raw;
+}
+
+// Changzhou records YYMMDDhhmmss, not a duration. Validate every component:
+// DateTime.utc normalises e.g. 31 February to a different calendar day.
+int? _changzhouStart(String raw) {
+  final digits = raw.substring(84);
+  if (!RegExp(r'^\d{12}$').hasMatch(digits)) return null;
+  final fields = [
+    for (var i = 0; i < 12; i += 2) int.parse(digits.substring(i, i + 2)),
+  ];
+  final t = DateTime.utc(
+    2000 + fields[0],
+    fields[1],
+    fields[2],
+    fields[3],
+    fields[4],
+    fields[5],
+  );
+  if (t.month != fields[1] ||
+      t.day != fields[2] ||
+      t.hour != fields[3] ||
+      t.minute != fields[4] ||
+      t.second != fields[5] ||
+      !_valid(t)) {
+    return null;
+  }
+  return _civil(t);
+}
+
+const _minute = Duration.microsecondsPerMinute;
+const _road = {1, 7, 8, 13};
+const _urban = {1, 2, 7};
+
+class _Ride {
+  _Ride(this.r);
+  final BenefitRide r;
+  late final int time = _civil(r.time);
+  late final int? boarding = r.boarding == null ? null : _civil(r.boarding!);
+  late final int code = r.scene.carrierCode;
+  late final String? pos = _pos(r.terminal);
+  late final String? raw = _cycle(r);
+  late final String? line = r.line?.toUpperCase() ?? raw?.substring(20, 32);
+  bool get local => r.city == r.issuer;
+  bool get ordinaryTu => !r.isCu && r.cardType == 1;
+  bool get finished => r.finished && (r.amountFen == null || r.amountFen! >= 0);
+  late final int? start = r.city == '3040' && raw != null
+      ? _changzhouStart(raw!)
+      : null;
+
+  String? singleDiscount() {
+    if (!finished) return null;
+    final amount = r.amountFen;
+    if (r.city == '1121' &&
+        raw != null &&
+        [
+          raw!.substring(84, 86),
+          raw!.substring(86, 88),
+        ].any((v) => v != '00' && v != 'FF')) {
+      return '天津 · 0x1E 第 42/43 字节（从 0 起）含优惠特征';
+    }
+    if (amount == null || !local) return null;
+    if (ordinaryTu &&
+        r.city == '4510' &&
+        code == 1 &&
+        const {0, 60, 120}.contains(amount)) {
+      return '济南 · 本地普通卡公交扣款符合优惠金额特征';
+    }
+    if ((ordinaryTu && r.city == '5840') ||
+        (r.isCu && r.shenzhenLocal && r.city == '5180')) {
+      if ((code == 2 && (40 + amount) % 95 == 0) ||
+          (code == 7 && amount == 150)) {
+        return '深圳 · 本地${r.scene.label}扣款符合优惠金额特征';
+      }
+    }
+    return null;
+  }
+
+  // Eligibility for *remembering* a completed ride differs from eligibility
+  // for displaying a discount on the current ride (e.g. Shanghai buses).
+  late final String? policy = _policy();
+  String? _policy() {
+    if (!finished) return null;
+    final city = r.city;
+    if (local &&
+        city == (r.isCu ? '2000' : '2900') &&
+        const {1, 2, 4, 7, 8, 13}.contains(code) &&
+        r.cuSubtype != null &&
+        r.cuSubtype! > 0 &&
+        r.cuSubtype! < 255 &&
+        r.cuSubtype != 6) {
+      return '上海';
+    }
+    if (!_urban.contains(code)) return null;
+    if (local &&
+        (r.isCu
+            ? city == '5180'
+            : city == '5840' &&
+                  ordinaryTu &&
+                  (code != 1 || raw?.substring(64, 68) == '5180'))) {
+      return '深圳';
+    }
+    if ((r.isCu ? city == '2150' : city == '3050' && ordinaryTu) &&
+        time >= DateTime.utc(2020, 4, 21).microsecondsSinceEpoch) {
+      return '苏州';
+    }
+    if ((r.isCu ? city == '2140' && local : city == '3020' && ordinaryTu) &&
+        time >= DateTime.utc(2021, 4, 1).microsecondsSinceEpoch) {
+      return '无锡';
+    }
+    if (local && ordinaryTu && code == 1 && city == '3140') return '镇江';
+    return null;
+  }
+
+  String? crossDiscount(_Ride prev) {
+    final name = policy;
+    if (name == null || name != prev.policy) return null;
+    var window = 90;
+    switch (name) {
+      case '上海':
+        if (!_road.contains(code) && !_road.contains(prev.code)) return null;
+        if (code == 1 && !r.isExit) return null;
+        window = 120;
+      case '深圳':
+        if (code != 1) return null;
+      case '苏州':
+      case '无锡':
+        if (code == 2 && prev.code == 2) return null;
+        if (!r.isCu && code == 1) {
+          final l = line;
+          if (l == null ||
+              (l.length != 12 && l.length != 14) ||
+              !_hex.hasMatch(l)) {
+            return null;
+          }
+          if (name == '苏州'
+              ? l.substring(4, 8) == '0000' ||
+                    l.startsWith('004') && l[4] != '0'
+              : l[0] != '3' || l.substring(8, 12) != '3020') {
+            return null;
+          }
+        }
+      case '镇江':
+        if (pos == null || prev.pos == null || pos == prev.pos) return null;
+        window = r.amountFen == 0 ? 40 : 30;
+      default:
+        return null;
+    }
+    final fromBoarding = time - prev.time > window * _minute;
+    if (fromBoarding &&
+        (name == '镇江' ||
+            !r.isExit ||
+            boarding == null ||
+            boarding! - prev.time > window * _minute)) {
+      return null;
+    }
+    return '$name · ${prev.r.scene.label}转${r.scene.label}，${fromBoarding ? '按上车时间' : '按交易时间'}在 $window 分钟内';
+  }
+}
+
+bool _duplicate(_Ride prev, _Ride cur) =>
+    cur.time - prev.time < 30 * Duration.microsecondsPerSecond &&
+    cur.pos != null &&
+    cur.pos == prev.pos &&
+    cur.r.amountFen == prev.r.amountFen;
+
+/// Analyze each complete, unfiltered batch independently. Re-reading a card
+/// does not make its previously unrelated histories adjacent. No joins across
+/// issuer namespaces, clocks, wallets or cities. A simultaneous group with no
+/// unique transaction order is a barrier, never sorted by its UI row index.
+Map<BenefitRide, BenefitFlags> analyzeBenefits(List<BenefitRide> rides) {
+  final batches = <(String, bool, String), List<_Ride>>{};
+  final results = <BenefitRide, BenefitFlags>{};
+  for (final r in rides) {
+    if (r.scope.trim().isEmpty ||
+        !_valid(r.time) ||
+        r.scene.carrierCode >= 20 ||
+        r.city == null ||
+        !_city.hasMatch(r.city!) ||
+        r.city == '0000' ||
+        r.city == '9999') {
+      continue;
+    }
+    final item = _Ride(r);
+    if (r.boarding != null &&
+        (!_valid(r.boarding!) || item.boarding! > item.time)) {
+      continue;
+    }
+    for (final batch in r.batches) {
+      if (batch.trim().isEmpty) continue;
+      (batches[(r.scope, r.isCu, batch)] ??= []).add(item);
+    }
+  }
+  for (final group in batches.values) {
+    group.sort((a, b) {
+      final d = a.time.compareTo(b.time);
+      return d != 0 ? d : (a.r.sequence ?? -1).compareTo(b.r.sequence ?? -1);
+    });
+    _Ride? last, eligible;
+    int? origin;
+    for (var i = 0; i < group.length;) {
+      var end = i + 1;
+      var tied = false;
+      while (end < group.length && group[end].time == group[i].time) {
+        if (group[i].r.sequence == null ||
+            group[end].r.sequence == group[end - 1].r.sequence) {
+          tied = true;
+        }
+        end++;
+      }
+      if (tied) {
+        last = eligible = null;
+        origin = null;
+        i = end;
+        continue;
+      }
+      for (; i < end; i++) {
+        final cur = group[i];
+        final r = cur.r;
+        if (last != null &&
+            (last.r.city != r.city ||
+                last.r.issuer != r.issuer ||
+                (cur.boarding ?? cur.time) < last.time)) {
+          last = eligible = null;
+          origin = null;
+        }
+        final explicitStart = cur.start == cur.time;
+        if (explicitStart) origin = cur.time;
+        final old = results[r];
+        var discount = cur.singleDiscount();
+        String? transfer;
+        if (cur.finished) {
+          if (last != null && _duplicate(last, cur)) continue;
+          if (last != null && cur.time - last.time <= 90 * _minute) {
+            final seconds =
+                (cur.time - last.time) ~/ Duration.microsecondsPerSecond;
+            final interval = seconds < 60
+                ? '$seconds 秒'
+                : '${seconds ~/ 60} 分钟${seconds % 60 == 0 ? '' : ' ${seconds % 60} 秒'}';
+            transfer = '同批次前一程为${last.r.scene.label}，两笔交易相隔 $interval（90 分钟内）';
+            if (cur.local &&
+                cur.ordinaryTu &&
+                r.city == '3120' &&
+                cur.code == 1 &&
+                r.amountFen == 0) {
+              discount = '扬州 · 本地普通卡在换乘窗口内公交零元结算';
+            }
+          }
+          if (eligible != null) discount ??= cur.crossDiscount(eligible);
+          if (cur.start != null &&
+              cur.start == origin &&
+              cur.start! < cur.time &&
+              cur.start != cur.boarding) {
+            discount = '常州 · 0x1E 预留时间与同批次前一笔起算时间一致';
+          }
+          if (cur.policy != null) eligible = cur;
+          last = cur;
+        } else if (!explicitStart) {
+          last = eligible = null;
+          origin = null;
+        }
+        if (transfer != null || discount != null || explicitStart) {
+          results[r] = BenefitFlags(
+            transfer: transfer ?? old?.transfer,
+            discount: discount ?? old?.discount,
+            start: explicitStart ? '常州 · 0x1E 预留时间与本笔交易时刻一致' : old?.start,
+          );
+        }
+      }
+    }
+  }
+  return results;
+}

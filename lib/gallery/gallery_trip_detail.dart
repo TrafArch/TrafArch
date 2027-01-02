@@ -58,8 +58,12 @@ extension _GalleryTripDetail on _GalleryViewState {
               _recordedTripValue(trip['source']) ??
               '未记录',
         ),
-        if (kind == 'recharge')
-          ('交易类型', '充值')
+        if (kind == 'recharge') ...[
+          ('交易类型', '充值'),
+          if (_specificScene(trip) == TransactionScene.cardIssuance)
+            ('交易类别', '新卡发行（推断）'),
+        ] else if (_specificScene(trip) case final scene?)
+          (kind == 'rail' || kind == 'bus' ? '交通方式' : '交易类别', scene.label)
         else
           (
             '交通方式',
@@ -73,6 +77,11 @@ extension _GalleryTripDetail on _GalleryViewState {
           ),
         if (kind == 'recharge' || kind == 'other')
           ('交易时间', _recordedTripValue(trip['time'])),
+        if (trip['timePeriod'] case final String period) ('交易时段', period),
+        for (final (label, evidence) in _benefitEvidence(trip))
+          ('$label依据', evidence),
+        if (trip['foreign'] == true && kind != 'bus' && kind != 'rail')
+          ('用卡范围', '异地用卡'),
         (
           '受理城市',
           trip['isCrossCity'] == true
@@ -96,6 +105,8 @@ extension _GalleryTripDetail on _GalleryViewState {
       // Keep terminal evidence selectable without expanding expert fields.
       SelectionArea(
         child: _tripDetailFields([
+          if (trip['sceneEvidence'] case final String evidence)
+            ('识别依据', evidence),
           if (visibleTerminals.isEmpty && expectsTerminal)
             ('终端编号', '未记录')
           else if (visibleTerminals.isNotEmpty && !attributeTerminals)
@@ -135,6 +146,7 @@ extension _GalleryTripDetail on _GalleryViewState {
     final city = _recordedTripValue(trip['city']);
     final mode =
         (trip['facility'] as TuTransitFacility?)?.modeLabel ??
+        _specificScene(trip)?.label ??
         _recordedTripValue(trip['mode']) ??
         switch (kind) {
           'rail' => '城市轨道交通',
@@ -177,15 +189,7 @@ extension _GalleryTripDetail on _GalleryViewState {
           else
             Padding(
               padding: const EdgeInsets.all(5),
-              child: Icon(
-                switch (kind) {
-                  'recharge' => Icons.account_balance_wallet_outlined,
-                  'event' => Icons.login_rounded,
-                  _ => Icons.receipt_long_outlined,
-                },
-                size: 24,
-                color: t.onTone,
-              ),
+              child: _operationIcon(trip, 24),
             ),
           const SizedBox(width: 8),
           Expanded(
@@ -213,6 +217,10 @@ extension _GalleryTripDetail on _GalleryViewState {
           ),
         ],
       ),
+      if ((ride ? null : _benefitBadges(trip)) case final badges?) ...[
+        _gap(8),
+        badges,
+      ],
       if (path != null) ...[
         _gap(16),
         DecoratedBox(

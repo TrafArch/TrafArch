@@ -73,6 +73,51 @@ void main() {
     });
   }
 
+  testWidgets('CU 便利店夜间消费在流水和详情中保留场景、时段与原终端', (tester) async {
+    const pos = '200064ABCDEF';
+    await _readCard(
+      tester,
+      _TerminalReader(_walletReplay(cu: true, terminals: [pos], hour: '23')),
+    );
+    await tester.tap(find.byValueKey('nav-trips'));
+    final row = find.byValueKey('gallery-transaction');
+    await tester.waitUntil(() => row.evaluate().isNotEmpty, '显示消费流水');
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: row, matching: find.text('便利店')),
+      findsOneWidget,
+    );
+    expect(find.descendant(of: row, matching: find.text('夜间')), findsOneWidget);
+    await _openTicket(tester, row.ancestor(find.byType(InkWell)).first);
+    _expectField('交易类别', '便利店');
+    _expectField('交易时段', '夜间');
+    _expectField('终端编号', pos);
+    expect(_sheetText('识别依据'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('苏州 CU 地铁转公交显示换乘及推测优惠，原金额不变', (tester) async {
+    await _readCard(
+      tester,
+      _TerminalReader(
+        _walletReplay(cu: true, terminals: ['215001123456', '215003123455']),
+      ),
+    );
+    await tester.tap(find.byValueKey('nav-trips'));
+    await tester.pumpAndSettle();
+    await tester.waitUntil(
+      () => find.text('推测优惠').evaluate().isNotEmpty,
+      '苏州公交换乘推测优惠',
+    );
+    expect(find.text('-¥10.00'), findsNWidgets(2));
+    expect(find.text('推测优惠'), findsOneWidget);
+    expect(find.text('换乘'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
   testWidgets('实卡同构 CU 双端行程分别显示进出站终端', (tester) async {
     await _readCard(
       tester,
@@ -324,6 +369,7 @@ class _TerminalReader implements NfcChannel {
 Future<List<int>> Function(List<int>) _walletReplay({
   required bool cu,
   required List<String> terminals,
+  String hour = '08',
 }) {
   final aid = cu ? 'A00000000386980701' : 'A000000632010105';
   var selected = false;
@@ -351,7 +397,7 @@ Future<List<int>> Function(List<int>) _walletReplay({
       0xB0 when !cu && slot & 0x1F == 0x17 => '${'00' * 60}9000',
       0xB2 when sfi == 0xC4 && slot >= 1 && slot <= terminals.length =>
         '000${4 - slot}000000000003E806${terminals[slot - 1]}'
-            '20240501083${4 - slot}009000',
+            '20240501${hour}3${4 - slot}009000',
       0xB2 => '6A83',
       _ => '6A82',
     };

@@ -3,6 +3,7 @@ import '../../protocols/transit/city_union/city_union_models.dart';
 import '../reference_data/data/city_union_lookup_rules.dart';
 import '../reference_data/domain/reference_match.dart';
 import '../transit_analysis/cu_transaction_analysis.dart';
+import '../transit_analysis/transaction_scene.dart';
 import 'journey_presentation.dart';
 import 'trip_card_presentation.dart';
 import 'trip_entry_presenter.dart';
@@ -29,6 +30,34 @@ List<TripCardPresentation<CuTripSourceFilter>> describeCuTrips(
         showQingdaoMetroLink: links.contains(transaction.qingdaoMetro?.id),
       ),
   ];
+}
+
+SceneResult? _cuScene(
+  CuTransactionView transaction, {
+  required bool metro,
+  required bool amountInFen,
+}) {
+  final record = transaction.record;
+  if (record.kind == CityUnionTransactionKind.recharge) {
+    if (amountInFen &&
+        record.sequence == 1 &&
+        (record.transactionType == 2 || record.transactionType == 0x12) &&
+        record.interpretedAmountFen == 0) {
+      return const SceneResult(
+        TransactionScene.cardIssuance,
+        'CU 充值类交易序号 1，金额为零（推断）',
+      );
+    }
+    return const SceneResult(TransactionScene.recharge, 'CU 充值流水');
+  }
+  if (metro) return const SceneResult(TransactionScene.metro, '琴岛通 0x19 进出站配对');
+  if (transaction.location.value?.kind == 'intercity_rail') {
+    return const SceneResult(TransactionScene.railway, 'CU 地点资料匹配城际铁路');
+  }
+  final scene = TransactionScene.fromCarrier(transaction.carrier);
+  return scene == null
+      ? null
+      : SceneResult(scene, 'CU 终端分类 ${transaction.carrier}');
 }
 
 /// Adapts CU's own captured observations to the shared trip UI. A terminal's
@@ -66,8 +95,18 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
       ? null
       : '地区 ${transaction.regionCode}';
   final amountText = amountInFen ? transaction.amountText() : null;
+  // CU keeps an instant; the ticket and time-period tag share its civil clock.
+  final civil = transaction.transactionTime
+      ?.add(const Duration(hours: 8))
+      .toUtc();
   final info = TripEntryInfo(
     sourceLabel: transaction.sourceLabel,
+    timePeriod: transactionTimePeriod(civil),
+    sceneResult: _cuScene(
+      transaction,
+      metro: metro != null,
+      amountInFen: amountInFen,
+    ),
     title: isRecharge
         ? '充值'
         : '${metro == null ? transaction.kindLabel : (metro.isEntry ? '进站' : '出站')} · '
@@ -145,11 +184,7 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
             ? null
             : location?.station ??
                   (location == null ? transaction.locationLabel : null),
-        // CU stores a UTC instant separately from its original civil clock.
-        // Use the captured clock for tickets, independent of the phone zone.
-        time: transaction.transactionTime
-            ?.add(const Duration(hours: 8))
-            .toUtc(),
+        time: civil,
         timeText: transaction.timeLabel,
       ),
       amountText: amountText,

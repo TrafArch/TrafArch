@@ -105,7 +105,7 @@ class ArchiveDisplayIndex {
   final AppDatabase db;
 
   // Increment whenever projection, matching or presentation semantics change.
-  static const format = 20;
+  static const format = 22;
   // Repository getters create short-lived indexes. Share only the decision
   // for a few recent old rows on this connection, never the source or body.
   static final _verifiedDetails =

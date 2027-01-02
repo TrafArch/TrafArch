@@ -2,10 +2,51 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_context.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/transaction_scene.dart';
 
 import 'support/archive_captures.dart';
 
 void main() {
+  test('旧档案从关联过程恢复磁浮图标，时区未知时不把 UTC 当作清晨', () {
+    final epoch = DateTime.utc(2026, 10, 1, 5).millisecondsSinceEpoch;
+    final process = <String, dynamic>{
+      'typeCode': 6,
+      'appTypeCode': 1,
+      'cityCode': '2900',
+      'time': epoch,
+      'amountFen': 100,
+      'balanceFen': 200,
+      'lineStationCode': '00901234111100',
+      'terminalId': '1234567812345678',
+    };
+    for (final kind in [
+      ArchiveRecordKind.transaction,
+      ArchiveRecordKind.process,
+    ]) {
+      final entry = presentArchiveTrips([
+        ArchiveHistoryRecord(
+          kind: kind,
+          context: tunionContext,
+          sources: const [],
+          fields: kind == ArchiveRecordKind.process
+              ? process
+              : {
+                  'sequence': 1,
+                  'consume': true,
+                  'typeName': '消费',
+                  'time': epoch,
+                  'amountFen': 100,
+                  'matchedProcess': process,
+                },
+        ),
+      ]).entries.single;
+      expect(entry.info.sceneResult?.scene, TransactionScene.maglev);
+      expect(entry.info.timePeriod, isNull);
+      expect(entry.info.isRecharge, isFalse);
+      expect(process['lineStationCode'], '00901234111100');
+    }
+  });
+
   test('重庆旧公交交易用受理城市和线路识别设施，保留原始线路字段', () {
     for (final (line, name, mode) in [
       ('701', '长江索道', '索道'),

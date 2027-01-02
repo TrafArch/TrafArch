@@ -3,8 +3,22 @@ import '../transit_analysis/tunion_analysis_models.dart';
 import '../reference_data/domain/station_codes.dart';
 import '../reference_data/domain/tu_transit_facility.dart';
 import '../transit_analysis/src/journey_links.dart';
+import '../transit_analysis/transaction_scene.dart';
 import '../transit_analysis/tunion_record_context.dart';
 import 'trip_presentation_context.dart';
+
+/// Use only the verified civil clock chosen for this side of a transaction.
+/// Never reinterpret the clock in the phone's current time zone.
+String? transactionTimePeriod(DateTime? civil) {
+  if (civil == null || civil.year < 1 || civil.millisecondsSinceEpoch == 0) {
+    return null;
+  }
+  return switch (civil.hour) {
+    23 || < 5 => '夜间',
+    5 || 6 => '清晨',
+    _ => null,
+  };
+}
 
 /// 条目的统一展示数据（卡片与详情弹层共用，避免两处口径不一致）。
 class TripEntryInfo {
@@ -12,6 +26,8 @@ class TripEntryInfo {
   final String _title;
   String get title => facility?.nameLabel ?? _title;
   final TuTransitFacility? facility;
+  final SceneResult? sceneResult;
+  final String? timePeriod;
   final String? line;
   final String? timeText;
   final String? amountText;
@@ -39,6 +55,8 @@ class TripEntryInfo {
     this.subText,
     this._category,
     this.facility,
+    this.sceneResult,
+    this.timePeriod,
     this.badges = const [],
     this.related,
     this.rawHex,
@@ -51,6 +69,8 @@ class TripEntryInfo {
     sourceLabel: sourceLabel,
     title: title,
     facility: facility,
+    sceneResult: sceneResult,
+    timePeriod: timePeriod,
     line: line,
     timeText: timeText,
     amountText: amountText,
@@ -95,6 +115,8 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
       final balanceText = display.formatBalance(trip.balanceAfterFen);
       return TripEntryInfo(
         sourceLabel: '0x18 交易明细',
+        sceneResult: resolveTuScene(entry),
+        timePeriod: transactionTimePeriod(trip.time),
         facility: facilityForBusTransaction(
           isBusPurchase:
               trip.isConsume && !trip.isRecharge && trip.appTypeCode == 0x02,
@@ -180,6 +202,8 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
       final time = side.time;
       return TripEntryInfo(
         sourceLabel: '0x1A 轨道记录',
+        sceneResult: resolveTuScene(entry),
+        timePeriod: transactionTimePeriod(time),
         title: <String>[isEntry ? '进站' : '出站', ?station].join(' · '),
         line: line,
         timeText: time == null ? null : cardDateTimeText(time),
@@ -219,6 +243,8 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
       final time = side.time;
       return TripEntryInfo(
         sourceLabel: '0x1A 公交记录',
+        sceneResult: resolveTuScene(entry),
+        timePeriod: transactionTimePeriod(time),
         facility: time == null
             ? null
             : TuTransitFacility.fromBusLine(city, side.busLine),
@@ -266,6 +292,8 @@ TripEntryInfo _describeEntry(TripEntry entry, TripPresentationContext display) {
       final symbol = display.currency.symbol;
       return TripEntryInfo(
         sourceLabel: '0x1E 过程记录',
+        sceneResult: resolveTuScene(entry),
+        timePeriod: transactionTimePeriod(record.time),
         facility: facilityForBusCycle(record),
         title: record.isRecharge
             ? '充值'

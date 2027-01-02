@@ -15,6 +15,10 @@ class TunionBusCaller {
 
   static int? carrierForKey(String key) => _prefix(carrierPrefixes, key);
 
+  /// Exact TU cycle terminal evidence, before route lookup fallbacks.
+  static int? exactCarrier(String city, String terminal) =>
+      _carrierC['$city$terminal'];
+
   static int? _prefix(Map<String, int> values, String key) {
     for (var n = key.length; n > 4; n--) {
       final value = values[key.substring(0, n)];
@@ -239,7 +243,7 @@ class TunionBusCaller {
   }) {
     if (field.length < 12 || terminal.length != 16) return classification;
     final pos = field.substring(0, 12).toUpperCase();
-    var carrier = _carrierC['$city$terminal'] ?? 99;
+    var carrier = exactCarrier(city, terminal) ?? 99;
     if (city == '5840' && terminal.startsWith('00000002')) {
       carrier = carrierForKey('5180${terminal.substring(8)}') ?? carrier;
     }

@@ -8,6 +8,7 @@ import '../../transit_analysis/tunion_record_context.dart';
 import '../../reference_data/domain/tu_transit_facility.dart';
 import '../../transit_analysis/balance_interpretation.dart';
 import '../../transit_analysis/shanghai_balance_display.dart';
+import '../../transit_analysis/transaction_scene.dart';
 import '../../transit_analysis/tunion_analysis_models.dart'
     show kWalletAnchoredBalanceParseVersion;
 import '../../trips/journey_presentation.dart';
@@ -1670,7 +1671,7 @@ class _ArchiveEvent {
     String? linkedApplicationId,
     Map<String, int> processPositions = const {},
   }) {
-    final clock = _archiveClock(fields, timeKey, record.context);
+    final clock = _displayClock;
     final application = _applicationRecord(record);
     final staleExit = _staleRailExit;
     final facility = details.facility;
@@ -1929,6 +1930,7 @@ class _ArchiveEvent {
   // A captured side can serve as a presentation, a matching witness and a
   // restored source. Its immutable display fields are identical in all three.
   late final TripEntryInfo info = _buildInfo();
+  late final _displayClock = _archiveClock(fields, timeKey, record.context);
 
   TripEntryInfo _buildInfo() {
     final cycle = process;
@@ -1964,6 +1966,30 @@ class _ArchiveEvent {
     final batchCount = record.sources.map((s) => s.batchId).toSet().length;
     return TripEntryInfo(
       sourceLabel: source,
+      timePeriod: transactionTimePeriod(_displayClock.time),
+      sceneResult: transaction
+          ? resolveTuWalletScene(
+              isRecharge: record.isTunionRecharge,
+              isConsume: isConsume,
+              sequence: fields['sequence'] is int ? fields['sequence'] : null,
+              amountFen: archiveRecordAmount(record, 'amountFen'),
+              stationType: fields['stationConfidence'] == 'exact'
+                  ? text('stationType')
+                  : null,
+              appTypeName: text('appTypeName'),
+              matchedProcess: matchedProcess,
+            )
+          : switch (record.kind) {
+              ArchiveRecordKind.rail => const SceneResult(
+                TransactionScene.metro,
+                '0x1A 轨道应用记录',
+              ),
+              ArchiveRecordKind.bus => const SceneResult(
+                TransactionScene.bus,
+                '0x1A 公交应用记录',
+              ),
+              _ => cycle == null ? null : resolveTuCycleScene(cycle),
+            },
       facility: switch (record.kind) {
         ArchiveRecordKind.transaction => archiveTransactionFacility(record),
         ArchiveRecordKind.process when cycle != null => facilityForBusCycle(

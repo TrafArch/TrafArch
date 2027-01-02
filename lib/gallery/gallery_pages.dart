@@ -896,7 +896,7 @@ extension _GalleryPages on _GalleryViewState {
       return Semantics(label: label, child: content);
     }
 
-    Widget journeyPath() {
+    Widget endpoints() {
       if (oneWay) {
         return Wrap(
           key: const ValueKey('trip-one-way'),
@@ -953,6 +953,15 @@ extension _GalleryPages on _GalleryViewState {
       );
     }
 
+    // Keep evidence badges below the route, away from the fare. This path is
+    // also used by the expanded ticket and the business-seat transition.
+    Widget journeyPath() {
+      final path = endpoints();
+      final badges = _benefitBadges(trip);
+      if (badges == null) return path;
+      return _stretchColumn([path, _gap(8), badges]);
+    }
+
     final anchorId =
         'trip-${_entry.id}-${identityHashCode(trip)}-${transitionId ?? 'single'}';
     void openTrip() => c.showOverlay(
@@ -974,6 +983,7 @@ extension _GalleryPages on _GalleryViewState {
         _tripTransportIcon(trip),
         _text(
           facility?.modeLabel ??
+              _specificScene(trip)?.label ??
               (trip['mode'] == '快速公交（BRT）'
                   ? '快速公交（BRT）'
                   : rail
@@ -1005,6 +1015,8 @@ extension _GalleryPages on _GalleryViewState {
           ),
         ],
         ?badges,
+        if (trip['timePeriod'] case final String period)
+          _caption(period, color: business ? _BusinessInk.secondary : t.muted),
       ];
       final crossDay = dateRange != null
           ? _caption('跨日', color: clockInk)
@@ -1145,6 +1157,62 @@ extension _GalleryPages on _GalleryViewState {
     );
   }
 
+  Iterable<(String, String)> _benefitEvidence(GalleryRecord trip) sync* {
+    for (final (key, label) in const [
+      ('transferEvidence', '换乘'),
+      ('discountEvidence', '推测优惠'),
+      ('discountStartEvidence', '起算'),
+      ('monthlyEvidence', '月累计'),
+    ]) {
+      final value = trip[key];
+      if (value is String && _recordedTripValue(value) != null) {
+        yield (label, value.trim());
+      }
+    }
+  }
+
+  Widget? _benefitBadges(GalleryRecord trip) {
+    final business = _isBusinessTicket(trip);
+    final badges = [
+      for (final (label, _) in _benefitEvidence(trip))
+        if (business)
+          _caption(label, color: _BusinessInk.gold)
+        else
+          _chip(label, weight: FontWeight.w400),
+    ];
+    if (badges.isEmpty) return null;
+    return Wrap(spacing: 8, runSpacing: 4, children: badges);
+  }
+
+  TransactionScene? _specificScene(GalleryRecord trip) {
+    final name = trip['scene'];
+    if (name == null || trip['facility'] != null) return null;
+    final scene = TransactionScene.values
+        .where((s) => s.name == name)
+        .firstOrNull;
+    if (trip['kind'] == 'bus' || trip['kind'] == 'rail') {
+      if (scene == TransactionScene.metro || scene == TransactionScene.bus) {
+        return null;
+      }
+    }
+    return scene;
+  }
+
+  Widget _operationIcon(GalleryRecord record, double size) {
+    if (_specificScene(record) case final scene?) {
+      return TransactionSceneIcon(scene: scene, color: t.onTone, size: size);
+    }
+    return Icon(
+      switch (record['kind']) {
+        'recharge' => Icons.account_balance_wallet_outlined,
+        'event' => Icons.login_rounded,
+        _ => Icons.receipt_long_outlined,
+      },
+      color: t.onTone,
+      size: size,
+    );
+  }
+
   Widget _tripTransportIcon(GalleryRecord trip) {
     final rail = trip['kind'] == 'rail';
     final business = _isBusinessTicket(trip);
@@ -1158,6 +1226,7 @@ extension _GalleryPages on _GalleryViewState {
       ),
       child: Center(
         child: JourneyTransportIcon(
+          scene: _specificScene(trip),
           mode: rail ? TripModeFilter.rail : TripModeFilter.bus,
           cityLabel: trip['city'] as String? ?? '',
           isCrossCity: trip['isCrossCity'] == true,
@@ -1199,13 +1268,7 @@ extension _GalleryPages on _GalleryViewState {
             runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Icon(
-                record['kind'] == 'recharge'
-                    ? Icons.account_balance_wallet_outlined
-                    : Icons.receipt_long_outlined,
-                color: t.onTone,
-                size: 23,
-              ),
+              _operationIcon(record, 23),
               _text(
                 record['title'] as String,
                 role: GalleryJourneyTypography.mode,
@@ -1216,10 +1279,25 @@ extension _GalleryPages on _GalleryViewState {
         ],
       ),
       _gap(6),
-      _text(
-        _tripClock(record['time'] as String? ?? '时间未记录'),
-        role: GalleryJourneyTypography.time,
-        color: t.muted,
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          _text(
+            _tripClock(record['time'] as String? ?? '时间未记录'),
+            role: GalleryJourneyTypography.time,
+            color: t.muted,
+          ),
+          if (_specificScene(record) case final scene?
+              when scene.label != record['title'])
+            _caption(
+              scene == TransactionScene.cardIssuance ? '新卡发行（推断）' : scene.label,
+            ),
+          if (record['timePeriod'] case final String period) _caption(period),
+          if (record['foreign'] == true) _chip('异地用卡'),
+          ?_benefitBadges(record),
+        ],
       ),
       if (record['tuReaderDetails'] != null) ...[
         _gap(4),

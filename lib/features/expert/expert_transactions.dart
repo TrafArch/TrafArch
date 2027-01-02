@@ -1,6 +1,7 @@
 import '../../protocols/bytes.dart' show formatHexByte;
 import '../archive/domain/captured_archive_time.dart';
 import '../archive/domain/card_session_snapshot.dart';
+import '../transit_analysis/transaction_scene.dart';
 import '../transit_analysis/tunion_analysis_models.dart';
 import 'expert_formatters.dart';
 
@@ -11,6 +12,7 @@ typedef ExpertTransaction = ({
   String sequence,
   String terminal,
   String location,
+  SceneResult? scene,
   String? raw,
 });
 
@@ -24,6 +26,7 @@ ExpertTransaction expertTransaction(TransitTrip trip, {String? capturedTime}) =>
       sequence: '${trip.sequence}',
       terminal: trip.terminalId,
       location: terminalDecodeText(trip),
+      scene: resolveTuScene(TransactionTripEntry(trip)),
       raw: trip.rawHex,
     );
 
@@ -97,6 +100,7 @@ List<ExpertTransaction> recoveredExpertTransactions(
           sequence: '$sequence',
           terminal: terminal.isEmpty ? '未知' : terminal,
           location: '未知',
+          scene: null,
           raw: row['rawHex'] is String ? row['rawHex'] as String : null,
         ),
   ];

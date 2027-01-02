@@ -145,23 +145,37 @@ class CuArchiveProjection {
   bool isRemoteUse(
     CuTransactionView transaction,
     List<ArchiveBatchEvidence> batches,
+  ) => remoteUseCheck(batches)(transaction);
+
+  /// Resolve issuer evidence once per batch, not once for every ticket.
+  bool Function(CuTransactionView) remoteUseCheck(
+    List<ArchiveBatchEvidence> batches,
   ) {
-    final observations = sources[transaction] ?? const [];
-    final byId = {for (final batch in batches) batch.id: batch};
-    return observations.isNotEmpty &&
-        observations.every((source) {
-          final snapshot = byId[source.batchId]?.decoded.snapshot;
-          if (snapshot == null) return false;
-          final cities = <String>{
-            for (final file in snapshot.rawEvidence)
-              if (file['kind'] == 'cu_file' && file['sfi'] == '0x15')
-                if (file['cityCode'] case final String city) city,
-            if (snapshot.context.systemId == CardParserIds.cityUnion)
-              ?snapshot.cardCityCode,
-          };
-          return cities.length == 1 &&
-              isRemoteCardUse(cities.single, transaction.regionCode);
-        });
+    final cities = issuerCities(batches);
+    return (transaction) {
+      final observations = sources[transaction] ?? const [];
+      return observations.isNotEmpty &&
+          observations.every(
+            (source) =>
+                isRemoteCardUse(cities[source.batchId], transaction.regionCode),
+          );
+    };
+  }
+
+  static Map<String, String?> issuerCities(List<ArchiveBatchEvidence> batches) {
+    final cities = <String, String?>{};
+    for (final batch in batches) {
+      final snapshot = batch.decoded.snapshot;
+      if (snapshot == null) continue;
+      cities[batch.id] = <String>{
+        for (final file in snapshot.rawEvidence)
+          if (file['kind'] == 'cu_file' && file['sfi'] == '0x15')
+            if (file['cityCode'] case final String city) city,
+        if (snapshot.context.systemId == CardParserIds.cityUnion)
+          ?snapshot.cardCityCode,
+      }.singleOrNull;
+    }
+    return cities;
   }
 
   Map<CuTransactionView, String> get sourceLabels => {

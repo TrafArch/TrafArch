@@ -10,6 +10,8 @@ import '../../protocols/transit/local/local_card_models.dart';
 import '../../protocols/transit/multiapp/local_application_capture.dart'
     show restoreMacauPassApplicationRecord;
 import '../../protocols/transit/tunion/tunion_codec.dart';
+import '../reference_data/data/city_union_lookup_rules.dart';
+import '../transit_analysis/transaction_scene.dart';
 import '../transit_analysis/tunion_analysis_models.dart' show Currency;
 import 'journey_presentation.dart';
 import 'trip_card_presentation.dart';
@@ -97,6 +99,8 @@ LocalTripSourceFilter localTripSourceOf(
   return LocalTripSourceFilter.other;
 }
 
+const _suxinPurchaseTypes = {0x06, 0x09, 0x12};
+
 /// Signed amounts survive a field export even when the source and operation
 /// are omitted. Use the same evidence for those amounts and local spending.
 bool hasLocalWalletAmount(
@@ -118,7 +122,7 @@ bool hasLocalWalletAmount(
           record.directory == 'SUXIN.DDF01' &&
           record.fileSelector == 0xc4 &&
           (negative
-              ? const {0x06, 0x09, 0x12}.contains(record.posType)
+              ? _suxinPurchaseTypes.contains(record.posType)
               : record.posType == 0x01),
     LocalTripProfile.shenzhen =>
       !negative || (record.fileSelector == 0xc4 && record.posType == 0x09),
@@ -189,6 +193,59 @@ String localTripKindLabel(
   return '交易';
 }
 
+/// Classify only a known local application. A CU-looking POS on an unrelated
+/// wallet, or 0x18 alone, cannot establish a mode. Never reclassify the ledger.
+SceneResult? _localScene(ApduRecord record, LocalTripProfile profile) {
+  if (profile == LocalTripProfile.tft) {
+    if (!const {1, 2, 13}.contains(record.terminalCarrier)) return null;
+    final scene = TransactionScene.fromCarrier(record.terminalCarrier);
+    return scene == null
+        ? null
+        : SceneResult(scene, '天府通终端分类 ${record.terminalCarrier}');
+  }
+  final terminalProfile = switch (profile) {
+    LocalTripProfile.beijing => CuLocalTerminalProfile.beijing,
+    LocalTripProfile.shenzhen => CuLocalTerminalProfile.shenzhen,
+    LocalTripProfile.suxin => CuLocalTerminalProfile.suzhou,
+    _ => null,
+  };
+  if (terminalProfile != null) {
+    final pos = record.terminalHex;
+    if (record.fileSelector != 0xc4 ||
+        pos == null ||
+        !RegExp(r'^[0-9a-fA-F]{12}$').hasMatch(pos) ||
+        RegExp(r'^(0{12}|[Ff]{12})$').hasMatch(pos) ||
+        record.tripDelta != null ||
+        (profile == LocalTripProfile.suxin
+            ? record.directory != 'SUXIN.DDF01' ||
+                  !_suxinPurchaseTypes.contains(record.posType)
+            : !hasLocalWalletAmount(record, profile, null)) ||
+        record.balanceDelta >= 0) {
+      return null;
+    }
+    final identity = CityUnionLookupRules.identifyTerminal(
+      pos,
+      profile: terminalProfile,
+    );
+    final scene = TransactionScene.fromCarrier(identity?.carrier);
+    return scene == null
+        ? null
+        : SceneResult(scene, '地方卡终端分类 ${identity?.carrier}');
+  }
+  if (profile != LocalTripProfile.general &&
+      profile != LocalTripProfile.lingnan) {
+    return null;
+  }
+  if (record.isMetro) {
+    return const SceneResult(TransactionScene.metro, '地铁流水标志');
+  }
+  if (record.isBus) return const SceneResult(TransactionScene.bus, '公交流水标志');
+  if (record.isFerry) {
+    return const SceneResult(TransactionScene.ferry, '轮渡流水标志');
+  }
+  return null;
+}
+
 /// 地方交通卡行程展示数据：时间 / 金额沿卡内字段口径（分），时钟按
 /// 卡片解析时的本地呈现；交易后余额在缺少钱包连续账本证据时不展示
 /// （与 CU 行程展示一致，避免把未重建的 0 余额当作真实余额）。
@@ -249,13 +306,14 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
                 : ''}$symbol'
             '${(amountFen.abs() / 100).toStringAsFixed(2)}';
   final epoch = record.timestamp.millisecondsSinceEpoch;
+  final civil = (macau || (tft && record.timestamp.isUtc)) && epoch != 0
+      ? ApduRecord.restoreTimestamp(
+          epoch + const Duration(hours: 8).inMilliseconds,
+          isUtc: true,
+        )
+      : record.timestamp;
   final time = _recordTime(
-    (macau || (tft && record.timestamp.isUtc)) && epoch != 0
-        ? ApduRecord.restoreTimestamp(
-            epoch + const Duration(hours: 8).inMilliseconds,
-            isUtc: true,
-          )
-        : record.timestamp,
+    civil,
     secondsKnown: !wuhan && profile != LocalTripProfile.lingnan,
   );
   // The LNT year is inferred; its minute must remain a display observation,
@@ -266,6 +324,12 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
   final rawHex = _recordRaw(record);
   final info = TripEntryInfo(
     sourceLabel: localTripSourceLabels[source]!,
+    timePeriod: transactionTimePeriod(civil),
+    sceneResult: isRecharge
+        ? const SceneResult(TransactionScene.recharge, '地方卡充值流水')
+        : kindLabel == '充次'
+        ? null
+        : _localScene(record, profile),
     title: isRecharge
         ? '充值'
         : [

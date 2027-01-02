@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../services/downloaded_visual_pack.dart';
+import '../transit_analysis/transaction_scene.dart';
+import 'transaction_scene_icon.dart';
 import 'trip_filters.dart';
 
 /// Uses the journey's resolved city, never the card issuer or a station-name guess.
@@ -13,6 +15,7 @@ class JourneyTransportIcon extends StatelessWidget {
     required this.mode,
     required this.cityLabel,
     required this.isCrossCity,
+    this.scene,
     this.size = 21,
     this.logoFilter,
     this.fallbackIcon,
@@ -22,6 +25,7 @@ class JourneyTransportIcon extends StatelessWidget {
   final TripModeFilter mode;
   final String? cityLabel;
   final bool isCrossCity;
+  final TransactionScene? scene;
   final double size;
   final ColorFilter? logoFilter;
   final IconData? fallbackIcon;
@@ -30,6 +34,17 @@ class JourneyTransportIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    // Rail is a filter, not proof that this is the city's metro system.
+    final specific = scene;
+    if (specific != null &&
+        specific != TransactionScene.metro &&
+        specific != TransactionScene.bus) {
+      return TransactionSceneIcon(
+        scene: specific,
+        color: fallbackColor ?? scheme.primary,
+        size: size,
+      );
+    }
     final fallback = Icon(
       fallbackIcon ??
           (mode == TripModeFilter.bus
