@@ -8,15 +8,37 @@ import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
 import 'support/picked_image_fixture.dart';
 
+class _ReadGate {
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  Future<void> wait() {
+    if (!started.isCompleted) started.complete();
+    return release.future;
+  }
+}
+
 class _Settings implements SettingsStore {
   final values = <String, String>{};
+  _ReadGate? readGate;
+  int failedReads = 0;
   bool fail = false;
   Completer<void>? block;
   Completer<void>? started;
   void Function()? afterWrite;
 
   @override
-  Future<String?> read(String key) async => values[key];
+  Future<String?> read(String key) async {
+    final saved = values[key];
+    if (key == SettingsKeys.galleryAppearance) {
+      if (readGate case final gate?) await gate.wait();
+      if (failedReads > 0) {
+        failedReads--;
+        throw const FileSystemException('private-path');
+      }
+    }
+    return saved;
+  }
 
   @override
   Future<void> write(String key, String value) async {
@@ -36,9 +58,14 @@ void main() {
 
   setUp(() => settings = _Settings());
 
-  Future<GalleryPreferences> reopen() async {
+  GalleryPreferences preferences() {
     final prefs = GalleryPreferences.fromStore(settings);
     addTearDown(prefs.dispose);
+    return prefs;
+  }
+
+  Future<GalleryPreferences> reopen() async {
+    final prefs = preferences();
     await prefs.load();
     return prefs;
   }
@@ -48,6 +75,119 @@ void main() {
         ? 'assets/gallery/city-union-logo.png'
         : 'assets/icon/app_icon.png';
     return GalleryBackground.decode(await File(path).readAsBytes());
+  }
+
+  Future<GalleryBackground> savedPhoto() async {
+    final image = await photo();
+    final style = (await reopen()).appearance;
+    await style.setBackground(image);
+    await style.setTransparency(78);
+    await style.setMaterial(GalleryMaterial.acrylic);
+    return image;
+  }
+
+  for (final directory in [false, true]) {
+    test('等待${directory ? "背景图目录" : "外观设置文本"}时改选材质，恢复背景后才确认保存', () async {
+      _ReadGate? supportGate;
+      pickedImageCache(beforeSupport: () async => supportGate?.wait());
+      final image = await savedPhoto();
+      final original = settings.values[SettingsKeys.galleryAppearance];
+      final gate = _ReadGate();
+      if (directory) {
+        supportGate = gate;
+      } else {
+        settings.readGate = gate;
+      }
+      final prefs = preferences();
+      final style = prefs.appearance;
+      final loading = prefs.load();
+      await gate.started.future;
+      unawaited(style.setMaterial(GalleryMaterial.micaAlt));
+      unawaited(style.setMaterial(GalleryMaterial.mica));
+      expect(style.material, GalleryMaterial.mica);
+      var finished = false;
+      final saving = prefs.finishPreferenceWrites().then(
+        (_) => finished = true,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(finished, isFalse);
+      expect(settings.values[SettingsKeys.galleryAppearance], original);
+      gate.release.complete();
+      await loading;
+      await saving;
+      expect(finished, isTrue);
+      expect(prefs.hasUnsavedPreferences, isFalse);
+      for (final actual in [style, (await reopen()).appearance]) {
+        expect(actual.material, GalleryMaterial.mica);
+        expect(actual.transparency, 78);
+        expect(actual.background?.bytes, image.bytes);
+        expect(actual.error, isNull);
+      }
+    });
+  }
+
+  test('外观读取等待期间预览透明度，交接保存最新预览并保留原图和材质', () async {
+    pickedImageCache();
+    final image = await savedPhoto();
+    final gate = settings.readGate = _ReadGate();
+    final prefs = preferences();
+    final loading = prefs.load();
+    await gate.started.future;
+    prefs.appearance.previewTransparency(17);
+    final saving = prefs.finishPreferenceWrites();
+    prefs.appearance.previewTransparency(29);
+    gate.release.complete();
+    await loading;
+    await saving;
+    for (final style in [prefs.appearance, (await reopen()).appearance]) {
+      expect(style.transparency, 29);
+      expect(style.material, GalleryMaterial.acrylic);
+      expect(style.background?.bytes, image.bytes);
+    }
+  });
+
+  test('再次加载不能让写入前的旧材质覆盖已确认的新选择', () async {
+    final prefs = await reopen();
+    await prefs.appearance.setMaterial(GalleryMaterial.acrylic);
+    settings.started = Completer<void>();
+    settings.block = Completer<void>();
+    final saving = prefs.appearance.setMaterial(GalleryMaterial.mica);
+    await settings.started!.future;
+    final gate = settings.readGate = _ReadGate();
+    final reloading = prefs.load();
+    await Future<void>.delayed(Duration.zero);
+    settings.block!.complete();
+    await saving;
+    gate.release.complete();
+    await reloading;
+    expect(prefs.appearance.material, GalleryMaterial.mica);
+    expect((await reopen()).appearance.material, GalleryMaterial.mica);
+  });
+
+  for (final failures in [1, 2]) {
+    test('读取外观失败 $failures 次，修改材质不以默认值清除原图和透明度', () async {
+      pickedImageCache();
+      final image = await savedPhoto();
+      final original = settings.values[SettingsKeys.galleryAppearance];
+      settings.failedReads = failures;
+      final prefs = await reopen();
+      expect(prefs.appearance.error, isNotNull);
+      await prefs.appearance.setMaterial(GalleryMaterial.mica);
+      expect(prefs.appearance.material, GalleryMaterial.mica);
+      if (failures == 2) {
+        expect(settings.values[SettingsKeys.galleryAppearance], original);
+        expect(prefs.hasUnsavedPreferences, isTrue);
+        expect(prefs.appearance.error, isNot(contains('private-path')));
+        await prefs.retryUnsavedPreferences();
+      }
+      expect(prefs.hasUnsavedPreferences, isFalse);
+      for (final style in [prefs.appearance, (await reopen()).appearance]) {
+        expect(style.material, GalleryMaterial.mica);
+        expect(style.transparency, 78);
+        expect(style.background?.bytes, image.bytes);
+        expect(style.error, isNull);
+      }
+    });
   }
 
   test('缺省外观不改变画布，损坏配置不阻断其他设置加载', () async {

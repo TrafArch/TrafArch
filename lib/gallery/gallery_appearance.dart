@@ -162,6 +162,8 @@ class GalleryAppearancePreferences extends ChangeNotifier {
   GalleryBackground? get background => _background;
   bool _hasImage = false;
   bool get hasImage => _hasImage;
+  bool _materialChanged = false;
+  bool _transparencyChanged = false;
   bool _imageChanged = false;
   bool _preview = false;
   bool _disposed = false;
@@ -178,54 +180,82 @@ class GalleryAppearancePreferences extends ChangeNotifier {
   }
 
   int _revision = 0;
+  bool _settingsRead = false;
+  Future<void>? _restoring;
   Future<void> _writes = Future.value();
 
-  Future<void> load() async {
-    if (_disposed || loading || _store == null) return;
-    final revision = _revision;
+  Future<void> load() {
+    final store = _store;
+    if (_disposed || store == null) return Future.value();
+    if (_restoring case final pending?) return pending;
+    // Join the startup settings batch immediately. Later reloads must read
+    // after accepted writes, even if the store returns its old snapshot late.
+    if (_revision == 0) return _restore(store);
+    return _writes = _writes.then((_) => _restore(store));
+  }
+
+  Future<void> _restore(SettingsStore store) {
     loading = true;
-    notifyListeners();
-    bool active() => !_disposed && revision == _revision;
+    final restoring = _restoring = _read(store).whenComplete(() {
+      _restoring = null;
+      loading = false;
+      if (!_disposed) notifyListeners();
+    });
+    if (!_disposed) notifyListeners();
+    return restoring;
+  }
+
+  // These fields share a single settings record but are edited independently.
+  // Only an explicit change to the same field supersedes its startup value.
+  Future<void> _read(SettingsStore store) async {
+    _settingsRead = false;
     try {
-      final saved = await _store.read(SettingsKeys.galleryAppearance);
-      if (!active()) return;
+      final saved = await store.read(SettingsKeys.galleryAppearance);
+      _settingsRead = true;
       _savedSettings = saved;
+      _readError = null;
       if (saved == null) return;
       final data = jsonDecode(saved) as Map<String, dynamic>;
-      final level = data['transparency'];
-      _transparency = level is int ? level.clamp(0, 100) : 65;
-      _material =
-          GalleryMaterial.values.asNameMap()[data['material']] ??
-          GalleryMaterial.none;
+      if (!_transparencyChanged) {
+        final level = data['transparency'];
+        _transparency = level is int ? level.clamp(0, 100) : 65;
+      }
+      if (!_materialChanged) {
+        _material =
+            GalleryMaterial.values.asNameMap()[data['material']] ??
+            GalleryMaterial.none;
+      }
+      if (_imageChanged) return;
       _hasImage = data['image'] == true;
-      _readError = null;
-      if (_hasImage) {
+      if (!_hasImage) {
+        _background = null;
+      } else if (!_disposed) {
         try {
           final image = await _BackgroundFile.read();
-          if (active()) _background = image;
+          if (!_disposed && !_imageChanged) _background = image;
         } catch (_) {
-          if (active()) _readError = '无法恢复背景图，请重新选择或移除。';
+          if (!_disposed && !_imageChanged) {
+            _readError = '无法恢复背景图，请重新选择或移除。';
+          }
         }
       }
     } catch (_) {
-      if (active()) _readError = '无法读取外观设置，当前使用默认外观。';
-    } finally {
-      if (!_disposed) {
-        loading = false;
-        notifyListeners();
-      }
+      _readError = '无法读取外观设置，当前使用默认外观。';
     }
   }
 
   Future<void> setMaterial(GalleryMaterial material) {
-    if (_disposed || _material == material) return _writes;
+    if (_disposed || (_material == material && !loading)) return _writes;
+    _materialChanged = true;
     _material = material;
     return save();
   }
 
   Future<void> setBackground(GalleryBackground? image) {
     if (_disposed) return _writes;
-    if (_hasImage == (image != null) && identical(_background, image)) {
+    if (!loading &&
+        _hasImage == (image != null) &&
+        identical(_background, image)) {
       return writeFailed || _preview ? save() : _writes;
     }
     _background = image;
@@ -239,6 +269,7 @@ class GalleryAppearancePreferences extends ChangeNotifier {
   // commits the latest percentage without re-encoding the image.
   void previewTransparency(int value) {
     if (_disposed) return;
+    _transparencyChanged = true;
     _transparency = value.clamp(0, 100);
     _preview = true;
     notifyListeners();
@@ -246,6 +277,7 @@ class GalleryAppearancePreferences extends ChangeNotifier {
 
   Future<void> setTransparency(int value) {
     if (_disposed) return _writes;
+    _transparencyChanged = true;
     _transparency = value.clamp(0, 100);
     return save();
   }
@@ -260,6 +292,21 @@ class GalleryAppearancePreferences extends ChangeNotifier {
     final revision = ++_revision;
     _writes = _writes.then((_) async {
       if (_store == null || revision != _revision) return;
+      if (_restoring case final pending?) await pending;
+      if (revision != _revision) return;
+      // Retry a failed settings read before saving. Writing fallback values
+      // without knowing the old record could silently disable a saved photo.
+      if (!_settingsRead) {
+        await _restore(_store);
+        if (revision != _revision) return;
+        if (!_settingsRead) {
+          if (!_disposed) {
+            writeFailed = true;
+            notifyListeners();
+          }
+          return;
+        }
+      }
       final image = _background;
       final settings = jsonEncode({
         'material': _material.name,
@@ -280,6 +327,10 @@ class GalleryAppearancePreferences extends ChangeNotifier {
         }
         _savedSettings = settings;
         _rollbackFailed = false;
+        if (revision == _revision) {
+          _materialChanged = false;
+          if (!_preview) _transparencyChanged = false;
+        }
       } catch (error) {
         if (error is _AppearanceRollbackFailed) _rollbackFailed = true;
         if (!_disposed && revision == _revision) {
