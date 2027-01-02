@@ -447,6 +447,10 @@ subject to the system I/O boundary below.
 Permission request codes remain storage **1001**, image picker **1002**. API 29+
 uses MediaStore Downloads; older supported Android requests the existing
 `WRITE_EXTERNAL_STORAGE` permission. Photo picker/GET_CONTENT fallback is retained.
+For the photo picker and SAF documents, cancellation still returns null.
+A confirmed selection without a URI releases the request and reports
+`IMAGE_READ_FAILED`, `DOCUMENT_READ_FAILED` or `DOCUMENT_WRITE_FAILED`
+according to the operation. The user can immediately retry.
 On API 26–28 the export is staged in a hidden temporary file in the same
 directory. The worker checks cancellation, reserves an unused name, then
 moves the complete file into place. On cancellation or a failed move it

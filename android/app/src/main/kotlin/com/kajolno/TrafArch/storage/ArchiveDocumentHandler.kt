@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.kajolno.TrafArch.platform.OnceResult
+import com.kajolno.TrafArch.platform.pickerUriOrFinish
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.IOException
@@ -119,12 +120,17 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         val request = pending ?: return
         if (requestCode != request.requestCode || transferring) return
-        val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
-        if (uri == null) {
-            pending = null
-            request.result.success(null)
-            return
-        }
+        val uri = pickerUriOrFinish(
+            confirmed = resultCode == Activity.RESULT_OK,
+            uri = data?.data,
+            release = { finish(request) },
+            onCancel = { request.result.success(null) },
+            onMissingUri = {
+                val writing = request.content != null
+                val message = if (writing) "未能取得保存位置，请重新选择。" else "未能取得所选文件，请重新选择。"
+                replyError(request.result, IOException(message), writing)
+            },
+        ) ?: return
         transferring = true
         io.execute {
             try {
