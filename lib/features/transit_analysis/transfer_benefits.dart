@@ -277,6 +277,12 @@ Map<BenefitRide, BenefitFlags> analyzeBenefits(List<BenefitRide> rides) {
         (!_valid(r.boarding!) || item.boarding! > item.time)) {
       continue;
     }
+    // Ordering and duplicate guards apply to comparisons, not to a verified
+    // single-record flag (e.g. Shanghai 07 matched to this wallet debit).
+    if (r.batches.any((id) => id.trim().isNotEmpty)) {
+      final discount = item.singleDiscount();
+      if (discount != null) results[r] = BenefitFlags(discount: discount);
+    }
     for (final batch in r.batches) {
       if (batch.trim().isEmpty) continue;
       (batches[(r.scope, r.isCu, batch)] ??= []).add(item);
@@ -318,17 +324,22 @@ Map<BenefitRide, BenefitFlags> analyzeBenefits(List<BenefitRide> rides) {
         final explicitStart = cur.start == cur.time;
         if (explicitStart) origin = cur.time;
         final old = results[r];
-        var discount = cur.singleDiscount();
+        var discount = old?.discount;
         String? transfer;
         if (cur.finished) {
           if (last != null && _duplicate(last, cur)) continue;
-          if (last != null && cur.time - last.time <= 90 * _minute) {
+          // A paired journey folds the boarding tap into the settlement row.
+          // Time spent on the second ride is not part of the transfer gap.
+          final boarding = r.isExit ? cur.boarding : null;
+          final startTime = boarding ?? cur.time;
+          if (last != null && startTime - last.time <= 90 * _minute) {
             final seconds =
-                (cur.time - last.time) ~/ Duration.microsecondsPerSecond;
+                (startTime - last.time) ~/ Duration.microsecondsPerSecond;
             final interval = seconds < 60
                 ? '$seconds 秒'
                 : '${seconds ~/ 60} 分钟${seconds % 60 == 0 ? '' : ' ${seconds % 60} 秒'}';
-            transfer = '同批次前一程为${last.r.scene.label}，两笔交易相隔 $interval（90 分钟内）';
+            final basis = boarding == null ? '两笔交易相隔' : '到本程上车相隔';
+            transfer = '同批次前一程为${last.r.scene.label}，$basis $interval（90 分钟内）';
             if (cur.local &&
                 cur.ordinaryTu &&
                 r.city == '3120' &&
@@ -353,7 +364,7 @@ Map<BenefitRide, BenefitFlags> analyzeBenefits(List<BenefitRide> rides) {
         if (transfer != null || discount != null || explicitStart) {
           results[r] = BenefitFlags(
             transfer: transfer ?? old?.transfer,
-            discount: discount ?? old?.discount,
+            discount: discount,
             start: explicitStart ? '常州 · 0x1E 预留时间与本笔交易时刻一致' : old?.start,
           );
         }

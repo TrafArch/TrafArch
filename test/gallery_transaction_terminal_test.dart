@@ -99,7 +99,7 @@ void main() {
   });
 
   testWidgets('上海 CU 单笔地铁按附加时间识别优惠、起算和月累计', (tester) async {
-    await _readCard(
+    final app = await _readCard(
       tester,
       _TerminalReader(
         _walletReplay(cu: true, terminals: ['200011023401'], shanghai: true),
@@ -115,9 +115,56 @@ void main() {
     for (final label in ['推测优惠', '起算', '月累计']) {
       expect(find.text(label), findsOneWidget);
     }
+    const counter = '2024年5月 · ¥70.00 · 1 次';
+    expect(find.text('上海 CU 月累计 · $counter'), findsOneWidget);
+    final pending = app.pendingCardSave!;
+    expect(
+      await tester.runAsync(() => app.acceptPendingSave(pending.pendingSaveId)),
+      isTrue,
+    );
+    final saved = (await tester.runAsync(app.cardRepository.getAllCards))!
+        .single;
+    await tester.tap(find.byValueKey('nav-cards'));
+    final card = find.byValueKey('wallet-card-${saved.id}');
+    await tester.waitUntil(() => card.evaluate().isNotEmpty, '上海卡已保存');
+    await tester.pumpAndSettle();
+    await tester.tap(card);
+    await tester.waitUntil(
+      () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
+      '已打开上海卡',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('推测优惠'), findsOneWidget);
+    await tester.tap(find.text('卡片信息'));
+    await tester.pumpAndSettle();
+    expect(find.text('上海 CU 月累计'), findsOneWidget);
+    expect(find.text(counter), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  for (final cu in [false, true]) {
+    testWidgets('上海 ${cu ? 'CU' : 'TU'} 两笔钱包消费同时显示普通换乘和本笔优惠', (tester) async {
+      await _readCard(
+        tester,
+        _TerminalReader(
+          _walletReplay(
+            cu: cu,
+            terminals: ['200011023401', '200001023402'],
+            shanghai: true,
+          ),
+        ),
+      );
+      await tester.tap(find.byValueKey('nav-trips'));
+      await tester.pumpAndSettle();
+      expect(find.text(cu ? '-¥10.00' : '-¥ 10.00'), findsNWidgets(2));
+      expect(find.text('换乘'), findsOneWidget);
+      expect(find.text('推测优惠'), findsOneWidget);
+      expect(find.textContaining('2024年5月 · ¥70.00 · 1 次'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+  }
 
   testWidgets('苏州 CU 地铁转公交显示换乘及推测优惠，原金额不变', (tester) async {
     await _readCard(
@@ -412,9 +459,13 @@ Future<List<int>> Function(List<int>) _walletReplay({
       _ when !selected => '6A82',
       0x5C => '000027109000',
       0xB0 when shanghai && slot & 0x1F == 0x15 =>
-        '012320000126000001020A011122334455667788202401012030123100009000',
+        cu
+            ? '012320000126000001020A011122334455667788202401012030123100009000'
+            : '02002900123456780101031047700000000000012024010120291231AABB9000',
       0xB2 when shanghai && hex(apdu) == '00B2013C10' =>
         '26${'00' * 9}01850A2100009000',
+      0xB2 when shanghai && hex(apdu) == '00B2023C10' =>
+        '01${'00' * 9}01850A2000009000',
       0xB2 when shanghai && hex(apdu) == '00B2028410' =>
         '010203050108330000000000000000009000',
       0xB2 when shanghai && hex(apdu) == '00B2028C10' =>

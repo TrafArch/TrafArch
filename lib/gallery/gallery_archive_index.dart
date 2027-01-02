@@ -218,6 +218,13 @@ class _GalleryArchiveIndexer {
   }
 }
 
+Map<String, String> _cardCounters(ArchiveHistoryResult history) {
+  final snapshot = history.latestCapture?.snapshot;
+  return snapshot == null
+      ? const {}
+      : ArchiveDiscountEvidence(snapshot).cardCounters();
+}
+
 /// A wallet read can use the display projection without holding a decoded NFC
 /// history. Operations requiring the original documents still use the repository.
 class _WalletCardView {
@@ -226,6 +233,7 @@ class _WalletCardView {
     required this.card,
     required this.records,
     this.spending,
+    this.counters = const {},
     this.suicaManualNumber,
   });
 
@@ -233,6 +241,7 @@ class _WalletCardView {
   final GalleryCard card;
   final List<GalleryRecord> records;
   final GallerySpendingSummary? spending;
+  final Map<String, String> counters;
   final SuicaManualNumber? suicaManualNumber;
   // Only editable, identity-checked Suica documents enter this projection.
   String? get suicaManualNumberEditIssue => null;
@@ -314,6 +323,8 @@ class _ArchiveDisplayCodec {
       metadata: {
         ...common,
         'saved': saved.toJson()..remove('sessionDataJson'),
+        if (_cardCounters(history) case final counters when counters.isNotEmpty)
+          'cardCounters': counters,
         if (saved.cardType == CardTypes.suica)
           'manualNumber': ?history.cardExtensions['suicaManualNumber'],
       },

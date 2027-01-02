@@ -66,6 +66,8 @@ import '../features/archive/presentation/archive_balance_display.dart';
 import '../protocols/transit/local/cards/macau_pass_card.dart';
 import '../features/archive/presentation/archive_trip_presenter.dart';
 import '../features/archive/presentation/archive_benefits.dart';
+import '../features/archive/presentation/archive_discount_evidence.dart'
+    show ArchiveDiscountEvidence;
 import '../features/archive/presentation/shanghai_archive_mirrored_records.dart';
 import '../features/archive/presentation/archive_transfer_dialogs.dart';
 import '../features/expert/expert_city_union.dart';

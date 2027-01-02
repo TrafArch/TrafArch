@@ -49,7 +49,7 @@ Map<BenefitRide, String> monthlyBenefits(
         ride.scope != scope ||
         ride.isCu == tu ||
         ride.issuer != city ||
-        tu && ride.cardType != 1) {
+        tu && ride.cardType != null && ride.cardType != 1) {
       return result;
     }
     if (ride.time.year != date.year || ride.time.month != date.month) continue;
@@ -67,6 +67,7 @@ Map<BenefitRide, String> monthlyBenefits(
     final debit = ride.amountFen;
     final time = _civil(ride.time);
     if (ride.city != city ||
+        tu && ride.cardType == null ||
         ride.scene == TransactionScene.unknown ||
         !ride.finished ||
         debit == null ||

@@ -10,6 +10,7 @@ import '../../reference_data/domain/station_codes.dart';
 import '../../transit_analysis/cu_transaction_analysis.dart';
 import '../../transit_analysis/src/transaction_order.dart';
 import 'archive_history.dart';
+import '../domain/card_session_snapshot.dart';
 
 /// Keeps the captured CU decoding and reference results as source evidence.
 Map<String, dynamic> captureCuProjection(
@@ -167,16 +168,18 @@ class CuArchiveProjection {
     for (final batch in batches) {
       final snapshot = batch.decoded.snapshot;
       if (snapshot == null) continue;
-      cities[batch.id] = <String>{
-        for (final file in snapshot.rawEvidence)
-          if (file['kind'] == 'cu_file' && file['sfi'] == '0x15')
-            if (file['cityCode'] case final String city) city,
-        if (snapshot.context.systemId == CardParserIds.cityUnion)
-          ?snapshot.cardCityCode,
-      }.singleOrNull;
+      cities[batch.id] = issuerCity(snapshot);
     }
     return cities;
   }
+
+  static String? issuerCity(CardSessionSnapshot snapshot) => <String>{
+    for (final file in snapshot.rawEvidence)
+      if (file['kind'] == 'cu_file' && file['sfi'] == '0x15')
+        if (file['cityCode'] case final String city) city,
+    if (snapshot.context.systemId == CardParserIds.cityUnion)
+      ?snapshot.cardCityCode,
+  }.singleOrNull;
 
   Map<CuTransactionView, String> get sourceLabels => {
     for (final entry in sources.entries)

@@ -54,6 +54,22 @@ Map<BenefitRide, String> _check(
     monthlyBenefits(rides, MonthlyTotal(date ?? _date, fen), rides.first.city!);
 
 void main() {
+  test('缺少过程的公交或上月短流水不抹掉本月地铁，缺证地铁仍中止回推', () {
+    for (final city in ['2900', '3010', '1000']) {
+      final late = _ride(city, minute: 30);
+      final early = _ride(city);
+      final bus = _ride(
+        city,
+        minute: 40,
+        cardType: null,
+        scene: TransactionScene.bus,
+      );
+      final old = _ride(city, time: DateTime.utc(2026, 3, 31), cardType: null);
+      final gap = _ride(city, minute: 20, cardType: null);
+      expect(_check(20000, [bus, old, late, early]).keys, [late, early]);
+      expect(_check(20000, [early, gap, late]).keys, [late]);
+    }
+  });
   test('上海 CU 和 TU 按回推前金额；非整元的 90 分倍数仍需有效累计', () {
     for (final city in ['2000', '2900']) {
       final early = _ride(city);

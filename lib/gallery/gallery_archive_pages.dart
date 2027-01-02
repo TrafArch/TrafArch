@@ -257,6 +257,8 @@ class _ArchiveDetailPages {
         overdraft,
       ),
       records: _IndexedLedger(rows, starts),
+      counters:
+          (data['cardCounters'] as Map?)?.cast<String, String>() ?? const {},
       spending: spending,
       suicaManualNumber: SuicaManualNumber.fromJson(data['manualNumber']),
     );

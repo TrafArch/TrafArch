@@ -96,9 +96,46 @@ void main() {
     expect(b(121), isNull);
     expect(b(121, subtype: 0x26)?.discount, contains('0x07'));
     expect(b(121, boarding: 90)?.discount, contains('上车时间'));
+    expect(b(121, boarding: 90)?.transfer, contains('上车相隔 90 分钟'));
+    expect(b(121, boarding: 91)?.transfer, isNull);
+    expect(b(121, boarding: 91)?.discount, contains('上海'));
     for (final invalid in [null, 0, 6, 255]) {
       expect(b(60, subtype: invalid)?.discount, isNull);
     }
+  });
+  test('上海单笔辅助优惠独立于换乘排重和交易先后关系', () {
+    final previous = ride(0, city: '2000', cu: true, subtype: 1);
+    for (final seconds in [0, 29]) {
+      final current = ride(
+        0,
+        seconds: seconds,
+        city: '2000',
+        cu: true,
+        subtype: 0x28,
+      );
+      final result = flags(previous, current);
+      expect(result?.transfer, isNull);
+      expect(result?.discount, contains('0x28'));
+    }
+  });
+  test('已配对行程按上车间隔换乘，下一程仍从本程结算起算', () {
+    final first = ride(0);
+    final second = ride(
+      150,
+      boarding: 60,
+      exit: true,
+      scene: TransactionScene.metro,
+    );
+    final third = ride(210);
+    final results = analyzeBenefits([third, first, second]);
+    expect(results[second]?.transfer, contains('上车相隔 60 分钟'));
+    expect(results[third]?.transfer, contains('两笔交易相隔 60 分钟'));
+    expect(flags(first, ride(150, boarding: 60)), isNull);
+    expect(
+      flags(first, ride(150, boarding: 60, exit: true, finished: false)),
+      isNull,
+    );
+    expect(flags(first, ride(150, boarding: -1, exit: true)), isNull);
   });
   test('Wuxi and Suzhou bus lines must meet city-specific conditions', () {
     String? route(String city, String? line) => flags(

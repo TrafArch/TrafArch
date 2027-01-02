@@ -371,6 +371,7 @@ extension _GalleryPages on _GalleryViewState {
       ]);
     }
     final trips = c.filteredTrips;
+    final counters = hasResult ? live?.countersFor(c.current.id) : null;
     final rows = _tripGroupRows(trips);
     final empty = c.tripPageRecords.isEmpty;
     return LayoutBuilder(
@@ -403,6 +404,11 @@ extension _GalleryPages on _GalleryViewState {
                       _filterButton(c.mode, GalleryOverlay.mode),
                     ],
                   ),
+                  if (counters != null)
+                    for (final field in counters.entries) ...[
+                      _gap(10),
+                      _caption('${field.key} · ${field.value}'),
+                    ],
                   if (live != null &&
                       hasResult &&
                       c.current.applications.contains('suica')) ...[

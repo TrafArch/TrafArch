@@ -310,6 +310,16 @@ class _GalleryLiveRead extends ChangeNotifier
           (id == _current?.card.id || id == _current?.relatedArchiveId)
       ? _current?.history
       : _savedArchive(id)?.history;
+  Map<String, String> countersFor(String id) {
+    final history = historyFor(id);
+    if (history != null) return _cardCounters(history);
+    if (_freshCurrent &&
+        (id == _current?.card.id || id == _current?.relatedArchiveId)) {
+      return const {};
+    }
+    return _savedArchive(id)?.counters ?? const {};
+  }
+
   GallerySpendingSummary? indexedSpendingFor(String id) =>
       _freshCurrent &&
           (id == _current?.card.id || id == _current?.relatedArchiveId)
@@ -3271,7 +3281,8 @@ List<GalleryRecord> _galleryRecords(
       'independentTuFares': fares[journey] ?? const <ArchiveJourneyFare>[],
     };
     records.add(row);
-    if (repeated.isEmpty) benefits.tunion(row, journey, observations);
+    // A second capture of the same journey is evidence, not a second fare.
+    benefits.tunion(row, journey, observations);
     annual?.tunion(row, journey, observations);
   }
   final suica = projectSuicaArchive(history);
@@ -3338,10 +3349,12 @@ List<GalleryRecord> _galleryRecords(
           isRemoteCu(source);
     });
     records.add(row);
+    // Location variants are deduplicated for spending only. Each capture
+    // still has its own auxiliary files and adjacent rides.
+    benefits.cityUnion(row, journey, cu, cuSources, cnyCu);
     if (!journey.events.any(
       (event) => repeatedCu.contains(cuSources[event.payload]),
     )) {
-      benefits.cityUnion(row, journey, cu, cuSources, cnyCu);
       annual?.cityUnion(row, journey, cu, cuSources);
     }
   }

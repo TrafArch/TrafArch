@@ -19,6 +19,27 @@ Map<String, String> tu(String city, int kind) => {
   'SFI 0x16': '01${'00' * 54}',
 };
 void main() {
+  test('上海 TU 管理城市填充不抹掉卡型，冲突卡型不猜，卡内累计不依赖门槛', () {
+    for (final conflict in [false, true]) {
+      final data = ArchiveDiscountEvidence(
+        CardSessionSnapshot(
+          extensions: {
+            'applicationEvidence': [
+              app('tu', {
+                ...tu('2900', 1),
+                'SFI 0x17 #1': '${'00' * 10}01',
+                if (conflict) 'SFI 0x17 #2': '${'00' * 10}02',
+                'benefit.sh.11.2': '0124050108330000000000032C010000',
+              }),
+            ],
+          },
+        ),
+      );
+      expect(data.management?.$1, isNull);
+      expect(data.management?.$2, conflict ? null : 1);
+      expect(data.cardCounters(), {'上海 TU 月累计': '2024年5月 · ¥3.00 · 3 次'});
+    }
+  });
   test('北京 TU 优先使用本应用 08，有效 03 可回退，不借用其他批次或 DF1001', () {
     String body(String amount) => '${'00' * 9}250615$amount${'00' * 35}';
     for (final (value, expected) in [(body('002AF8'), 11000), ('AB', 12000)]) {

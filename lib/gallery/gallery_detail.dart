@@ -436,6 +436,9 @@ extension _GalleryDetail on _GalleryViewState {
             (c.tftSourceFor(card)?.label ?? '当前余额', c.balanceFor(card)),
             ('最近读取', card.when),
             ('协议', card.type),
+            if (live != null)
+              for (final field in live.countersFor(card.id).entries)
+                (field.key, field.value),
           ])
             _kv(row.$1, row.$2),
           for (final snapshot in imported) ...[

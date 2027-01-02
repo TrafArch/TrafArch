@@ -3,6 +3,7 @@ import '../../../protocols/transit/tunion/tunion_codec.dart';
 import '../../transit_analysis/monthly_benefits.dart';
 import '../../transit_analysis/transaction_scene.dart';
 import '../domain/card_session_snapshot.dart';
+import '../application/cu_archive_projection.dart';
 
 final _hex = RegExp(r'^[0-9a-fA-F]+$');
 String? _body(Object? data, int length) {
@@ -87,8 +88,9 @@ class ArchiveDiscountEvidence {
   }
 
   late final management = _management();
-  (String, int)? _management() {
-    final values = <(String, int)>{};
+  (String?, int)? _management() {
+    final cities = <String>{};
+    final kinds = <int>{};
     for (final key in [
       'SFI 0x17',
       for (var i = 1; i <= 10; i++) 'SFI 0x17 #$i',
@@ -99,16 +101,12 @@ class ArchiveDiscountEvidence {
       if (raw.length < 22 || raw.length.isOdd || !_hex.hasMatch(raw)) continue;
       final data = _bytes(raw.substring(0, 22), 11)!;
       final city = bcdDigits(data.sublist(6, 8));
-      if (city == null ||
-          city == '0000' ||
-          city == '9999' ||
-          data[10] == 0 ||
-          data[10] == 255) {
-        continue;
+      if (city != null && city != '0000' && city != '9999') {
+        cities.add(city);
       }
-      values.add((city, data[10]));
+      if (data[10] != 0 && data[10] != 255) kinds.add(data[10]);
     }
-    return values.singleOrNull;
+    return kinds.length == 1 ? (cities.singleOrNull, kinds.single) : null;
   }
 
   Iterable<String> _wallet(bool cu) sync* {
@@ -243,6 +241,35 @@ class ArchiveDiscountEvidence {
     _ => null,
   };
   late final localTotal = _beijingLocal();
+
+  // Counters are card observations, not proof of a discount on any ride.
+  // Always name the wallet and the actual counter month, even for old cards.
+  Map<String, String> cardCounters() {
+    final fields = <String, String>{};
+    void add(String wallet, MonthlyTotal? total, [Map? files]) {
+      if (total == null) return;
+      final month = '${total.date.year}年${total.date.month}月';
+      final count = _bytes(files?['benefit.sh.11.2'], 16)?[11];
+      final amount = (total.amountFen / 100).toStringAsFixed(2);
+      fields['$wallet 月累计'] =
+          '$month · ¥$amount${count == null ? '' : ' · $count 次'}';
+    }
+
+    if (CuArchiveProjection.issuerCity(snapshot) == '2000') {
+      add('上海 CU', cuTotal, _cu);
+    }
+    switch (issuer) {
+      case '2900':
+        add('上海 TU', tuTotal, _tu);
+      case '3010':
+        add('南京 TU', tuTotal);
+      case '1000':
+        add('北京 TU', tuTotal);
+    }
+    add('北京本地卡', localTotal);
+    return fields;
+  }
+
   MonthlyTotal? _total(List<int> date, int amount) {
     final t = TUnionCodec.parseBcdDateTime([
       ...date,

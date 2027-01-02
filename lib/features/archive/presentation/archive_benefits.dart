@@ -42,13 +42,34 @@ class ArchiveBenefits {
         row['facility'] != null) {
       return;
     }
-    // Select the charged side once, not each of the folded 18/1E/1A witnesses.
+    // One ticket can retain distinct captures, including a later read with
+    // additional witnesses. Select one settlement per original batch, not
+    // one for the whole ticket or one for every folded 18/1E/1A alias.
+    final batches = <String, List<JourneyEvent<ArchiveJourneyEntry>>>{};
+    for (final event in journey.events) {
+      for (final id in event.sourceIds) {
+        (batches[id] ??= []).add(event);
+      }
+    }
+    final subtypes = <int>{};
+    for (final batch in batches.entries) {
+      _tuBatch(row, journey, observations, batch.key, batch.value, subtypes);
+    }
+    _resolvedScene(row, subtypes);
+  }
+
+  void _tuBatch(
+    Map<String, dynamic> row,
+    ArchiveJourney journey,
+    Map<ArchiveJourneyEntry, ArchiveJourneyObservation> observations,
+    String id,
+    List<JourneyEvent<ArchiveJourneyEntry>> events,
+    Set<int> subtypes,
+  ) {
     final exit = journey.end != null;
     final event = exit
-        ? journey.events
-              .where((e) => e.role == JourneyEventRole.exit)
-              .firstOrNull
-        : journey.events.first;
+        ? events.where((e) => e.role == JourneyEventRole.exit).firstOrNull
+        : events.first;
     if (event == null ||
         event.isWalletRecharge ||
         event.role == JourneyEventRole.fareAdjustment) {
@@ -70,9 +91,23 @@ class ArchiveBenefits {
         record.context.minorUnitDigits != 2) {
       return;
     }
+    // A verified display link may survive even when there is no balance
+    // match in matchedProcess. Only reuse the presenter's unique 1E alias.
+    final linkedCycle = events
+        .where(
+          (e) =>
+              e.payload.source == ArchiveRecordKind.process &&
+              e.scopeKey == scope &&
+              e.cityCode == event.cityCode &&
+              e.role == event.role &&
+              e.endpoint.time == time,
+        )
+        .singleOrNull;
     final cycle = switch (record.kind) {
       ArchiveRecordKind.process => fields,
-      ArchiveRecordKind.transaction => fields['matchedProcess'],
+      ArchiveRecordKind.transaction =>
+        fields['matchedProcess'] ??
+            observations[linkedCycle?.payload]?.record.fields,
       _ => null,
     };
     String? field(String key) =>
@@ -108,21 +143,29 @@ class ArchiveBenefits {
             fields['consume'] == true
         ? fields['rawHex']
         : null;
-    final types = <String, int>{};
-    for (final id in event.sourceIds) {
-      final aux = _aux[id];
-      if (aux?.issuer == '2900' &&
-          (event.cityCode == null || event.cityCode == '2900')) {
-        final subtype = aux?.subtype(false, wallet, time);
-        if (subtype != null) types[id] = subtype;
-      }
-    }
-    final scene = _resolvedScene(row, types.values);
+    final aux = _aux[id];
+    final issuer = aux?.issuer;
+    final shanghai =
+        issuer == '2900' &&
+        (event.cityCode == null || event.cityCode == '2900');
+    final subtype = shanghai ? aux?.subtype(false, wallet, time) : null;
+    if (subtype != null) subtypes.add(subtype);
+    final scene = _rideScene(row['scene'], subtype);
     if (scene == null) return;
+    final boarding =
+        exit &&
+            events.any(
+              (e) =>
+                  e.role == JourneyEventRole.entry &&
+                  e.scopeKey == scope &&
+                  e.endpoint.time == journey.start?.time,
+            )
+        ? journey.start?.time
+        : null;
     // The start may be on the entry half of this ride. Preserve that
     // observation without submitting the entry as another paid journey.
-    if (exit && event.cityCode == '3040' && journey.start?.time != null) {
-      for (final entry in journey.events.where(
+    if (event.cityCode == '3040' && boarding != null) {
+      for (final entry in events.where(
         (e) => e.role == JourneyEventRole.entry,
       )) {
         final source = observations[entry.payload]?.record;
@@ -139,7 +182,7 @@ class ArchiveBenefits {
           RegExp(r'\s+'),
           '',
         );
-        final start = journey.start!.time!;
+        final start = boarding;
         final printed = start
             .toIso8601String()
             .substring(0, 19)
@@ -151,7 +194,7 @@ class ArchiveBenefits {
         }
         _rows[BenefitRide(
               scope: 'tu:$scope',
-              batches: entry.sourceIds.intersection(event.sourceIds),
+              batches: {id},
               time: start,
               scene: scene,
               city: '3040',
@@ -166,64 +209,64 @@ class ArchiveBenefits {
         break;
       }
     }
-    for (final id in event.sourceIds) {
-      final aux = _aux[id];
-      final issuer = aux?.issuer;
-      final management = aux?.management;
-      final type = issuer != null && sameCycle ? management?.$2 : null;
-      final subtype = types[id];
-      final sideEvidence = issuer == '2900'
-          ? aux?.shanghaiSide(false, wallet, time)
-          : null;
-      DateTime? start;
-      if (issuer == event.cityCode &&
-          (issuer == '2900' && type == 1 ||
-              issuer == '3010' && const {1, 2}.contains(type))) {
-        if (aux!.matchesStart(false, raw, time)) {
-          start = time;
-        } else if (exit && journey.start?.time != null) {
-          for (final entry in journey.events.where(
-            (e) =>
-                e.role == JourneyEventRole.entry &&
-                e.sourceIds.contains(id) &&
-                e.scopeKey == scope &&
-                e.cityCode == issuer,
-          )) {
-            final src = observations[entry.payload]?.record;
-            final data = src?.kind == ArchiveRecordKind.process
-                ? src?.fields
-                : src?.fields['matchedProcess'];
-            if (data is Map &&
-                aux.matchesStart(false, data['rawHex'], journey.start!.time!)) {
-              start = journey.start!.time;
-            }
+    final management = aux?.management;
+    final type = issuer != null && sameCycle ? management?.$2 : null;
+    final sideEvidence = shanghai
+        ? aux?.shanghaiSide(false, wallet, time)
+        : null;
+    DateTime? start;
+    if (issuer == event.cityCode &&
+        (issuer == '2900' && type == 1 ||
+            issuer == '3010' && const {1, 2}.contains(type))) {
+      if (aux!.matchesStart(false, raw, time)) {
+        start = time;
+      } else if (boarding != null) {
+        for (final entry in events.where(
+          (e) =>
+              e.role == JourneyEventRole.entry &&
+              e.sourceIds.contains(id) &&
+              e.scopeKey == scope &&
+              e.cityCode == issuer,
+        )) {
+          final src = observations[entry.payload]?.record;
+          final data = src?.kind == ArchiveRecordKind.process
+              ? src?.fields
+              : src?.fields['matchedProcess'];
+          if (data is Map &&
+              aux.matchesStart(false, data['rawHex'], boarding)) {
+            start = boarding;
           }
         }
       }
-      _rows[BenefitRide(
-            scope: 'tu:$scope',
-            batches: {id},
-            time: time,
-            scene: scene,
-            city: event.cityCode ?? (subtype != null ? '2900' : null),
-            issuer: issuer ?? record.cardCityCode,
-            managementCity: management?.$1,
-            cardType: type,
-            cuSubtype: subtype,
-            transferStart: start,
-            terminal:
-                field('terminalId') ?? (terminal is String ? terminal : null),
-            amountFen: amount,
-            isCu: false,
-            boarding: exit ? journey.start?.time : null,
-            isExit: exit || sideEvidence?.exit == true,
-            line: field('lineStationCode'),
-            rawHex: sameCycle ? raw : null,
-            sequence: event.sequence,
-            finished: finished && sideEvidence?.entry != true,
-          )] =
-          row;
     }
+    _rows[BenefitRide(
+          scope: 'tu:$scope',
+          batches: {id},
+          time: time,
+          scene: scene,
+          city: event.cityCode ?? (subtype != null ? '2900' : null),
+          issuer: issuer ?? record.cardCityCode,
+          managementCity: management?.$1,
+          cardType: type,
+          cuSubtype: subtype,
+          transferStart: start,
+          terminal:
+              field('terminalId') ?? (terminal is String ? terminal : null),
+          amountFen: amount,
+          isCu: false,
+          boarding: boarding,
+          isExit: exit || sideEvidence?.exit == true,
+          line: field('lineStationCode'),
+          rawHex: sameCycle ? raw : null,
+          sequence: event.sequence,
+          finished:
+              sideEvidence?.entry != true &&
+              (finished ||
+                  sideEvidence?.exit == true &&
+                      amount == 0 &&
+                      event.role != JourneyEventRole.entry),
+        )] =
+        row;
   }
 
   void cityUnion(
@@ -262,15 +305,30 @@ class ArchiveBenefits {
       final subtype = _aux[id]?.subtype(true, wallet, time);
       if (subtype != null) types[id] = subtype;
     }
-    final scene = _resolvedScene(row, types.values);
-    if (scene == null) return;
+    final originalScene = row['scene'];
+    _resolvedScene(row, types.values);
     final amount = source.interpretedAmountFen?.abs();
     for (final id in ids) {
+      final scene = _rideScene(originalScene, types[id]);
+      if (scene == null) continue;
       final issuer = _cuCities[id];
       final sideEvidence = issuer == '2000'
           ? _aux[id]?.shanghaiSide(true, wallet, time)
           : null;
       final region = source.regionCode ?? (types[id] != null ? '2000' : null);
+      final boarding =
+          journey.end != null &&
+              journey.events.any(
+                (e) =>
+                    e.role == JourneyEventRole.entry &&
+                    e.endpoint.time == journey.start?.time &&
+                    projection.sources[sources[e.payload]]?.any(
+                          (s) => s.batchId == id,
+                        ) ==
+                        true,
+              )
+          ? journey.start?.time
+          : null;
       final start =
           issuer == '2000' &&
           region == '2000' &&
@@ -288,7 +346,7 @@ class ArchiveBenefits {
             amountFen: amount,
             isCu: true,
             sequence: source.record.sequence,
-            boarding: journey.end == null ? null : journey.start?.time,
+            boarding: boarding,
             isExit:
                 event.role == JourneyEventRole.exit ||
                 sideEvidence?.exit == true,
@@ -296,7 +354,9 @@ class ArchiveBenefits {
                 sideEvidence?.entry != true &&
                 event.role != JourneyEventRole.entry &&
                 amount != null &&
-                amount > 0,
+                (amount > 0 ||
+                    sideEvidence?.exit == true ||
+                    event.role == JourneyEventRole.exit),
           )] =
           row;
     }
@@ -474,10 +534,7 @@ class ArchiveBenefits {
   }
 }
 
-TransactionScene? _resolvedScene(
-  Map<String, dynamic> row,
-  Iterable<int> types,
-) {
+void _resolvedScene(Map<String, dynamic> row, Iterable<int> types) {
   final subtype = types.toSet().singleOrNull;
   final extra = shanghaiScene(subtype);
   if (extra != null && (row['scene'] == null || row['scene'] == 'unknown')) {
@@ -485,10 +542,16 @@ TransactionScene? _resolvedScene(
     row['sceneEvidence'] =
         '上海 · 0x07 附加子型 0x${TUnionCodec.hexByte(subtype!)}，与 0x18 交易时间匹配到秒';
   }
-  final name = row['scene'];
-  return name == null || name == 'unknown'
-      ? TransactionScene.unknown
-      : TransactionScene.values
-            .where((s) => s.name == name && s.carrierCode < 20)
-            .firstOrNull;
+}
+
+TransactionScene? _rideScene(Object? name, int? subtype) {
+  if (name == null || name == 'unknown') {
+    final extra = shanghaiScene(subtype) ?? TransactionScene.unknown;
+    return extra == TransactionScene.unknown || extra.carrierCode < 20
+        ? extra
+        : null;
+  }
+  return TransactionScene.values
+      .where((s) => s.name == name && s.carrierCode < 20)
+      .firstOrNull;
 }
