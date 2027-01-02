@@ -222,6 +222,35 @@ class RecoveryCapture {
               );
     }
 
+    if (system != null && CardParserIds.isLocalWalletPrimary(system)) {
+      // Local applications keep their original number, including leading
+      // zeroes. The printed number and other wallets can be different.
+      final wallet = switch (system) {
+        CardParserIds.beijingBmac => snapshot.extensions['beijingBmac'],
+        CardParserIds.lingnanTong => snapshot.extensions['lingnanTong'],
+        _ =>
+          snapshot.extensions['macauPass'] ??
+              snapshot.extensions['localCardTrips'],
+      };
+      final raw = snapshot.recordProvenance['rawApplicationSerial'];
+      final number = wallet is Map ? wallet['cardNumber'] : null;
+      final serial = raw is String && raw.isNotEmpty ? raw : number;
+      if (serial is! String || serial.isEmpty) return true;
+      if (number is String && number.isNotEmpty && number != serial) {
+        return false;
+      }
+      if (system != CardParserIds.lingnanTong) {
+        return matches(system, serial, null, true);
+      }
+      final issuer = wallet is Map ? wallet['issuerCode'] : null;
+      if (issuer != null && issuer is! String) return false;
+      return matches(
+        system,
+        serial,
+        issuer as String?,
+        wallet is Map && wallet.containsKey('issuerCode'),
+      );
+    }
     if (system == CardParserIds.cityUnion ||
         (legacyDual && aid == 'A00000000386980701')) {
       // CU display numbers can differ from the original serial bytes.

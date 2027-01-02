@@ -10,11 +10,24 @@ import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evi
 
 import 'support/hex_fixture.dart';
 import 'support/local_wallet_fixture.dart';
+import 'support/local_wallet_recovery.dart';
 
 List<int> _walletFci(int length, List<int> name, [String extra = '']) =>
     sw9000([0x6F, length, 0x84, 0x0A, ...name, ...fromHex(extra)]);
 
 void main() {
+  test('恢复澳门通主钱包核对本次原号和前导零', () async {
+    final scan = await _scanWallet(
+      (cmd) => switch (cmd) {
+        '805C000204' => okHex('000002F3'),
+        '00B201C417' => okHex(_purchase),
+        _ => _missingRecord,
+      },
+      printedNumber: true,
+    );
+    expectLocalWalletRecovery(scan, fingerprint: 'local_card::0123456789');
+  });
+
   test('selects Macau Pass only with the wallet-name FCI evidence', () async {
     final info = CardInfo();
     final card = MacauPassCard(

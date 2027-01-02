@@ -27,6 +27,7 @@ import 'support/archive_field_round_trip.dart';
 import 'support/archive_fixtures.dart';
 import 'support/hex_fixture.dart';
 import 'support/local_wallet_fixture.dart';
+import 'support/local_wallet_recovery.dart';
 import 'support/trip_archive_replay.dart';
 
 const _mf = '00A40000023F0000';
@@ -288,6 +289,17 @@ ArchiveHistoryResult _lingnanHistory(List<String> snapshots) =>
     );
 
 void main() {
+  test('恢复岭南通地方钱包核对前导零原卡号和发卡方，忽略同卡深圳通', () async {
+    final scan = await _scanVerified([
+      ..._lnt(info: _appyInfo, fare: _debit),
+      ..._throughRejectedTu(shenzhen: _tenFenSzt()),
+    ]);
+    expectLocalWalletRecovery(
+      scan,
+      fingerprint: 'lingnan_tong:01015100:0000123456',
+    );
+  });
+
   test('岭南通双应用 APPY 短读后重读同一 TICL 扣款，卡包和字段导回仅计一次', () async {
     final full = await _captureLingnan(_appyInfo);
     final short = await _captureLingnan('0102');

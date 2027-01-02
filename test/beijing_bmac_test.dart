@@ -19,6 +19,7 @@ import 'support/archive_field_round_trip.dart';
 import 'support/hex_fixture.dart';
 import 'support/local_wallet_fixture.dart';
 import 'support/local_wallet_history.dart';
+import 'support/local_wallet_recovery.dart';
 
 LocalCardReader _legacyReader(
   _Link link, {
@@ -96,6 +97,14 @@ CardSessionSnapshot _capture(
 );
 
 void main() {
+  test('恢复北京一卡通核对本次 BMAC 应用号', () async {
+    final scan = await LocalCardReader(_Link().call).scan();
+    expectLocalWalletRecovery(
+      scan,
+      fingerprint: 'beijing_bmac::1234567890123456',
+    );
+  });
+
   const motSelect = '00A404001091560000144D4F542E424D4143303031';
   const motRecord = '00B2011C32';
   Future<IsoDepScan> scanMot(List<String> commands, {bool lost = false}) =>
