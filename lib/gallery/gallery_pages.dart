@@ -49,10 +49,15 @@ extension _GalleryPages on _GalleryViewState {
             live?.app.qrAcquiring == true
         ? null
         : c.read;
-    final reading = nfcMessage == null && state == GalleryReadState.reading;
+    // The adapter can switch off while the next card is being prepared.
+    // Keep its save action hidden until its face and balance are published.
+    final reading = state == GalleryReadState.reading;
     final failed =
         state == GalleryReadState.failed ||
-        (nfcMessage != null && hasRead && live?.hasFreshCurrent == false);
+        (!reading &&
+            nfcMessage != null &&
+            hasRead &&
+            live?.hasFreshCurrent == false);
     final showResult = hasRead && !reading && !failed;
     if (hasRead && !reading) _restorePageFace(card, GalleryPage.home);
     final applications =

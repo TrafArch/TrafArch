@@ -1553,6 +1553,65 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('第二张卡核对档案时关闭 NFC，首页保存按钮只对应当前卡面', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final states = _adapterStates();
+      final reader = _ForegroundReader();
+      final gate = _BlockedArchiveRead(holdAll: true);
+      final fixture = await _showGallery(
+        tester,
+        reader: reader,
+        database: _interceptedArchive(gate),
+        nfcAdapterStates: states.stream,
+      );
+      final app = fixture.app;
+      final controller = tester.gallery;
+      states.add(NfcAdapterState.enabled);
+      await tester.tapAndPump(find.text('开始读取'));
+      expect(reader.tap(), isTrue);
+      await _settleIo(tester);
+      final first = app.pendingCardSave!;
+      expect(first.balanceFen, 10000);
+      expect(find.text('3105 0600 1234 5678 900'), findsOneWidget);
+
+      await tester.tapAndPump(find.text('再次读取'), advanceMs: 300);
+      await tester.pump(const Duration(seconds: 1));
+      reader.tuPublic = _Reader._tuPublic.toList()..[19] = 1;
+      reader.balanceFen = 8000;
+      reader.readAt = _readAt.add(const Duration(minutes: 1));
+      gate.armed = true;
+      final save = find.text('保存到卡包');
+      try {
+        expect(reader.tap(), isTrue);
+        await tester.waitUntil(
+          () => gate.entered.isCompleted && app.hasCompletedRead,
+          '第二张卡已完成逐应用读取，正在核对档案',
+        );
+        expect(reader.closes, 2);
+        expect(app.pendingCardSave?.cardNumber, isNot(first.cardNumber));
+        expect(app.pendingCardSave?.balanceFen, 8000);
+        states.add(NfcAdapterState.disabled);
+        await tester.pump();
+        expect(find.text('3105 0600 1234 5678 900'), findsNothing);
+        expect(save, findsNothing);
+      } finally {
+        gate.release.complete();
+      }
+      await _settleIo(tester);
+      final second = app.pendingCardSave!;
+      expect(find.text('3105 0600 1234 5678 901'), findsOneWidget);
+      expect(find.text('80.00'), findsOneWidget);
+      expect(controller.current.pan, second.cardNumber);
+      await tester.tapAndLoad(save);
+      final saved = (await tester.savedCards(fixture.repository))!.single;
+      expect(saved.cardNumber, second.cardNumber);
+      expect(saved.cardFingerprint, second.fingerprint);
+      expect(saved.balanceFen, 8000);
+      expect(saved.lastReadAt, reader.readAt.millisecondsSinceEpoch);
+      expect(reader.closes, 2);
+      await _unmount(tester);
+    });
+
     testWidgets('手动点按开始读取也使用全局自动保存，关闭后新卡仍能手动保存', (tester) async {
       final fixture = await _showGallery(tester);
       final app = fixture.app;
