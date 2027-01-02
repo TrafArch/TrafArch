@@ -701,7 +701,13 @@ extension _GalleryOverlays on _GalleryViewState {
       ),
       if (session != null) ...[
         _gap(8),
-        _button('调整图片', c.resumeFaceCrop, icon: Icons.crop_outlined),
+        _button('调整图片', () {
+          if (!identical(c.faceCrop, session) || session.editing) return;
+          // Resuming the image replaces the palette and its unfinished input.
+          // Clear its validation without selecting a color over the image.
+          _invalidFaceColor = false;
+          c.resumeFaceCrop();
+        }, icon: Icons.crop_outlined),
       ],
       _gap(8),
       _caption('卡面图片及裁切设置保存在本机，不会上传'),

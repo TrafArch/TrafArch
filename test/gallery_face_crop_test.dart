@@ -664,6 +664,54 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final action in ['完成', '系统返回']) {
+    testWidgets('色值未输完时重新调整图片，${action}后仍可保存原图和两套裁切', (tester) async {
+      await openImageCrop(tester);
+      final draft = c.faceCrop!;
+      await dragRegion(tester, 'face-crop-region-detail', const Offset(0, 60));
+      final detail = draft.detail;
+      expect(detail.offsetY, isNot(0));
+      final done = find.widgetWithText(TextButton, '完成');
+      await tester.tapAndSettle(done);
+      final hex = find.byValueKey('face-color-hex');
+      final initial = tester.widget<TextField>(hex).controller!.text;
+      final error = find.textContaining('HEX 需要');
+      await tester.enterFaceHex('#B95');
+      expect(error, findsOneWidget);
+      expect(tester.widget<TextButton>(done).onPressed, isNull);
+
+      final adjust = find.text('调整图片');
+      await tester.ensureVisibleAndSettle(adjust);
+      await tester.tapAndSettle(adjust);
+      await dragRegion(tester, 'face-crop-region-list', const Offset(0, -40));
+      final list = draft.list;
+      expect(list.offsetY, isNot(0));
+      if (action == '系统返回') {
+        await tester.previewBackSwipe(.6);
+        await tester.cancelBackSwipeAndSettle();
+        expect(draft.editing, isTrue);
+        await tester.popAndSettle();
+      } else {
+        await tester.tapAndSettle(done);
+      }
+      expect(c.faceCrop, same(draft));
+      expect(c.current.image, isNull);
+      expect(store.values, isEmpty);
+      expect(tester.widget<TextField>(hex).controller!.text, initial);
+      expect(error, findsNothing);
+      expect(tester.widget<TextButton>(done).onPressed, isNotNull);
+      await tester.ensureVisibleAndSettle(done);
+      await tester.tapAndSettle(done);
+      expect(c.overlay, isNull);
+      expect(c.current.image, same(draft.image));
+      final saved = store.values[c.current.id]!;
+      expect(saved.image, draft.image);
+      expect(saved.detail.offsetY, detail.offsetY);
+      expect(saved.list.offsetY, list.offsetY);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('closing the sheet discards the uncommitted session', (
     tester,
   ) async {
