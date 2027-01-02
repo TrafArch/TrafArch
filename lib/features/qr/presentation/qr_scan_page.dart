@@ -28,6 +28,8 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     autoZoom: true,
   );
   MobileScannerController _controller = _newController();
+  final _cameraMessages = GlobalKey<ScaffoldMessengerState>();
+  bool _torchFailureVisible = false;
 
   /// 防止 onDetect 连续多帧回调重复触发返回。
   bool _handled = false;
@@ -67,6 +69,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
         (state == null || state == AppLifecycleState.resumed);
     if (wanted == _cameraWanted) return;
     _cameraWanted = wanted;
+    if (!wanted) _cameraMessages.currentState?.removeCurrentSnackBar();
     if (!_handled) _syncCamera();
   }
 
@@ -191,10 +194,19 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     try {
       await _controller.toggleTorch();
     } on Exception {
-      if (mounted && request == _cameraRequest && _acceptingFrames) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('无法切换闪光灯，请重试')));
+      if (request != _cameraRequest ||
+          !_acceptingFrames ||
+          _torchFailureVisible) {
+        return;
       }
+      final messenger = _cameraMessages.currentState;
+      if (messenger == null) return;
+      final message = messenger.showSnackBar(
+        const SnackBar(content: Text('无法切换闪光灯，请重试')),
+      );
+      _torchFailureVisible = true;
+      await message.closed;
+      _torchFailureVisible = false;
     }
   }
 
@@ -243,6 +255,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
 
   Future<void> _finish(List<int>? payload) async {
     if (_finishing || !mounted) return;
+    _cameraMessages.currentState?.removeCurrentSnackBar();
     setState(() {
       _finishing = true;
       _handled = true;
@@ -283,7 +296,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
       });
     }
     final bars = gallerySystemBars(Colors.black);
-    return AnnotatedRegion<SystemUiOverlayStyle>(
+    final page = AnnotatedRegion<SystemUiOverlayStyle>(
       value: bars,
       child: PopScope<List<int>>(
         canPop: false,
@@ -384,6 +397,8 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
         ),
       ),
     );
+    // Camera feedback must not join the previous route's snack bar queue.
+    return ScaffoldMessenger(key: _cameraMessages, child: page);
   }
 }
 

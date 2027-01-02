@@ -315,6 +315,77 @@ void main() {
     });
   }
 
+  for (final action in ['手动返回', '识别成功', '回到前台']) {
+    testWidgets('闪光灯失败提示显示后$action，离开原相机会话不再显示', (tester) async {
+      final camera = _installCamera();
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      final result = _pushScanner(tester);
+      await tester.pumpAndSettle();
+      await _failTorch(tester, camera);
+      if (action == '回到前台') {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(camera.starts, 2);
+        expect(find.text('无法切换闪光灯，请重试'), findsNothing);
+        await _failTorch(tester, camera);
+      }
+      if (action == '识别成功') {
+        _detect(tester, 'fresh');
+      } else {
+        await tester.binding.handlePopRoute();
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(QrScanPage), findsNothing);
+      expect(await result, action == '识别成功' ? 'fresh'.codeUnits : isNull);
+      expect(find.text('无法切换闪光灯，请重试'), findsNothing);
+    });
+  }
+
+  testWidgets('闪光灯连续失败只提示一次，消失后可再次提示', (tester) async {
+    final camera = _installCamera();
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final result = _pushScanner(tester);
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 3; i++) {
+      await _failTorch(tester, camera);
+    }
+    expect(camera.toggles, 3);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('无法切换闪光灯，请重试'), findsNothing);
+    await _failTorch(tester, camera);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(await result, isNull);
+  });
+
+  testWidgets('闪光灯失败独立提示，退出扫码后保留原页面消息', (tester) async {
+    final camera = _installCamera();
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final messenger = ScaffoldMessenger.of(
+      tester.element(find.byType(Scaffold)),
+    );
+    messenger.showSnackBar(
+      const SnackBar(content: Text('原页面消息'), duration: Duration(seconds: 20)),
+    );
+    await tester.pumpAndSettle();
+    final result = _pushScanner(tester);
+    await tester.pumpAndSettle();
+    await _failTorch(tester, camera);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(await result, isNull);
+    expect(find.text('原页面消息'), findsOneWidget);
+    messenger.removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+    expect(find.text('无法切换闪光灯，请重试'), findsNothing);
+  });
+
   testWidgets('扫码画面延伸至左右与底边，仅取景提示避让安全区', (tester) async {
     _installCamera();
     addTearDown(tester.view.reset);
@@ -549,6 +620,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: Scaffold()));
     final result = _pushScanner(tester);
     await tester.pumpAndSettle();
+    await _failTorch(tester, camera);
     _openRenameDialog(tester);
     // The route is already covered before its dependencies rebuild.
     _detect(tester, 'before dialog frame');
@@ -559,6 +631,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('通勤卡'), findsOneWidget);
+    expect(find.text('无法切换闪光灯，请重试'), findsNothing);
     expect(camera.stops, 1);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -794,6 +867,14 @@ void main() {
     expect(camera.stops, 1);
     expect(find.byType(QrScanPage), findsNothing);
   });
+}
+
+Future<void> _failTorch(WidgetTester tester, _Camera camera) async {
+  final toggle = camera.toggling = Completer<void>();
+  await tester.tapAndPump(find.byTooltip('闪光灯'));
+  toggle.completeError(PlatformException(code: 'TORCH'));
+  await tester.pumpAndSettle();
+  expect(find.text('无法切换闪光灯，请重试'), findsOneWidget);
 }
 
 void _expectTorch(
