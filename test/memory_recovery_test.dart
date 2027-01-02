@@ -1337,6 +1337,43 @@ void main() {
     expect(app.qr.capturedAt, DateTime.utc(2026, 11, 4, 0, 5));
   });
 
+  for (final withQr in [false, true]) {
+    testWidgets('首页说明上次读卡未能恢复，贴上新卡后撤下提示 保留乘车码=$withQr', (tester) async {
+      tester.view.physicalSize = const Size(412, 892);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final data = jsonDecode(_state().encode()) as Map;
+      data['tab'] = 0;
+      if (withQr) {
+        data['qrBytes'] = sampleQr();
+        (data['capture'] as Map)['snapshotJson'] = 'invalid';
+      } else {
+        data['savedAt'] = DateTime.now()
+            .subtract(const Duration(days: 2))
+            .toUtc()
+            .toIso8601String();
+      }
+      final memory = _Memory()..text = jsonEncode(data);
+      final nfc = _Nfc();
+      final app = appFor(memory, nfc: nfc);
+      await restoreGallery(tester, app);
+      expect(app.recoveredCapture, isNull);
+      expect(app.qrRaw, withQr ? sampleQr() : null);
+      expect(memory.text, isNull);
+      final warning = find.textContaining('无法恢复');
+      expect(warning, findsOneWidget);
+      expect(find.text('保存卡片'), findsNothing);
+      await tester.tapAndPump(find.text('开始读取'));
+      expect(nfc.scans, 1);
+      nfc.discover('new-tag');
+      await tester.waitUntil(() => !app.scanning, '首次贴卡已进入逐应用读取并结束');
+      await tester.pumpAndSettle();
+      expect(warning, findsNothing);
+      expect(app.qrRaw, withQr ? sampleQr() : null);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final invalid in ['corrupt', 'expired', 'version']) {
     test('$invalid recovery is discarded without partial state', () async {
       final text = switch (invalid) {

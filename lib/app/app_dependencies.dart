@@ -160,6 +160,7 @@ class AppDependencies extends OwnedNotifier {
       }
       recoveredCapture = null;
       recoveryNotice = null;
+      _rejectedRecovery = false;
       if (!tag.isoDepConnected || _archiveIndexPreparation != null) return;
       // Prepare an existing archive during radio I/O. Reading a card does
       // not depend on this optimisation succeeding; the lookup can retry.
@@ -240,7 +241,11 @@ class AppDependencies extends OwnedNotifier {
   String? recoveryNotice;
   bool recoveryReady = false;
   bool _unreadRecovery = false;
-  String? get unreadRecoveryNotice => _unreadRecovery ? recoveryNotice : null;
+  // Expired or invalid data can be consumed. Only an unread file needs
+  // protection from overwrites while the home page shows the warning.
+  bool _rejectedRecovery = false;
+  String? get unreadRecoveryNotice =>
+      _unreadRecovery || _rejectedRecovery ? recoveryNotice : null;
   // A request owns navigation immediately; only discovering a new tag supersedes the capture.
   bool _startupNavigationClaimed = false;
   bool _tagDiscoveredDuringStartup = false;
@@ -509,6 +514,7 @@ class AppDependencies extends OwnedNotifier {
     if (disposed) return false;
     if (state == null) {
       if (!_tagDiscoveredDuringStartup) {
+        _rejectedRecovery = true;
         recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
       }
       return true;
@@ -528,6 +534,7 @@ class AppDependencies extends OwnedNotifier {
       }
       scan.autoScanConsumed = true;
       final capture = state.capture;
+      _rejectedRecovery = state.captureRejected;
       recoveryNotice = state.captureRejected
           ? '上次读卡结果无法恢复，请重新贴卡读取。'
           : capture != null && capture.interrupted
@@ -539,6 +546,7 @@ class AppDependencies extends OwnedNotifier {
           : '已恢复上次页面与读取结果。';
     } catch (_) {
       if (!disposed && !_tagDiscoveredDuringStartup) {
+        _rejectedRecovery = true;
         recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
       }
     }
