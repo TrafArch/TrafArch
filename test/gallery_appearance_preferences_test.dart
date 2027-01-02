@@ -13,6 +13,7 @@ class _Settings implements SettingsStore {
   bool fail = false;
   Completer<void>? block;
   Completer<void>? started;
+  void Function()? afterWrite;
 
   @override
   Future<String?> read(String key) async => values[key];
@@ -25,6 +26,7 @@ class _Settings implements SettingsStore {
       if (fail) throw const FileSystemException('private-path');
     }
     values[key] = value;
+    if (key == SettingsKeys.galleryAppearance) afterWrite?.call();
   }
 }
 
@@ -39,6 +41,13 @@ void main() {
     addTearDown(prefs.dispose);
     await prefs.load();
     return prefs;
+  }
+
+  Future<GalleryBackground> photo({bool alternate = false}) async {
+    final path = alternate
+        ? 'assets/gallery/city-union-logo.png'
+        : 'assets/icon/app_icon.png';
+    return GalleryBackground.decode(await File(path).readAsBytes());
   }
 
   test('缺省外观不改变画布，损坏配置不阻断其他设置加载', () async {
@@ -136,12 +145,8 @@ void main() {
   test('换图写入受阻时保留原图，重试后才提交新图', () async {
     final root = pickedImageCache().parent;
     final prefs = await reopen();
-    final first = await GalleryBackground.decode(
-      await File('assets/icon/app_icon.png').readAsBytes(),
-    );
-    final next = await GalleryBackground.decode(
-      await File('assets/gallery/city-union-logo.png').readAsBytes(),
-    );
+    final first = await photo();
+    final next = await photo(alternate: true);
     await prefs.appearance.setBackground(first);
     final file = root.listSync(recursive: true).whereType<File>().single;
     final blocker = await Directory('${file.path}.tmp').create();
@@ -154,6 +159,130 @@ void main() {
     expect(prefs.hasUnsavedPreferences, isFalse);
     expect((await reopen()).appearance.background!.bytes, next.bytes);
   });
+
+  for (final remove in [false, true]) {
+    test('${remove ? "移除" : "更换"}背景时等待偏好确认，失败后保留旧图和原设置，重试提交新选择', () async {
+      final root = pickedImageCache().parent;
+      final prefs = await reopen();
+      final first = await photo();
+      final next = remove ? null : await photo(alternate: true);
+      final style = prefs.appearance;
+      await style.setBackground(first);
+      await style.setMaterial(GalleryMaterial.mica);
+      await style.setTransparency(78);
+      final original = settings.values[SettingsKeys.galleryAppearance];
+      final file = root.listSync().whereType<File>().single;
+      settings.block = Completer<void>();
+      settings.started = Completer<void>();
+      settings.fail = true;
+      style.previewTransparency(24);
+      final saving = style.setBackground(next);
+      await settings.started!.future;
+      final during = (await reopen()).appearance;
+      settings.block!.complete();
+      await saving;
+
+      expect(style.background, same(next));
+      expect(style.transparency, 24);
+      expect(prefs.hasUnsavedPreferences, isTrue);
+      expect(during.background?.bytes, first.bytes);
+      expect(during.transparency, 78);
+      expect(settings.values[SettingsKeys.galleryAppearance], original);
+      final saved = (await reopen()).appearance;
+      expect(saved.error, isNull);
+      expect(saved.background?.bytes, first.bytes);
+      expect(saved.material, GalleryMaterial.mica);
+      expect(saved.transparency, 78);
+      expect(root.listSync().whereType<File>().single.path, file.path);
+
+      settings.fail = false;
+      await prefs.retryUnsavedPreferences();
+      expect(prefs.hasUnsavedPreferences, isFalse);
+      final retried = (await reopen()).appearance;
+      expect(retried.background?.bytes, next?.bytes);
+      expect(retried.hasImage, !remove);
+      expect(retried.transparency, 24);
+      expect(retried.error, isNull);
+      expect(file.existsSync(), !remove);
+    });
+  }
+
+  test('首次选图时偏好写失败不留下孤立图片，重试后重复选择不重写文件', () async {
+    final root = pickedImageCache().parent;
+    final prefs = await reopen();
+    final image = await photo();
+    settings.fail = true;
+    await prefs.appearance.setBackground(image);
+    expect(prefs.hasUnsavedPreferences, isTrue);
+    expect(root.listSync().whereType<File>(), isEmpty);
+    settings.fail = false;
+    await prefs.retryUnsavedPreferences();
+    final file = root.listSync().whereType<File>().single;
+    await Directory('${file.path}.tmp').create();
+    await prefs.appearance.setBackground(image);
+    await prefs.appearance.setMaterial(GalleryMaterial.micaAlt);
+    expect(prefs.hasUnsavedPreferences, isFalse);
+    expect((await reopen()).appearance.background?.bytes, image.bytes);
+  });
+
+  test('换图等待写入期间移除再改回旧图，最后的透明度和图片一起生效', () async {
+    pickedImageCache();
+    final prefs = await reopen();
+    final first = await photo();
+    final next = await photo(alternate: true);
+    await prefs.appearance.setBackground(first);
+    settings.block = Completer<void>();
+    settings.started = Completer<void>();
+    unawaited(prefs.appearance.setBackground(next));
+    await settings.started!.future;
+    final during = (await reopen()).appearance;
+    final finished = prefs.finishPreferenceWrites();
+    unawaited(prefs.appearance.setBackground(null));
+    unawaited(prefs.appearance.setBackground(first));
+    unawaited(prefs.appearance.setTransparency(31));
+    settings.block!.complete();
+    await finished;
+    expect(during.background?.bytes, first.bytes);
+    final saved = (await reopen()).appearance;
+    expect(saved.background?.bytes, first.bytes);
+    expect(saved.transparency, 31);
+    expect(prefs.hasUnsavedPreferences, isFalse);
+  });
+
+  for (final rollbackFails in [false, true]) {
+    test('偏好确认后暂存图丢失，原图可用并可重试，回滚失败=$rollbackFails', () async {
+      final root = pickedImageCache().parent;
+      final prefs = await reopen();
+      final first = await photo();
+      final next = await photo(alternate: true);
+      await prefs.appearance.setBackground(first);
+      final file = root.listSync().whereType<File>().single;
+      final original = settings.values[SettingsKeys.galleryAppearance];
+      settings.afterWrite = () {
+        settings.afterWrite = null;
+        final staging = File('${file.path}.tmp');
+        if (staging.existsSync()) staging.deleteSync();
+        settings.fail = rollbackFails;
+      };
+      prefs.appearance.previewTransparency(99);
+      await prefs.appearance.setBackground(next);
+      expect(prefs.hasUnsavedPreferences, isTrue);
+      expect(prefs.appearance.background, same(next));
+      expect(await file.readAsBytes(), first.bytes);
+      if (rollbackFails) {
+        expect(prefs.appearance.error, contains('未完全保存'));
+      } else {
+        expect(settings.values[SettingsKeys.galleryAppearance], original);
+      }
+      settings.fail = false;
+      await prefs.retryUnsavedPreferences();
+      expect(prefs.hasUnsavedPreferences, isFalse);
+      final saved = (await reopen()).appearance;
+      expect(saved.background?.bytes, next.bytes);
+      expect(saved.transparency, 99);
+      expect(saved.error, isNull);
+    });
+  }
 
   test('损坏的背景能重新选择和清除，其他外观设置仍可用', () async {
     final root = pickedImageCache().parent;

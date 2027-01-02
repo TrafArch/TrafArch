@@ -75,8 +75,12 @@ class GalleryBackground {
   }
 }
 
+class _AppearanceRollbackFailed implements Exception {
+  const _AppearanceRollbackFailed();
+}
+
 /// Keep the image out of app_settings.txt, card snapshots and archive exports.
-/// Publish the replacement only after a complete, flushed write.
+/// Stage the new bytes without moving or copying the last confirmed image.
 abstract final class _BackgroundFile {
   static Future<File> _file() async {
     final root = await getApplicationSupportDirectory();
@@ -91,19 +95,54 @@ abstract final class _BackgroundFile {
     return GalleryBackground.decode(await file.readAsBytes());
   }
 
-  static Future<void> replace(GalleryBackground? background) async {
+  static Future<void> _remove(File file) async {
+    try {
+      await file.delete();
+    } on PathNotFoundException {
+      // Removing an already missing image repairs its saved flag.
+    }
+  }
+
+  static Future<void> replace(
+    GalleryBackground? background, {
+    required SettingsStore store,
+    required String settings,
+    required String? previous,
+  }) async {
+    const key = SettingsKeys.galleryAppearance;
     final file = await _file();
     final staging = File('${file.path}.tmp');
-    if (background == null) {
-      if (await staging.exists()) await staging.delete();
-      if (await file.exists()) await file.delete();
-      return;
-    }
+    var settingsWritten = false;
     try {
-      await staging.writeAsBytes(background.bytes, flush: true);
-      await staging.rename(file.path);
-    } on FileSystemException {
-      if (await staging.exists()) await staging.delete();
+      if (background != null) {
+        await staging.writeAsBytes(background.bytes, flush: true);
+      } else if (await staging.exists()) {
+        await staging.delete();
+      }
+      await store.write(key, settings);
+      settingsWritten = true;
+      if (background == null) {
+        await _remove(file);
+      } else {
+        await staging.rename(file.path);
+      }
+    } catch (_) {
+      if (background != null) {
+        try {
+          await _remove(staging);
+        } on FileSystemException {
+          // An uncommitted staging file is never used for display or recovery.
+        }
+      }
+      // The old image is intact. Restore only the short preference record.
+      // An absent record and an empty map both use the default appearance.
+      if (settingsWritten && previous != settings) {
+        try {
+          await store.write(key, previous ?? '{}');
+        } catch (_) {
+          throw const _AppearanceRollbackFailed();
+        }
+      }
       rethrow;
     }
   }
@@ -129,7 +168,15 @@ class GalleryAppearancePreferences extends ChangeNotifier {
   bool loading = false;
   bool writeFailed = false;
   String? _readError;
-  String? get error => writeFailed ? '外观设置未保存，当前选择仅在本次会话生效。' : _readError;
+  String? _savedSettings;
+  bool _rollbackFailed = false;
+  String? get error {
+    if (!writeFailed) return _readError;
+    return _rollbackFailed
+        ? '外观设置未完全保存，重启后可能与当前选择不一致，请重试保存。'
+        : '外观设置未保存，当前选择仅在本次会话生效。';
+  }
+
   int _revision = 0;
   Future<void> _writes = Future.value();
 
@@ -141,7 +188,9 @@ class GalleryAppearancePreferences extends ChangeNotifier {
     bool active() => !_disposed && revision == _revision;
     try {
       final saved = await _store.read(SettingsKeys.galleryAppearance);
-      if (!active() || saved == null) return;
+      if (!active()) return;
+      _savedSettings = saved;
+      if (saved == null) return;
       final data = jsonDecode(saved) as Map<String, dynamic>;
       final level = data['transparency'];
       _transparency = level is int ? level.clamp(0, 100) : 65;
@@ -176,6 +225,9 @@ class GalleryAppearancePreferences extends ChangeNotifier {
 
   Future<void> setBackground(GalleryBackground? image) {
     if (_disposed) return _writes;
+    if (_hasImage == (image != null) && identical(_background, image)) {
+      return writeFailed || _preview ? save() : _writes;
+    }
     _background = image;
     _hasImage = image != null;
     _imageChanged = true;
@@ -216,11 +268,20 @@ class GalleryAppearancePreferences extends ChangeNotifier {
       });
       try {
         if (_imageChanged) {
-          await _BackgroundFile.replace(image);
+          await _BackgroundFile.replace(
+            image,
+            store: _store,
+            settings: settings,
+            previous: _savedSettings,
+          );
           if (identical(image, _background)) _imageChanged = false;
+        } else {
+          await _store.write(SettingsKeys.galleryAppearance, settings);
         }
-        await _store.write(SettingsKeys.galleryAppearance, settings);
-      } catch (_) {
+        _savedSettings = settings;
+        _rollbackFailed = false;
+      } catch (error) {
+        if (error is _AppearanceRollbackFailed) _rollbackFailed = true;
         if (!_disposed && revision == _revision) {
           writeFailed = true;
           notifyListeners();
