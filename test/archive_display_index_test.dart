@@ -10,6 +10,8 @@ import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/archive_display_index.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 
 CardArchiveDocument _document(String name) => CardArchiveDocument(
   card: SavedCard(
@@ -131,6 +133,63 @@ void main() {
     await repo.deleteCard('stored');
     expect(await index.publish(input.key, _data), isFalse);
     expect(await index.pending(), isEmpty);
+  });
+
+  test('途中充值合并升级后立即重算旧票据和年度统计，保留卡面与原始交易', () async {
+    final snapshot = CardSessionSnapshot(
+      trips: [
+        for (final (sequence, minute, type, amount) in [
+          (11, 38, '消费', 540),
+          (3, 18, '充值', 5000),
+          (10, 0, '消费', 0),
+        ])
+          TransitTrip(
+            time: DateTime.utc(2026, 10, 27, 8, minute),
+            amountFen: amount,
+            overdraftLimitFen: 0,
+            isConsume: type == '消费',
+            typeName: type,
+            sequence: sequence,
+            terminalId: '000001',
+            appTypeName: '城市轨道交通',
+            isEntry: sequence == 10,
+            rideStatusName: sequence == 10
+                ? '进站'
+                : sequence == 11
+                ? '出站'
+                : null,
+          ),
+      ],
+    ).encode();
+    final doc = _document('甲');
+    await repo.importDocuments([
+      doc.copyWith(
+        batches: [
+          CardReadBatch(
+            id: 'ride',
+            cardId: doc.card.id,
+            cardFingerprint: doc.card.cardFingerprint,
+            readAt: 1,
+            parseVersion: 1,
+            payloadJson: snapshot,
+          ),
+        ],
+      ),
+    ]);
+    final input = await source();
+    await index.publish(input.key, _data);
+    await db.customStatement('UPDATE archive_display_index SET format=9');
+    await db.close();
+    connect();
+    expect(await index.header('stored'), 'preview');
+    expect(await index.read('stored'), isNull);
+    expect(await index.pending(), [input.key]);
+    final report = (await index.forReport()).single;
+    expect(report.body, isNull);
+    expect(report.document!.decode().batches.single.payloadJson, snapshot);
+    expect(await index.publish(input.key, _data), isTrue);
+    expect(await index.pending(), isEmpty);
+    expect((await index.read('stored'))!.body, [1, 2, 3]);
   });
 
   test('旧登记规则升级时补齐单笔记录，保留有效大卡修订，空卡仍直接读取', () async {

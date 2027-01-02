@@ -105,7 +105,7 @@ class ArchiveDisplayIndex {
   final AppDatabase db;
 
   // Increment whenever projection, matching or presentation semantics change.
-  static const format = 9;
+  static const format = 10;
   // A wallet containing many short histories is still a large report.
   // Inspect only small envelopes. Never parse a large document in a trigger.
   static const _alwaysIndex = 8 * 1024;
@@ -303,7 +303,7 @@ class ArchiveDisplayIndex {
         SELECT $columns FROM archive_display_index v
         JOIN saved_cards s ON s.id=v.card_id
         WHERE v.card_id=? AND ${revision == null ? '' : 'v.revision=? AND '}$_eligible
-          ${detail ? _seatCompatible : ''}
+          ${detail ? _detailCompatible : ''}
         ''',
     [Variable(id), if (revision != null) Variable(revision)],
   );
@@ -313,13 +313,16 @@ class ArchiveDisplayIndex {
     return row?.readNullable<String>('header');
   }
 
-  // Previously stored tickets omitted the seat. Only a pre-v9 detail with
-  // this line in the original document needs a fresh fare projection. A
-  // text hit never establishes the seat, and no payload is sent to Dart.
-  static const _seatCompatible = '''
-    AND CASE WHEN v.format>=9 THEN 1 ELSE NOT EXISTS (
+  // Text only selects old details for replay. Only the journey projector
+  // can confirm a seat or a recharge between rail endpoints. Current rows
+  // and wallet headers never need to inspect the original document.
+  static const _detailCompatible = '''
+    AND CASE WHEN v.format>=$format THEN 1 ELSE NOT EXISTS (
       SELECT 1 FROM archive_documents d WHERE d.card_id=v.card_id
-        AND instr(CAST(d.payload_json AS BLOB), CAST('大兴机场线' AS BLOB))>0
+        AND (
+          (v.format<9 AND instr(CAST(d.payload_json AS BLOB), CAST('大兴机场线' AS BLOB))>0)
+          OR (v.format<10 AND instr(CAST(d.payload_json AS BLOB), CAST('充值' AS BLOB))>0)
+        )
     ) END
   ''';
 
