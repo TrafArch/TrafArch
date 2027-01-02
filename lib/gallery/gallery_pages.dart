@@ -973,6 +973,7 @@ extension _GalleryPages on _GalleryViewState {
     void openTrip() => c.showOverlay(
       GalleryOverlay.trip,
       trip: trip,
+      tripVisual: widget.anchors.tripSources[anchorId]?.visual,
       anchorId: anchorId,
       anchor: widget.anchors.boundsOf(anchorId),
       card:
@@ -1147,6 +1148,7 @@ extension _GalleryPages on _GalleryViewState {
       registry: widget.anchors,
       controller: c,
       id: anchorId,
+      trip: _usesRailOperatorVisual(trip) ? trip : null,
       child: Semantics(
         button: true,
         label: facility != null
@@ -1218,43 +1220,70 @@ extension _GalleryPages on _GalleryViewState {
     );
   }
 
-  Widget _tripTransportIcon(GalleryRecord trip) {
+  Widget _tripTransportIcon(
+    GalleryRecord trip, {
+    JourneyTransportVisual? snapshot,
+  }) {
     final rail = trip['kind'] == 'rail';
     final business = _isBusinessTicket(trip);
     final facility = trip['facility'] as TuTransitFacility?;
-    return Container(
-      width: 34,
-      height: 34,
-      decoration: BoxDecoration(
-        color: rail ? Colors.transparent : t.secondaryContainer,
-        borderRadius: BorderRadius.circular(11),
-      ),
-      child: Center(
-        child: JourneyTransportIcon(
-          scene: _specificScene(trip),
-          mode: rail ? TripModeFilter.rail : TripModeFilter.bus,
-          cityLabel: trip['city'] as String? ?? '',
-          isCrossCity: trip['isCrossCity'] == true,
-          size: 23,
-          logoFilter: business
-              ? const ColorFilter.mode(_BusinessInk.gold, BlendMode.srcIn)
-              : null,
-          fallbackIcon: rail
-              ? Icons.train_outlined
-              : switch (facility) {
-                  TuTransitFacility.yangtzeCableway => Icons.tram_outlined,
-                  TuTransitFacility.kaixuanRoadElevator =>
-                    Icons.elevator_outlined,
-                  TuTransitFacility.crownEscalator => Icons.escalator_outlined,
-                  null => Icons.directions_bus_outlined,
-                },
-          fallbackColor: business
-              ? _BusinessInk.gold
-              : rail
-              ? t.text
-              : t.onSecondaryContainer,
+    Widget badge(BuildContext context, JourneyTransportVisual? visual) {
+      final dual = (visual?.operators.length ?? 0) > 1;
+      final narrow = dual && MediaQuery.sizeOf(context).width < 360;
+      final size = narrow ? 20.0 : 23.0;
+      final gap = narrow ? 3.0 : 4.0;
+      return Container(
+        width: dual ? size * 2 + gap : 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: rail ? Colors.transparent : t.secondaryContainer,
+          borderRadius: BorderRadius.circular(11),
         ),
-      ),
+        child: Center(
+          child: JourneyTransportIcon(
+            scene: _specificScene(trip),
+            mode: rail ? TripModeFilter.rail : TripModeFilter.bus,
+            cityLabel: trip['city'] as String? ?? '',
+            isCrossCity: trip['isCrossCity'] == true,
+            size: size,
+            operatorGap: gap,
+            visual: visual,
+            logoFilter: business
+                ? const ColorFilter.mode(_BusinessInk.gold, BlendMode.srcIn)
+                : null,
+            fallbackIcon: rail
+                ? Icons.train_outlined
+                : switch (facility) {
+                    TuTransitFacility.yangtzeCableway => Icons.tram_outlined,
+                    TuTransitFacility.kaixuanRoadElevator =>
+                      Icons.elevator_outlined,
+                    TuTransitFacility.crownEscalator =>
+                      Icons.escalator_outlined,
+                    null => Icons.directions_bus_outlined,
+                  },
+            fallbackColor: business
+                ? _BusinessInk.gold
+                : rail
+                ? t.text
+                : t.onSecondaryContainer,
+          ),
+        ),
+      );
+    }
+
+    if (!_usesRailOperatorVisual(trip)) return badge(context, null);
+    return Builder(
+      builder: (context) {
+        final visual = snapshot ?? _GalleryTripVisualScope.maybeOf(context);
+        if (visual != null) return badge(context, visual);
+        // A direct open (e.g. an annual milestone) need not have an original
+        // ticket to supply the snapshot.
+        return ValueListenableBuilder<DownloadedVisualPack?>(
+          valueListenable: downloadedVisualSnapshot,
+          builder: (context, pack, _) =>
+              badge(context, _tripVisual(trip, pack)),
+        );
+      },
     );
   }
 

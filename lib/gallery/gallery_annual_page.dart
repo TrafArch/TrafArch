@@ -824,6 +824,7 @@ extension _GalleryAnnualPage on _GalleryViewState {
           onTap: () => c.showOverlay(
             GalleryOverlay.trip,
             trip: trip,
+            tripVisual: _snapshotTripVisual(trip),
             card: card,
             anchorId: anchorId,
             anchor: widget.anchors.boundsOf(anchorId),

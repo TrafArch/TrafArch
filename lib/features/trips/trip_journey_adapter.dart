@@ -1,6 +1,7 @@
 import '../../shared/card_clock.dart';
 import '../../protocols/transit/tunion/tunion_models.dart';
 import '../transit_analysis/src/journey_links.dart';
+import '../reference_data/domain/rail_visual_evidence.dart';
 import '../reference_data/domain/station_codes.dart';
 import '../transit_analysis/tunion_analysis_models.dart';
 import '../transit_analysis/tunion_record_context.dart';
@@ -28,6 +29,7 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
   String? cityLabel;
   String? locationCityCode;
   String? locationCityLabel;
+  JourneyRailVisualEndpoint? railVisual;
   String? decodedBusLine;
   String? balanceAfterText;
   int? confirmedBalanceFen;
@@ -105,6 +107,12 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
       } else {
         final match = display.cycleStation(record);
         locationCityCode = match.resolvedCityCode;
+        if (mode == TripModeFilter.rail) {
+          railVisual = confirmedTuRailVisualEndpoint(
+            match,
+            sourceCityCode: cycleAcquirerCity(record),
+          );
+        }
         station =
             journeyIdentifier(match.stationName) ??
             (record.appTypeCode == 0x0A
@@ -126,6 +134,10 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
           lineValue: side.railLine,
         );
         locationCityCode = match.resolvedCityCode;
+        railVisual = confirmedTuRailVisualEndpoint(
+          match,
+          sourceCityCode: cityCode,
+        );
         station =
             journeyIdentifier(match.stationName) ??
             journeyIdentifier(
@@ -148,6 +160,7 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
       if (time == null || staleExit) {
         role = JourneyEventRole.unknown;
         recordId = null;
+        railVisual = null;
       } else {
         role = side.isEntry ? JourneyEventRole.entry : JourneyEventRole.exit;
         isSeatConsume =
@@ -182,6 +195,7 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
       timeText: time == null ? null : cardClockText(time),
       locationCityCode: locationCityCode,
       locationCityLabel: locationCityLabel,
+      railVisual: railVisual,
     ),
     scopeKey: 'live:TU:${display.currency.code}',
     sourceIds: const {'live'},

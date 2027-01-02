@@ -181,7 +181,7 @@ extension _GalleryTripDetail on _GalleryViewState {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (ride)
-            _tripTransportIcon(trip)
+            _tripTransportIcon(trip, snapshot: _entry.tripVisual)
           else
             Padding(
               padding: const EdgeInsets.all(5),

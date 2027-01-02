@@ -1,6 +1,7 @@
 import '../../protocols/bytes.dart' show formatHexByte;
 import '../../protocols/transit/city_union/city_union_models.dart';
 import '../reference_data/data/city_union_lookup_rules.dart';
+import '../reference_data/domain/rail_visual_evidence.dart';
 import '../reference_data/domain/reference_match.dart';
 import '../transit_analysis/cu_transaction_analysis.dart';
 import '../transit_analysis/transaction_scene.dart';
@@ -186,6 +187,16 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
                   (location == null ? transaction.locationLabel : null),
         time: civil,
         timeText: transaction.timeLabel,
+        railVisual:
+            mode == TripModeFilter.rail &&
+                transaction.location.status == ReferenceMatchStatus.matched &&
+                location?.system == 'cu'
+            ? journeyRailVisualEndpoint(
+                protocol: 'CU',
+                cityCode: transaction.regionCode,
+                lineCode: location?.lineCode,
+              )
+            : null,
       ),
       amountText: amountText,
     ),

@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart'
     show LicenseEntry, LicenseParagraph, Uint8List;
 import 'package:flutter/material.dart';
 
+import '../features/trips/journey_transport_icon.dart'
+    show JourneyTransportVisual;
 import '../shared/domain/tft_balance_source.dart';
 import 'annual_letter.dart';
 import 'gallery_data.dart';
@@ -138,6 +140,7 @@ class GalleryRouteEntry {
     this.qrView = 'inspect',
     this.overlay,
     this.trip,
+    this.tripVisual,
     this.knowledge,
     this.annualFilter,
     this.license,
@@ -153,6 +156,7 @@ class GalleryRouteEntry {
   final String qrView;
   final GalleryOverlay? overlay;
   final GalleryRecord? trip;
+  final JourneyTransportVisual? tripVisual;
   final GalleryKnowledgeSelection? knowledge;
   final AnnualTripFilter? annualFilter;
   final LicenseEntry? license;
@@ -228,6 +232,7 @@ class GalleryController extends ChangeNotifier {
   int _routeSerial = 0;
   Rect? _overlayAnchor;
   String? _overlayAnchorId;
+  JourneyTransportVisual? _overlayTripVisual;
   GalleryOverlay? overlay;
   GalleryReadState readState = GalleryReadState.unread;
   bool hasRead = false;
@@ -427,6 +432,9 @@ class GalleryController extends ChangeNotifier {
             qrView: d.qrView,
             overlay: d.overlay,
             trip: selectedTrip == null ? null : Map.unmodifiable(selectedTrip!),
+            tripVisual: d.overlay == GalleryOverlay.trip
+                ? _overlayTripVisual
+                : null,
             license: d.overlay == GalleryOverlay.licenseDetail
                 ? selectedLicense
                 : null,
@@ -536,6 +544,7 @@ class GalleryController extends ChangeNotifier {
     expanded.clear();
     logs.clear();
     selectedTrip = null;
+    _overlayTripVisual = null;
     selectedLicense = null;
     licenseParagraphs.clear();
     _removedCards.clear();
@@ -680,6 +689,7 @@ class GalleryController extends ChangeNotifier {
     GalleryOverlay value, {
     GalleryCard? card,
     GalleryRecord? trip,
+    JourneyTransportVisual? tripVisual,
     Rect? anchor,
     String? anchorId,
   }) {
@@ -688,6 +698,7 @@ class GalleryController extends ChangeNotifier {
     overlay = value;
     _overlayAnchor = anchor;
     _overlayAnchorId = anchorId;
+    _overlayTripVisual = tripVisual;
     record('打开 ${value.name}');
     notifyListeners();
   }

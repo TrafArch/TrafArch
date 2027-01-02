@@ -2,6 +2,50 @@ part of 'gallery_app.dart';
 
 const _tripDetailGutter = 18.0;
 
+bool _usesRailOperatorVisual(GalleryRecord trip) =>
+    trip['kind'] == 'rail' && !_isBusinessTicket(trip);
+
+JourneyTransportVisual _tripVisual(
+  GalleryRecord trip,
+  DownloadedVisualPack? pack,
+) {
+  if (pack == null) unawaited(loadDownloadedVisualPack());
+  final endpoints = trip['railVisualEndpoints'];
+  return JourneyTransportVisual.resolve(
+    pack: pack,
+    // Gallery freezes dynamic list containers when it snapshots route data.
+    // Keep the order and accept only the confirmed record shape at the boundary.
+    endpoints: endpoints is Iterable<Object?>
+        ? endpoints.whereType<JourneyRailVisualEndpoint>()
+        : const [],
+    cityLabel: trip['city'] as String?,
+    isCrossCity: trip['isCrossCity'] == true,
+    explicitLinesOnly:
+        trip['scene'] != null &&
+        trip['scene'] != TransactionScene.metro.name &&
+        trip['scene'] != TransactionScene.bus.name,
+  );
+}
+
+JourneyTransportVisual? _snapshotTripVisual(GalleryRecord trip) =>
+    _usesRailOperatorVisual(trip)
+    ? _tripVisual(trip, downloadedVisualSnapshot.value)
+    : null;
+
+class _GalleryTripVisualScope extends InheritedWidget {
+  const _GalleryTripVisualScope({required this.visual, required super.child});
+
+  final JourneyTransportVisual visual;
+
+  static JourneyTransportVisual? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_GalleryTripVisualScope>()
+      ?.visual;
+
+  @override
+  bool updateShouldNotify(_GalleryTripVisualScope oldWidget) =>
+      !identical(visual, oldWidget.visual);
+}
+
 /// PopupRoutes cannot participate in Hero flights. Retain the ticket's layout
 /// and source widget while the popup paints its own shared summary.
 class _GalleryTripSource extends StatefulWidget {
@@ -11,12 +55,14 @@ class _GalleryTripSource extends StatefulWidget {
     required this.controller,
     required this.id,
     required this.child,
+    this.trip,
     this.business = false,
   });
   final _GalleryAnchorRegistry registry;
   final GalleryController controller;
   final String id;
   final Widget child;
+  final GalleryRecord? trip;
   final bool business;
 
   @override
@@ -24,6 +70,8 @@ class _GalleryTripSource extends StatefulWidget {
 }
 
 class _GalleryTripSourceState extends State<_GalleryTripSource> {
+  JourneyTransportVisual? visual;
+
   @override
   void initState() {
     super.initState();
@@ -78,13 +126,34 @@ class _GalleryTripSourceState extends State<_GalleryTripSource> {
                   (entry) =>
                       entry.anchorId == widget.id && entry.anchor != null,
                 ));
+        final trip = widget.trip;
+        final ticket = trip == null
+            ? child!
+            : ValueListenableBuilder<DownloadedVisualPack?>(
+                valueListenable: downloadedVisualSnapshot,
+                child: child,
+                builder: (context, pack, child) {
+                  final route = widget.registry.tripFlights[widget.id]?._route;
+                  final pinned =
+                      route?.configuration.entry.tripVisual ??
+                      widget.controller.navigationStack
+                          .where((entry) => entry.anchorId == widget.id)
+                          .firstOrNull
+                          ?.tripVisual;
+                  visual = pinned ?? _tripVisual(trip, pack);
+                  return _GalleryTripVisualScope(
+                    visual: visual!,
+                    child: child!,
+                  );
+                },
+              );
         return ExcludeSemantics(
           excluding: hidden,
           child: ExcludeFocus(
             excluding: hidden,
             child: IgnorePointer(
               ignoring: hidden,
-              child: Opacity(opacity: hidden ? 0 : 1, child: child),
+              child: Opacity(opacity: hidden ? 0 : 1, child: ticket),
             ),
           ),
         );
@@ -128,7 +197,13 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
     _flight = (registry, id);
     final source = registry.tripSources[id]?.widget;
     final previous = registry.tripFlights[id];
-    _snapshot = source?.child ?? previous?._snapshot;
+    final child = source?.child;
+    final visual = route.configuration.entry.tripVisual;
+    _snapshot = child == null
+        ? previous?._snapshot
+        : visual == null
+        ? child
+        : _GalleryTripVisualScope(visual: visual, child: child);
     // Annual milestones can open a business trip from a plain list row.
     // Only a real ticket at both ends can take the shared ticket path.
     final trip = route.configuration.entry.trip;

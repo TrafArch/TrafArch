@@ -14,6 +14,15 @@ enum ReferenceUpdateStream {
   final String wireName;
 }
 
+enum ReferenceGatewayVersion {
+  v1(1),
+  v2(2);
+
+  const ReferenceGatewayVersion(this.schemaVersion);
+
+  final int schemaVersion;
+}
+
 /// A single owner can stop all pending GETs when a round ends. A retried
 /// manifest may lead to a blob, so count actual requests at the transport.
 class ReferenceRequestScope {
@@ -83,17 +92,30 @@ class ReferenceGatewayClient {
     this.scope,
     this.timeout = const Duration(seconds: 30),
     this.stream = ReferenceUpdateStream.visuals,
+    this.version = ReferenceGatewayVersion.v1,
   }) : _origin = _validateOrigin(origin),
-       _clientFactory = clientFactory ?? HttpClient.new;
+       _clientFactory = clientFactory ?? HttpClient.new {
+    if (version == ReferenceGatewayVersion.v2 &&
+        stream != ReferenceUpdateStream.visuals) {
+      throw ArgumentError('Reference V2 is only available for visuals.');
+    }
+  }
 
   final Uri _origin;
   final HttpClient Function() _clientFactory;
   final Duration timeout;
   final ReferenceRequestScope? scope;
   final ReferenceUpdateStream stream;
+  final ReferenceGatewayVersion version;
+
+  String get _streamPath =>
+      '/reference/v${version.schemaVersion}/${stream.wireName}';
+
+  /// The signed manifest must name exactly this same-origin path.
+  String blobPath(String sha256) => '$_streamPath/blobs/$sha256.sqlite.gz';
 
   Future<Map<String, dynamic>> fetchManifest() => _get(
-    '${stream.wireName}/manifest.json',
+    '$_streamPath/manifest.json',
     maxBytes: 64 * 1024,
     accept: 'application/json',
     decode: (bytes) {
@@ -107,7 +129,7 @@ class ReferenceGatewayClient {
   Future<Uint8List> fetchBlob(String sha256) {
     _validateDigest(sha256);
     return _get(
-      '${stream.wireName}/blobs/$sha256.sqlite.gz',
+      blobPath(sha256),
       maxBytes: stream.maxGzipBytes,
       accept: 'application/gzip, application/octet-stream',
       decode: (bytes) => bytes,
@@ -149,7 +171,7 @@ class ReferenceGatewayClient {
       Future<Uint8List> read() async {
         final request = await transport.openUrl(
           'GET',
-          _origin.replace(path: '/reference/v1/$path'),
+          _origin.replace(path: path),
         );
         // A pending open can finish even after the timeout closed its client.
         if (stopped()) {

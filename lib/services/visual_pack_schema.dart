@@ -11,23 +11,54 @@ const _columns = {
   'palette_swatch': 'city_id line_id usage theme icon_label ordinal hex',
 };
 
+const _operatorColumns = {
+  'operator_icon': 'operator_id operator_name sha256',
+  'city_operator_mapping': 'city_code operator_id',
+  'line_operator_mapping': 'city_code line_code operator_id',
+  'line_operator_alias': 'city_code protocol source_line_code line_code',
+};
+
+const _operatorPrimaryKeys = {
+  'operator_icon': 'operator_id',
+  'city_operator_mapping': 'city_code',
+  'line_operator_mapping': 'city_code line_code',
+  'line_operator_alias': 'city_code protocol source_line_code',
+};
+
 const _foreignKeys = {
   'visual_pack_file': {'svg_blob:sha256:sha256'},
   'svg_asset': {'svg_blob:sha256:sha256'},
   'system_icon': {'svg_asset:source:source', 'svg_asset:path:path'},
   'palette_line': {'palette_city:city_id:id'},
   'palette_swatch': {'palette_line:city_id:city_id', 'palette_line:line_id:id'},
+  'operator_icon': {'svg_blob:sha256:sha256'},
+  'city_operator_mapping': {'operator_icon:operator_id:operator_id'},
+  'line_operator_mapping': {'operator_icon:operator_id:operator_id'},
+  'line_operator_alias': {
+    'line_operator_mapping:city_code:city_code',
+    'line_operator_mapping:line_code:line_code',
+  },
 };
 
 Never _invalid(String field) =>
     throw FormatException('Invalid visual pack: $field');
 
-DownloadedVisualPack _readPack(File file, int revision, String digest) {
+DownloadedVisualPack _readPack(
+  File file,
+  int revision,
+  String digest,
+  int schemaVersion,
+) {
   final db = openPackDatabase(file);
   try {
-    if (db.select('PRAGMA user_version').single.values.single != 1) {
+    if (db.select('PRAGMA user_version').single.values.single !=
+            schemaVersion ||
+        (schemaVersion != 1 && schemaVersion != 2)) {
       _invalid('schema version');
     }
+    final columns = schemaVersion == 2
+        ? {..._columns, ..._operatorColumns}
+        : _columns;
     final schema = db.select(
       'SELECT type, name, tbl_name, sql FROM sqlite_schema',
     );
@@ -35,22 +66,28 @@ DownloadedVisualPack _readPack(File file, int revision, String digest) {
     for (final row in schema) {
       final name = row['name'];
       if (row['type'] == 'table' &&
-          _columns.containsKey(name) &&
+          columns.containsKey(name) &&
           (row['sql'] as String).toUpperCase().startsWith('CREATE TABLE ')) {
         tables.add(name as String);
       } else if (row['type'] != 'index' ||
-          !_columns.containsKey(row['tbl_name'])) {
+          !columns.containsKey(row['tbl_name'])) {
         _invalid('unexpected schema object');
       }
     }
-    if (tables.length != _columns.length) _invalid('missing tables');
+    if (tables.length != columns.length) _invalid('missing tables');
     for (final name in tables) {
-      if (db
-              .select('PRAGMA table_info($name)')
-              .map((r) => r['name'])
-              .join(' ') !=
-          _columns[name]) {
+      final info = db.select('PRAGMA table_info($name)');
+      if (info.map((r) => r['name']).join(' ') != columns[name] ||
+          (_operatorColumns.containsKey(name) &&
+              info.any((r) => (r['type'] as String).toUpperCase() != 'TEXT'))) {
         _invalid('$name columns');
+      }
+      if (_operatorPrimaryKeys[name] case final String primaryKey) {
+        final keys = info.where((r) => (r['pk'] as int) != 0).toList()
+          ..sort((a, b) => (a['pk'] as int).compareTo(b['pk'] as int));
+        if (keys.map((r) => r['name']).join(' ') != primaryKey) {
+          _invalid('$name primary key');
+        }
       }
       final fkRows = db.select('PRAGMA foreign_key_list($name)');
       final fk = _foreignKeys[name] ?? const <String>{};
@@ -133,16 +170,27 @@ DownloadedVisualPack _readPack(File file, int revision, String digest) {
       system[city] = data;
       mappedAssets.add(path);
     }
+    final (:cityIcons, :lineIcons, :aliases) = schemaVersion == 2
+        ? _operatorRows(db, blob)
+        : (
+            cityIcons: const <String, VisualOperatorIcon>{},
+            lineIcons: const <(String, String), VisualOperatorIcon>{},
+            aliases: const <(String, String, String), VisualOperatorIcon>{},
+          );
     if (used.length != blobs.length || mappedAssets.length != assets.length) {
       _invalid('unused SVGs');
     }
     return DownloadedVisualPack._(
       revision,
+      schemaVersion,
       digest,
       _frozenMap(metadata),
       line,
       system,
       _paletteRows(db),
+      cityIcons,
+      lineIcons,
+      aliases,
     );
   } finally {
     db.close();
@@ -153,6 +201,77 @@ final _systemPath = RegExp(r'^metro/metro_logo_[a-z0-9_]+\.svg$');
 final _cityCode = RegExp(r'^\d{4}$');
 final _fileName = RegExp(r'^[^/\\\x00]+\.svg$');
 final _color = RegExp(r'^#[0-9a-fA-F]{6}$');
+final _operatorId = RegExp(
+  r'^OP-[A-F0-9]{8}-[A-F0-9]{4}-4[A-F0-9]{3}-[89AB][A-F0-9]{3}-[A-F0-9]{12}$',
+);
+final _lineCode = RegExp(r'^[A-Z0-9]{1,32}$');
+final _zeroLineCode = RegExp(r'^0+$');
+
+String _operatorCity(Object? value) {
+  final city = _text(value);
+  if (!_cityCode.hasMatch(city)) _invalid('operator city code');
+  return city;
+}
+
+String _operatorLine(Object? value) {
+  final line = _text(value);
+  if (!_lineCode.hasMatch(line) || _zeroLineCode.hasMatch(line)) {
+    _invalid('operator line code');
+  }
+  return line;
+}
+
+({
+  Map<String, VisualOperatorIcon> cityIcons,
+  Map<(String, String), VisualOperatorIcon> lineIcons,
+  Map<(String, String, String), VisualOperatorIcon> aliases,
+})
+_operatorRows(Database db, Uint8List Function(Object?) blob) {
+  final operators = <String, VisualOperatorIcon>{};
+  for (final row in db.select('SELECT * FROM operator_icon')) {
+    final id = _text(row['operator_id']);
+    final name = _text(row['operator_name']);
+    if (!_operatorId.hasMatch(id) ||
+        name.trim().isEmpty ||
+        operators.containsKey(id)) {
+      _invalid('operator identity');
+    }
+    operators[id] = VisualOperatorIcon._(id, name, blob(row['sha256']));
+  }
+  VisualOperatorIcon icon(Object? value) =>
+      operators[_text(value)] ?? _invalid('unknown operator');
+
+  final cityIcons = <String, VisualOperatorIcon>{};
+  for (final row in db.select('SELECT * FROM city_operator_mapping')) {
+    final city = _operatorCity(row['city_code']);
+    if (cityIcons.containsKey(city)) _invalid('duplicate operator city');
+    cityIcons[city] = icon(row['operator_id']);
+  }
+  final lineIcons = <(String, String), VisualOperatorIcon>{};
+  for (final row in db.select('SELECT * FROM line_operator_mapping')) {
+    final key = (
+      _operatorCity(row['city_code']),
+      _operatorLine(row['line_code']),
+    );
+    if (lineIcons.containsKey(key)) _invalid('duplicate operator line');
+    lineIcons[key] = icon(row['operator_id']);
+  }
+  final aliases = <(String, String, String), VisualOperatorIcon>{};
+  for (final row in db.select('SELECT * FROM line_operator_alias')) {
+    final city = _operatorCity(row['city_code']);
+    final protocol = _text(row['protocol']);
+    if (protocol != 'TU' && protocol != 'CU') {
+      _invalid('operator line protocol');
+    }
+    final key = (city, protocol, _operatorLine(row['source_line_code']));
+    final icon = lineIcons[(city, _operatorLine(row['line_code']))];
+    if (aliases.containsKey(key) || icon == null) {
+      _invalid('operator line alias');
+    }
+    aliases[key] = icon;
+  }
+  return (cityIcons: cityIcons, lineIcons: lineIcons, aliases: aliases);
+}
 
 Map<String, dynamic> _object(Object? value) =>
     value is Map<String, dynamic> ? value : _invalid('JSON object');

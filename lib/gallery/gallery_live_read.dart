@@ -3865,6 +3865,28 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       ? event
       : events.where((side) => identical(side.endpoint, endpoint)).firstOrNull;
 
+  JourneyRailVisualEndpoint? railVisualFor(JourneyEndpoint? endpoint) {
+    if (endpoint == null) return null;
+    if (journey == null) return endpoint.railVisual;
+    final selected = storedEvents
+        .where((side) => identical(side.endpoint, endpoint))
+        .firstOrNull;
+    final role =
+        selected?.role ??
+        (identical(endpoint, start)
+            ? adjustment
+                  ? JourneyEventRole.fareAdjustment
+                  : JourneyEventRole.entry
+            : identical(endpoint, end)
+            ? JourneyEventRole.exit
+            : null);
+    if (role == null) return null;
+    // Archive projections can retain multiple confirmed witnesses for the
+    // same physical side. A conflicting raw key vetoes that side; a display
+    // name, POS-only wallet annotation, or the opposite end cannot fill it.
+    return journey.railVisualForRole(role);
+  }
+
   String acceptingCities() {
     final from = sideEvidence(start)?.displayCityLabel;
     final to = sideEvidence(end)?.displayCityLabel;
@@ -3940,6 +3962,11 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
         'entryLineCity': lineCity(entryLineEndpoint),
       if (kind == 'rail' || _isBrtLine(end?.line))
         'exitLineCity': lineCity(end),
+      if (kind == 'rail')
+        'railVisualEndpoints': List<JourneyRailVisualEndpoint>.unmodifiable([
+          ?railVisualFor(firstEndpoint),
+          if (!oneWay) ?railVisualFor(end),
+        ]),
       'oneWay': oneWay,
       'transferKnown': true,
     },
@@ -4195,6 +4222,7 @@ JourneyEndpoint _singleEndpoint(JourneyEvent<TripEntryInfo> event) =>
       timeText: event.endpoint.timeText ?? event.payload.timeText,
       locationCityCode: event.endpoint.locationCityCode,
       locationCityLabel: event.endpoint.locationCityLabel,
+      railVisual: event.endpoint.railVisual,
     );
 
 ({String date, String? isoDate, String? entryTime, String? exitTime})

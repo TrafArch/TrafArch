@@ -5,6 +5,7 @@ import '../../../shared/domain/remote_card_use.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../../protocols/transit/tunion/tunion_trip_matcher.dart';
 import '../../transit_analysis/tunion_record_context.dart';
+import '../../reference_data/domain/rail_visual_evidence.dart';
 import '../../reference_data/domain/tu_transit_facility.dart';
 import '../../transit_analysis/balance_interpretation.dart';
 import '../../transit_analysis/shanghai_balance_display.dart';
@@ -604,6 +605,7 @@ ArchiveJourney _journeyWithLinkedSides(
       ),
   };
   final extra = <JourneyEvent<ArchiveJourneyEntry>>[];
+  final visualWitnesses = <JourneyEventRole, Set<JourneyRailVisualEndpoint>>{};
   for (final event in journey.events) {
     for (final witness in linked[event.payload] ?? const <_ArchiveEvent>[]) {
       if (witness.record.kind == ArchiveRecordKind.transaction) continue;
@@ -616,7 +618,12 @@ ArchiveJourney _journeyWithLinkedSides(
         presented.info.rawHex,
         presented.info.timeText,
       );
-      if (!seen.add(key)) continue;
+      if (!seen.add(key)) {
+        if (candidate.endpoint.railVisual case final visual?) {
+          visualWitnesses.putIfAbsent(candidate.role, () => {}).add(visual);
+        }
+        continue;
+      }
       _retainObservation(observations, presented, witness);
       extra.add(candidate.withPayload(presented));
     }
@@ -642,7 +649,8 @@ ArchiveJourney _journeyWithLinkedSides(
   );
   if (identical(events, journey.events) &&
       identical(start, journey.start) &&
-      identical(end, journey.end)) {
+      identical(end, journey.end) &&
+      visualWitnesses.isEmpty) {
     return journey;
   }
   return JourneyPresentation(
@@ -657,6 +665,10 @@ ArchiveJourney _journeyWithLinkedSides(
     fareAdjustmentAmountText: journey.fareAdjustmentAmountText,
     balanceAfterText: journey.balanceAfterText,
     seatLabel: journey.seatLabel,
+    additionalRailVisualWitnesses: Map.unmodifiable({
+      for (final entry in visualWitnesses.entries)
+        entry.key: Set<JourneyRailVisualEndpoint>.unmodifiable(entry.value),
+    }),
   );
 }
 
@@ -1761,6 +1773,13 @@ class _ArchiveEvent {
         locationCityLabel: locationCity == null
             ? null
             : journeyCityLabel(capturedDisplay('locationCityName')),
+        railVisual: mode != TripModeFilter.rail || staleExit
+            ? null
+            : journeyRailVisualEndpoint(
+                protocol: 'TU',
+                cityCode: capturedDisplay('railVisualCityCode'),
+                lineCode: capturedDisplay('railVisualLineCode'),
+              ),
       ),
       scopeKey: _archiveScope(record, clock.scope),
       sourceIds: {

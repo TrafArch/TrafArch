@@ -83,9 +83,13 @@ void main() {
     expect(updates.pendingAutomaticReport, isNull);
   });
 
-  for (final stream in ReferenceUpdateStream.values) {
+  for (final (stream, version) in [
+    for (final stream in ReferenceUpdateStream.values)
+      (stream, ReferenceGatewayVersion.v1),
+    (ReferenceUpdateStream.visuals, ReferenceGatewayVersion.v2),
+  ]) {
     final path = stream == ReferenceUpdateStream.busTu ? 'bus-tu' : stream.name;
-    test('uses only anonymous GETs for $path', () async {
+    test('uses only anonymous GETs for ${version.name}/$path', () async {
       final requests = <_Transport>[];
       final replies = <Object>[
         {'version': 1},
@@ -94,6 +98,7 @@ void main() {
       final gateway = ReferenceGatewayClient(
         origin: origin,
         stream: stream,
+        version: version,
         clientFactory: () {
           final reply = replies[requests.length];
           final client = _Transport(
@@ -111,8 +116,8 @@ void main() {
 
       expect(requests.map((request) => request.method), ['GET', 'GET']);
       expect(requests.map((request) => request.uri.toString()), [
-        '$origin/reference/v1/$path/manifest.json',
-        '$origin/reference/v1/$path/blobs/$digest.sqlite.gz',
+        '$origin/reference/${version.name}/$path/manifest.json',
+        '$origin/reference/${version.name}/$path/blobs/$digest.sqlite.gz',
       ]);
       expect(requests[0].request.headers.values, {
         HttpHeaders.acceptHeader: 'application/json',
@@ -131,6 +136,37 @@ void main() {
       );
     });
   }
+
+  test('production reference URLs use V2 only for the visual stream', () async {
+    for (final stream in ReferenceUpdateStream.values) {
+      final requests = <_Transport>[];
+      final updater = VisualUpdateService.production(
+        stream: stream,
+        readActiveRevision: () async => (revision: 0, sha256: null),
+        activate: ({
+          required revision,
+          required sha256,
+          required sqliteBytes,
+        }) => throw StateError('unexpected activation'),
+      );
+      await expectLater(
+        HttpOverrides.runZoned(
+          updater.update,
+          createHttpClient: (_) {
+            final transport = _Transport(_Response(404, []));
+            requests.add(transport);
+            return transport;
+          },
+        ),
+        throwsA(isA<VisualUpdateException>()),
+      );
+      final version = stream == ReferenceUpdateStream.visuals ? 'v2' : 'v1';
+      expect(
+        requests.single.uri.path,
+        '/reference/$version/${stream.wireName}/manifest.json',
+      );
+    }
+  });
 
   test(
     'rejects redirects, redacts response text, and closes connections',

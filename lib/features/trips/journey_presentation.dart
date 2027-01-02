@@ -1,3 +1,4 @@
+import '../reference_data/domain/rail_visual_evidence.dart';
 import 'trip_filters.dart';
 
 /// A role established by record evidence, never by a zero or positive amount.
@@ -115,6 +116,7 @@ class JourneyEndpoint {
     this.timeText,
     this.locationCityCode,
     this.locationCityLabel,
+    this.railVisual,
   });
 
   final String? line;
@@ -124,6 +126,7 @@ class JourneyEndpoint {
   /// a claim about a station's physical administrative boundary.
   final String? locationCityCode;
   final String? locationCityLabel;
+  final JourneyRailVisualEndpoint? railVisual;
 
   /// A coordinate in the event's captured display clock. Archive adapters may
   /// use a UTC DateTime container for unverified civil-time arithmetic; this
@@ -273,6 +276,7 @@ class JourneyPresentation<T> {
     this.fareAdjustmentAmountText,
     this.balanceAfterText,
     this.seatLabel,
+    this.additionalRailVisualWitnesses = const {},
   });
 
   final List<JourneyEvent<T>> events;
@@ -286,6 +290,18 @@ class JourneyPresentation<T> {
   final String? fareAdjustmentAmountText;
   final String? balanceAfterText;
   final String? seatLabel;
+
+  /// Linked witnesses whose display rows were deduplicated. Their raw rail
+  /// reference keys can still veto a choice made from other captures.
+  final Map<JourneyEventRole, Set<JourneyRailVisualEndpoint>>
+  additionalRailVisualWitnesses;
+
+  JourneyRailVisualEndpoint? railVisualForRole(JourneyEventRole role) =>
+      agreedRailVisualEndpoint([
+        ...?additionalRailVisualWitnesses[role],
+        for (final event in events)
+          if (event.role == role) event.endpoint.railVisual,
+      ]);
 
   /// A correction point is known, but the actual entry place/time is not.
   bool get startsWithFareAdjustment =>

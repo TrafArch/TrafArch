@@ -67,12 +67,18 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
     ReferenceDataController data,
   ) => ReferenceUpdateCoordinator.scoped(
     (stream, scope) {
-      final (readIdentity, activate) = switch (stream) {
+      final (readIdentity, ActivateVisualRevision activate) = switch (stream) {
         ReferenceUpdateStream.tu => _stationStorage(data, 'TU'),
         ReferenceUpdateStream.cu => _stationStorage(data, 'CU'),
         ReferenceUpdateStream.visuals => (
           activeDownloadedVisualIdentity,
-          installDownloadedVisualPack,
+          ({required revision, required sha256, required sqliteBytes}) =>
+              installDownloadedVisualPack(
+                schemaVersion: 2,
+                revision: revision,
+                sha256: sha256,
+                sqliteBytes: sqliteBytes,
+              ),
         ),
         ReferenceUpdateStream.busTu => (
           activeDownloadedBusTuIdentity,
@@ -83,8 +89,9 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
         stream: stream,
         scope: scope,
         readActiveRevision: readIdentity,
-        readCachedRevision: () =>
-            _readProductionCache(data, stream, verifyFile: true),
+        readCachedRevision: stream == ReferenceUpdateStream.visuals
+            ? cachedDownloadedVisualUpdateRevision
+            : () => _readProductionCache(data, stream, verifyFile: true),
         activate: ({required revision, required sha256, required sqliteBytes}) {
           if (data.disposed) throw StateError('Reference data disposed');
           return activate(

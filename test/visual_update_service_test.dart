@@ -71,6 +71,8 @@ void main() {
 
   Future<void> issue({
     int sequence = 42,
+    int? schemaVersion,
+    int version = 1,
     String? kind,
     String? path,
     String? sqliteSha,
@@ -88,13 +90,13 @@ void main() {
     final payload = utf8.encode(
       ' ${jsonEncode({
         'kind': kind ?? 'trafarch.$name',
-        'version': 1,
+        'version': version,
         'sequence': sequence,
         'publishedAt': '2026-12-18T00:00:00.000Z',
-        'schemaVersion': 1,
+        'schemaVersion': schemaVersion ?? gateway.version.schemaVersion,
         'contentVersion': digest,
         'sqlite': {'sha256': digest, 'bytes': sqliteSize ?? sqlite.length},
-        'gzip': {'sha256': gzipDigest, 'bytes': gzipSize ?? gzipBytes.length, 'path': path ?? '/reference/v1/$name/blobs/$gzipDigest.sqlite.gz'},
+        'gzip': {'sha256': gzipDigest, 'bytes': gzipSize ?? gzipBytes.length, 'path': path ?? gateway.blobPath(gzipDigest)},
         'releaseNotes': ?releaseNotes,
       })}\n',
     );
@@ -176,6 +178,36 @@ void main() {
 
   Matcher failure(VisualUpdateFailure reason) => throwsA(
     isA<VisualUpdateException>().having((e) => e.failure, 'reason', reason),
+  );
+
+  test(
+    'V2 verifies manifest version 1, schema 2 and only its own blob path',
+    () async {
+      gateway = _Gateway(
+        ReferenceUpdateStream.visuals,
+        version: ReferenceGatewayVersion.v2,
+      )..blob = Uint8List.fromList(gzipBytes);
+      for (final buildManifest in <Future<void> Function()>[
+        () => issue(schemaVersion: 1),
+        () => issue(version: 2),
+        () => issue(path: '/reference/v1/visuals/blobs/$gzipDigest.sqlite.gz'),
+        () => issue(wrongSignature: true),
+      ]) {
+        gateway.calls.clear();
+        await buildManifest();
+        await expectLater(
+          service().update(),
+          failure(VisualUpdateFailure.invalidManifest),
+        );
+        expect(gateway.calls, ['manifest']);
+        expect(activated, isEmpty);
+      }
+      gateway.calls.clear();
+      await issue(sequence: 1);
+      expect(await service().update(), VisualUpdateResult.updated);
+      expect(gateway.calls, ['manifest', 'blob:$gzipDigest']);
+      expect(activated.single, sqlite);
+    },
   );
 
   test('资料包返回 503 后复用已验签清单，只重新取包并启用一次', () async {
@@ -560,7 +592,7 @@ String _base64url(List<int> bytes) =>
     base64UrlEncode(bytes).replaceAll('=', '');
 
 class _Gateway extends ReferenceGatewayClient {
-  _Gateway(ReferenceUpdateStream stream, {super.scope})
+  _Gateway(ReferenceUpdateStream stream, {super.scope, super.version})
     : super(origin: Uri.https('gateway.example'), stream: stream);
 
   late Uint8List blob;

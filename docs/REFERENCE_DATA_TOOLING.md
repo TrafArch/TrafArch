@@ -6,12 +6,32 @@
 
 这些资料的来源整理、制备、清单签发和发布在独立的私有环境进行。请保留发布流程要求的库名、表名、原码、业务记录和前后 SHA-256 对账。不要把输入库、发布文件、清单、线路素材或导出的快照复制到应用仓库。构建 Flutter、配置 Gradle 和同步 CNB 项目问答均无需准备这些文件。
 
+## 视觉资料 V2
+
+新 App 只从 `/reference/v2/visuals/manifest.json` 检查视觉资料。签名清单保留 `kind: trafarch.visuals` 和 `version: 1`，`schemaVersion` 为 `2`；其 `gzip.path` 必须是同源 `/reference/v2/visuals/blobs/{sha256}.sqlite.gz`。验签、大小限制及压缩包和 SQLite 的 SHA-256 校验与 V1 相同。TU、CU 和 TU 公交仍检查各自的 V1 通道。
+
+V2 SQLite 的 `PRAGMA user_version` 为 `2`，原 `visual_pack` 行（`version=1`、`metadata.format=1`）及旧表保持兼容。V2 附加下列文本表，引用必须完整：
+
+| 表 | 字段与约束 |
+|---|---|
+| `operator_icon` | `operator_id`（主键，`OP-` 加大写 UUID v4）、`operator_name`、`sha256`（引用 `svg_blob`） |
+| `city_operator_mapping` | `city_code`（主键）、`operator_id`（引用 `operator_icon`） |
+| `line_operator_mapping` | `city_code`、`line_code`（联合主键）、`operator_id`（引用 `operator_icon`）；只登记已启用的线路覆盖 |
+| `line_operator_alias` | `city_code`、`protocol`（`TU` / `CU`）、`source_line_code`（前三列联合主键）、`line_code`；`(city_code, line_code)` 引用已启用的线路覆盖 |
+
+城市键是四位十进制 TU 视觉代码；CU 只按已登记的 `palette.cuToTu` 转换。线路代码使用 1–32 个 ASCII 大写字母或数字，排除全零并保留前导零。应用只从独立确认的端点读取这些键：原线路码按其协议从别名表精确查找，不直接以同形的原码查标准线路键。允许使用城市默认的场景在未命中线路覆盖时查城市映射；需要精确线路覆盖的场景不查城市默认。
+
+V2 使用独立的 `visual-packs-v2` 目录和防回滚序号，不与保留的 `visual-packs-v1` 比较，不改写 V1 的激活记录。新版本首次离线或 V2 更新未通过时可继续显示原有 V1 资料；冷启动时不可用的 V2 不阻止读取有效的 V1，也不清除 V2 的防回滚记录。
+
+发放新版 App 前须先在资料服务启用并核验 V2 清单与资料包；运营方尚未登记时可先发包含原视觉资料、运营方表为空的 V2 包。V2 返回 404 或校验失败都不会触发 V1 网络下载；本机无有效缓存时仍可读卡，但图标使用通用样式。继续保留 V1 通道给旧 App。
+
 ## 验证更新与查询
 
 在仓库根目录运行以下测试。它们在测试进程内生成最小样例，使用临时目录模拟下载与重启，不访问生产资料源。
 
 ```sh
 flutter test test/reference_update_coordinator_test.dart test/downloaded_visual_pack_test.dart test/downloaded_bus_tu_test.dart
+flutter test test/visual_update_service_test.dart test/reference_gateway_client_test.dart
 flutter test test/reference_cache_cleanup_test.dart test/protected_reference_storage_test.dart
 flutter test test/tu_lookup_service_test.dart test/downloaded_bus_cycle_lookup_test.dart
 ```

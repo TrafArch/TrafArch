@@ -12,6 +12,7 @@ export '../../platform/attestation/reference_gateway_client.dart'
     show
         ReferenceGatewayException,
         ReferenceGatewayIssue,
+        ReferenceGatewayVersion,
         ReferenceRequestScope,
         ReferenceUpdateStream;
 
@@ -124,6 +125,9 @@ class VisualUpdateService {
     gateway: ReferenceGatewayClient(
       origin: Uri.https('api.trafarch.top'),
       stream: stream,
+      version: stream == ReferenceUpdateStream.visuals
+          ? ReferenceGatewayVersion.v2
+          : ReferenceGatewayVersion.v1,
       scope: scope,
     ),
     trustedSpkiBase64: const String.fromEnvironment(
@@ -161,7 +165,7 @@ class VisualUpdateService {
     );
     final manifest = await _stage(
       VisualUpdateFailure.invalidManifest,
-      () => _verifyManifest(envelope, _trustedKeys, _gateway.stream),
+      () => _verifyManifest(envelope, _trustedKeys, _gateway),
     );
     return _applyVerified(manifest);
   }
@@ -293,7 +297,7 @@ final _encodedPattern = RegExp(r'^[A-Za-z0-9_-]+$');
 Future<_Manifest> _verifyManifest(
   Map<String, dynamic> envelope,
   Map<String, SimplePublicKey> keys,
-  ReferenceUpdateStream stream,
+  ReferenceGatewayClient gateway,
 ) async {
   final key = keys[envelope['keyId']];
   if (envelope['algorithm'] != 'Ed25519' || key == null) {
@@ -309,12 +313,13 @@ Future<_Manifest> _verifyManifest(
     throw const FormatException('Invalid manifest signature.');
   }
   final json = jsonDecode(utf8.decode(payload));
+  final stream = gateway.stream;
   if (json is! Map<String, dynamic> ||
       json['kind'] != 'trafarch.${stream.wireName}' ||
       json['version'] is! int ||
       json['version'] != 1 ||
       json['schemaVersion'] is! int ||
-      json['schemaVersion'] != 1) {
+      json['schemaVersion'] != gateway.version.schemaVersion) {
     throw const FormatException('Unsupported reference manifest.');
   }
   final publishedAt = json['publishedAt'];
@@ -331,8 +336,7 @@ Future<_Manifest> _verifyManifest(
   }
   final gzipDigest = _digest(gzip['sha256']);
   final sqliteDigest = _digest(sqlite['sha256']);
-  if (gzip['path'] !=
-          '/reference/v1/${stream.wireName}/blobs/$gzipDigest.sqlite.gz' ||
+  if (gzip['path'] != gateway.blobPath(gzipDigest) ||
       json['contentVersion'] != sqliteDigest) {
     throw const FormatException('Invalid reference blob metadata.');
   }

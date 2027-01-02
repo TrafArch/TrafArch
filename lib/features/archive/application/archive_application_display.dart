@@ -1,6 +1,7 @@
 import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../reference_data/data/tunion_bus_location.dart';
 import '../../reference_data/data/tunion_knowledge_base.dart';
+import '../../reference_data/domain/rail_visual_evidence.dart';
 import '../../reference_data/domain/station_codes.dart';
 import '../../reference_data/domain/tu_cycle_station_resolver.dart';
 import '../../transit_analysis/tunion_record_context.dart';
@@ -92,7 +93,13 @@ Map<String, String> captureProcessDisplay(
       appType: record.appTypeCode,
     );
   }
-  return _labels(knowledge, cityName, match, match.lineName, match.stationName);
+  final railVisual = record.isRailTransit
+      ? confirmedTuRailVisualEndpoint(match, sourceCityCode: city)
+      : null;
+  return {
+    ..._labels(knowledge, cityName, match, match.lineName, match.stationName),
+    if (railVisual != null) ..._railVisualFields(railVisual),
+  };
 }
 
 Map<String, dynamic> _endpoints(
@@ -127,14 +134,24 @@ Map<String, String> _railEndpoint(
               rawLineCode: line.toRadixString(16).toUpperCase(),
               alternateCode: line.toString(),
             ));
-  return _labels(
-    knowledge,
-    _cityName(knowledge, cityCode),
-    match,
-    lineName,
-    match.stationName,
-  );
+  return {
+    ..._labels(
+      knowledge,
+      _cityName(knowledge, cityCode),
+      match,
+      lineName,
+      match.stationName,
+    ),
+    if (confirmedTuRailVisualEndpoint(match, sourceCityCode: city)
+        case final endpoint?)
+      ..._railVisualFields(endpoint),
+  };
 }
+
+Map<String, String> _railVisualFields(JourneyRailVisualEndpoint endpoint) => {
+  'railVisualCityCode': endpoint.cityCode,
+  'railVisualLineCode': endpoint.lineCode,
+};
 
 Map<String, String> _busLabels(
   KnowledgeBase knowledge,

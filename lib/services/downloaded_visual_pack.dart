@@ -12,48 +12,168 @@ import 'downloaded_pack_files.dart';
 part 'visual_pack_schema.dart';
 
 typedef VisualPackIdentity = ({int revision, String? sha256});
-typedef _CachedRevision = ({int revision, String? sha256, bool available});
+typedef CachedVisualPackRevision = ({
+  int revision,
+  String? sha256,
+  bool available,
+});
 typedef _VisualSource = ({Directory directory, VisualPackIdentity identity});
 
 const _files = PackFiles.visual;
 
-final _store = DownloadedVisualPackStore(() async {
-  final root = await getApplicationSupportDirectory();
-  return Directory.fromUri(root.uri.resolve('visual-packs-v1/'));
-});
+final _cache = DownloadedVisualPackCache(getApplicationSupportDirectory);
 
-ValueListenable<int> get downloadedVisualChanges => _store.changes;
+ValueListenable<int> get downloadedVisualChanges => _cache.changes;
 
 /// Watching a verified snapshot does not start a disk read.
 ValueListenable<DownloadedVisualPack?> get downloadedVisualSnapshot =>
-    _store._loaded;
-Future<DownloadedVisualPack?> loadDownloadedVisualPack() => _store.load();
+    _cache.snapshot;
+Future<DownloadedVisualPack?> loadDownloadedVisualPack() => _cache.load();
+
+/// Only V2's identity can serve as the high-water mark for online updates.
 Future<VisualPackIdentity> activeDownloadedVisualIdentity() =>
-    _store.identity();
-Future<({int revision, String? sha256, bool available})>
-cachedDownloadedVisualRevision({bool verifyFile = true}) =>
-    _store.cachedRevision(verifyFile: verifyFile);
+    _cache.updateIdentity();
+Future<CachedVisualPackRevision> cachedDownloadedVisualUpdateRevision() =>
+    _cache.cachedUpdateRevision();
+
+/// Availability for presentation can come from either installed version.
+Future<CachedVisualPackRevision> cachedDownloadedVisualRevision({
+  bool verifyFile = true,
+}) => _cache.cachedRevision(verifyFile: verifyFile);
 
 /// Call only after authenticating the manifest and checking the download.
 Future<void> installDownloadedVisualPack({
+  int schemaVersion = 1,
   required int revision,
   required String sha256,
   required Uint8List sqliteBytes,
-}) => _store.install(
+}) => _cache.install(
+  schemaVersion: schemaVersion,
   revision: revision,
   sha256: sha256,
   sqliteBytes: sqliteBytes,
 );
 
+/// Keep each wire generation's cache and rollback floor independent. A new
+/// client reads its predecessor's cache, but never fetches V1 over the network.
+class DownloadedVisualPackCache {
+  DownloadedVisualPackCache(this._directory) {
+    DownloadedVisualPackStore store(int version) => DownloadedVisualPackStore(
+      () async => Directory.fromUri(
+        (await _directory()).uri.resolve('visual-packs-v$version/'),
+      ),
+      schemaVersion: version,
+    ).._loaded.addListener(_publish);
+    _v1 = store(1);
+    _v2 = store(2);
+  }
+
+  late final DownloadedVisualPackStore _v1;
+  late final DownloadedVisualPackStore _v2;
+  final Future<Directory> Function() _directory;
+  Future<DownloadedVisualPack?>? _loading;
+  final _snapshot = ValueNotifier<DownloadedVisualPack?>(null);
+  final _changes = _VisualChanges();
+
+  ValueListenable<int> get changes => _changes;
+  ValueListenable<DownloadedVisualPack?> get snapshot => _snapshot;
+
+  void _publish() {
+    final pack = _v2._loaded.value ?? _v1._loaded.value;
+    if (identical(pack, _snapshot.value)) return;
+    _snapshot.value = pack;
+    _changes.publish(pack?.revision ?? 0);
+  }
+
+  Future<DownloadedVisualPack?> load() async {
+    if (_snapshot.value case final pack?) return pack;
+    final loading = _loading;
+    if (loading != null) return loading;
+    return _loading = _load().whenComplete(() {
+      _loading = null;
+    });
+  }
+
+  Future<DownloadedVisualPack?> _load() async {
+    // The legacy and current streams share a storage root. Resolve it once
+    // per cold load, but keep retry and installation lookups independent.
+    Future<Directory>? root;
+    Future<Directory> subdirectory(int version) async => Directory.fromUri(
+      (await (root ??= Future.sync(
+        _directory,
+      ))).uri.resolve('visual-packs-v$version/'),
+    );
+    if (await _v2._load(() => subdirectory(2)) == null) {
+      await _v1._load(() => subdirectory(1));
+    }
+    return _snapshot.value;
+  }
+
+  Future<VisualPackIdentity> updateIdentity() => _v2.identity();
+  Future<CachedVisualPackRevision> cachedUpdateRevision() =>
+      _v2.cachedRevision();
+
+  Future<CachedVisualPackRevision> cachedRevision({
+    bool verifyFile = true,
+  }) async {
+    // A loaded in-memory snapshot survives transient disk errors or damaged
+    // download files. The report reflects what the app can actually display.
+    final pack = _snapshot.value;
+    if (!verifyFile && pack != null) {
+      return (revision: pack.revision, sha256: pack._sha256, available: true);
+    }
+    final v2 = await _v2
+        .cachedRevision(verifyFile: verifyFile)
+        .onError<Exception>(
+          (_, _) => (revision: 0, sha256: null, available: false),
+        );
+    if (v2.available) return v2;
+    final v1 = await _v1.cachedRevision(verifyFile: verifyFile);
+    return v1.available || v2.revision == 0 ? v1 : v2;
+  }
+
+  Future<void> install({
+    required int schemaVersion,
+    required int revision,
+    required String sha256,
+    required Uint8List sqliteBytes,
+  }) => switch (schemaVersion) {
+    1 => _v1.install(
+      revision: revision,
+      sha256: sha256,
+      sqliteBytes: sqliteBytes,
+    ),
+    2 => _v2.install(
+      revision: revision,
+      sha256: sha256,
+      sqliteBytes: sqliteBytes,
+    ),
+    _ => Future.error(const FormatException('Unsupported visual schema')),
+  };
+}
+
+// A V1 and V2 revision may have the same number but represent different packs.
+class _VisualChanges extends ChangeNotifier implements ValueListenable<int> {
+  @override
+  int get value => _value;
+  int _value = 0;
+
+  void publish(int revision) {
+    _value = revision;
+    notifyListeners();
+  }
+}
+
 class DownloadedVisualPackStore {
-  DownloadedVisualPackStore(this._directory);
+  DownloadedVisualPackStore(this._directory, {this.schemaVersion = 1});
 
   final Future<Directory> Function() _directory;
+  final int schemaVersion;
   final _changes = ValueNotifier<int>(0);
   final _loaded = ValueNotifier<DownloadedVisualPack?>(null);
   Future<DownloadedVisualPack?>? _snapshot;
   Future<_VisualSource>? _loadingSource;
-  Future<_CachedRevision>? _verification;
+  Future<CachedVisualPackRevision>? _verification;
   bool _notifyOnRecovery = false;
   Future<void> _pending = Future.value();
 
@@ -62,20 +182,20 @@ class DownloadedVisualPackStore {
   Future<VisualPackIdentity> identity() async =>
       _files.readIdentity(await _directory());
 
-  Future<({int revision, String? sha256, bool available})> cachedRevision({
-    bool verifyFile = true,
-  }) {
+  Future<CachedVisualPackRevision> cachedRevision({bool verifyFile = true}) {
     if (!verifyFile) return _cachedRevision(verifyFile: false);
     final checking = _verification;
     if (checking != null) return checking;
-    late final Future<_CachedRevision> pending;
+    late final Future<CachedVisualPackRevision> pending;
     pending = _cachedRevision(verifyFile: true).whenComplete(() {
       if (identical(_verification, pending)) _verification = null;
     });
     return _verification = pending;
   }
 
-  Future<_CachedRevision> _cachedRevision({required bool verifyFile}) async {
+  Future<CachedVisualPackRevision> _cachedRevision({
+    required bool verifyFile,
+  }) async {
     final pack = _loaded.value;
     if (pack == null) {
       // A miss is cached for rendering, never for the next update or offline
@@ -115,18 +235,20 @@ class DownloadedVisualPackStore {
     return (revision: identity.revision, sha256: digest, available: available);
   }
 
-  Future<_VisualSource> _source() async {
-    final directory = await _directory();
+  Future<_VisualSource> _source([Future<Directory> Function()? resolve]) async {
+    final directory = await (resolve ?? _directory)();
     return (
       directory: directory,
       identity: await _files.readIdentity(directory),
     );
   }
 
-  Future<DownloadedVisualPack?> load() {
+  Future<DownloadedVisualPack?> load() => _load();
+
+  Future<DownloadedVisualPack?> _load([Future<Directory> Function()? resolve]) {
     final cached = _snapshot;
     if (cached != null) return cached;
-    final source = _loadingSource = _source();
+    final source = _loadingSource = _source(resolve);
     late final Future<DownloadedVisualPack?> pending;
     pending = _read(source).then<DownloadedVisualPack?>(
       (pack) {
@@ -161,7 +283,7 @@ class DownloadedVisualPackStore {
   Future<DownloadedVisualPack?> _read(Future<_VisualSource> source) async {
     final (:directory, :identity) = await source;
     if (identity.sha256 == null) return null;
-    return _readInIsolate(directory.path, identity);
+    return _readInIsolate(directory.path, identity, schemaVersion);
   }
 
   Future<void> install({
@@ -179,7 +301,13 @@ class DownloadedVisualPackStore {
     final bytes = Uint8List.fromList(sqliteBytes);
     final update = _pending.then((_) async {
       final path = (await _directory()).path;
-      final snapshot = await _installInIsolate(path, revision, sha256, bytes);
+      final snapshot = await _installInIsolate(
+        path,
+        revision,
+        sha256,
+        bytes,
+        schemaVersion,
+      );
       _notifyOnRecovery = false;
       _verification = null;
       _loadingSource = null;
@@ -195,20 +323,22 @@ class DownloadedVisualPackStore {
 Future<DownloadedVisualPack?> _readInIsolate(
   String path,
   VisualPackIdentity identity,
-) => Isolate.run(() => _readActive(path, identity));
+  int schemaVersion,
+) => Isolate.run(() => _readActive(path, identity, schemaVersion));
 
 Future<DownloadedVisualPack> _installInIsolate(
   String path,
   int revision,
   String digest,
   Uint8List bytes,
+  int schemaVersion,
 ) => Isolate.run(
   () => _files.install<DownloadedVisualPack>(
     path,
     revision,
     digest,
     bytes,
-    validate: (file) => _readPack(file, revision, digest),
+    validate: (file) => _readPack(file, revision, digest, schemaVersion),
     matches: (target) =>
         target.lengthSync() == bytes.length &&
         packHash(target.readAsBytesSync()) == digest,
@@ -229,7 +359,11 @@ Future<bool> _verifyCachedFile(Directory dir, String digest) => Isolate.run(() {
   }
 });
 
-DownloadedVisualPack? _readActive(String path, VisualPackIdentity identity) {
+DownloadedVisualPack? _readActive(
+  String path,
+  VisualPackIdentity identity,
+  int schemaVersion,
+) {
   final dir = Directory(path);
   final digest = identity.sha256;
   if (digest == null) return null;
@@ -237,26 +371,34 @@ DownloadedVisualPack? _readActive(String path, VisualPackIdentity identity) {
   if (!_matchesDigest(file, digest)) {
     throw const FormatException('Active visual pack digest mismatch');
   }
-  return _readPack(file, identity.revision, digest);
+  return _readPack(file, identity.revision, digest, schemaVersion);
 }
 
 /// A single immutable revision: no SQLite connection survives activation or load.
 class DownloadedVisualPack {
   DownloadedVisualPack._(
     this.revision,
+    this.schemaVersion,
     this._sha256,
     this._metadata,
     this._lineSvgs,
     this._systemSvgs,
     this._palette,
+    this._operatorCities,
+    this._operatorLines,
+    this._operatorAliases,
   );
 
   final int revision;
+  final int schemaVersion;
   final String _sha256;
   final Map<String, dynamic> _metadata;
   final Map<String, Uint8List> _lineSvgs;
   final Map<String, Uint8List> _systemSvgs;
   final Map<(String, String), VisualPaletteOverride> _palette;
+  final Map<String, VisualOperatorIcon> _operatorCities;
+  final Map<(String, String), VisualOperatorIcon> _operatorLines;
+  final Map<(String, String, String), VisualOperatorIcon> _operatorAliases;
 
   Map<String, dynamic> get lineCities =>
       _metadata['cities'] as Map<String, dynamic>;
@@ -268,6 +410,48 @@ class DownloadedVisualPack {
   /// Edits are not a full identity catalog. Use only independently resolved IDs.
   VisualPaletteOverride? paletteOverride(String cityId, String lineId) =>
       _palette[(cityId, lineId)];
+
+  /// Translate a confirmed protocol city code without guessing by city name.
+  String? operatorVisualCityCode(String cityCode, String protocol) {
+    if (!_cityCode.hasMatch(cityCode)) return null;
+    final code = switch (protocol.toUpperCase()) {
+      'TU' => cityCode,
+      'CU' => (fallbackPalette['cuToTu'] as Map<String, dynamic>)[cityCode],
+      _ => null,
+    };
+    return code is String && _cityCode.hasMatch(code) ? code : null;
+  }
+
+  /// Resolve a confirmed source line in its own protocol, without a fallback.
+  VisualOperatorIcon? operatorLineIcon(
+    String cityCode,
+    String lineCode,
+    String protocol,
+  ) => _operatorAliases[(cityCode, protocol.toUpperCase(), lineCode)];
+
+  /// Only use confirmed endpoint codes. With a protocol, resolve the exact
+  /// source line using its declared alias; without one, [lineCode] must be an
+  /// independently known canonical line key. An unknown line uses the city.
+  VisualOperatorIcon? operatorIcon(
+    String cityCode, [
+    String? lineCode,
+    String? protocol,
+  ]) {
+    final icon = lineCode == null
+        ? null
+        : protocol == null
+        ? _operatorLines[(cityCode, lineCode)]
+        : operatorLineIcon(cityCode, lineCode, protocol);
+    return icon ?? _operatorCities[cityCode];
+  }
+}
+
+class VisualOperatorIcon {
+  const VisualOperatorIcon._(this.operatorId, this.operatorName, this.svg);
+
+  final String operatorId;
+  final String operatorName;
+  final Uint8List svg;
 }
 
 class VisualPaletteOverride {

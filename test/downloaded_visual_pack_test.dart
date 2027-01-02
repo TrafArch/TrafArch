@@ -321,6 +321,254 @@ void main() {
     expect(await backup.readAsString(), '保留副本');
   });
 
+  test(
+    'V2 prefers protocol-scoped line overrides, then the city operator',
+    () async {
+      final cache = DownloadedVisualPackCache(() async => work);
+      final bytes = visualOperatorFixture(work);
+      await cache.install(
+        schemaVersion: 2,
+        revision: 1,
+        sha256: fixtureHash(bytes),
+        sqliteBytes: bytes,
+      );
+      final restored = (await DownloadedVisualPackCache(() async => work)
+          .load())!;
+      expect(restored.schemaVersion, 2);
+      expect(restored.systemSvg('下载城市'), isNotNull);
+      expect(
+        restored.paletteOverride('city-id', 'line-id')?.mainColor,
+        '#abcdef',
+      );
+      final city = restored.operatorIcon('0100')!;
+      final line = restored.operatorIcon('0100', '000A', 'TU')!;
+      expect(city.operatorId, fixtureCityOperator);
+      expect(line.operatorId, fixtureLineOperator);
+      expect(line.operatorName, '示例独立运营方');
+      expect(line.svg, isNot(equals(city.svg)));
+      expect(() => line.svg[0] = 0, throwsUnsupportedError);
+      expect(restored.operatorIcon('0100', '110A', 'CU'), same(line));
+      expect(restored.operatorIcon('0100', '000A'), same(line));
+      expect(restored.operatorLineIcon('0100', '110A', 'CU'), same(line));
+      expect(restored.operatorLineIcon('0100', '000A', 'CU'), isNull);
+      for (final (source, protocol) in [
+        ('000A', 'CU'),
+        ('110A', 'TU'),
+        ('A', 'TU'),
+        ('000a', 'TU'),
+        ('000A', 'XX'),
+      ]) {
+        expect(restored.operatorIcon('0100', source, protocol), same(city));
+      }
+      expect(restored.operatorIcon('100', '000A', 'TU'), isNull);
+      expect(restored.operatorVisualCityCode('0100', 'TU'), '0100');
+      expect(restored.operatorVisualCityCode('9900', 'cu'), '0100');
+      expect(restored.operatorVisualCityCode('0100', 'CU'), isNull);
+      expect(restored.operatorVisualCityCode('100', 'TU'), isNull);
+    },
+  );
+
+  test(
+    'V2 activation and repair never use or overwrite the V1 rollback floor',
+    () async {
+      final v1 = visualFixture(work);
+      final v2 = visualOperatorFixture(work);
+      final old = DownloadedVisualPackCache(() async => work);
+      Future<void> install(
+        DownloadedVisualPackCache cache,
+        int schema,
+        int revision,
+        Uint8List bytes,
+      ) => cache.install(
+        schemaVersion: schema,
+        revision: revision,
+        sha256: fixtureHash(bytes),
+        sqliteBytes: bytes,
+      );
+      await install(old, 1, 900, v1);
+      final v1Pointer = File.fromUri(
+        work.uri.resolve('visual-packs-v1/active.json'),
+      );
+      final v1Payload = File.fromUri(
+        work.uri.resolve('visual-packs-v1/${fixtureHash(v1)}.sqlite'),
+      );
+      final oldPointer = await v1Pointer.readAsBytes();
+      final cache = DownloadedVisualPackCache(() async => work);
+      final schemas = <int?>[];
+      cache.snapshot.addListener(
+        () => schemas.add(cache.snapshot.value?.schemaVersion),
+      );
+      final previous = (await cache.load())!;
+      expect(previous.schemaVersion, 1);
+      expect(previous.operatorIcon('0100'), isNull);
+      expectCached(
+        await cache.cachedRevision(verifyFile: false),
+        900,
+        fixtureHash(v1),
+        available: true,
+      );
+      expectCached(
+        await cache.cachedUpdateRevision(),
+        0,
+        null,
+        available: false,
+      );
+
+      // A signed request for V2 cannot silently activate V1 SQLite bytes.
+      await expectLater(install(cache, 2, 1, v1), throwsFormatException);
+      expect(await cache.load(), same(previous));
+      expect(await cache.updateIdentity(), (revision: 0, sha256: null));
+
+      final key = await Ed25519().newKeyPair();
+      final spki = [..._spkiPrefix, ...(await key.extractPublicKey()).bytes];
+      final compressed = Uint8List.fromList(gzip.encode(v2));
+      final gzipDigest = fixtureHash(compressed);
+      final sqliteDigest = fixtureHash(v2);
+      final payload = utf8.encode(
+        jsonEncode({
+          'kind': 'trafarch.visuals',
+          'version': 1,
+          'schemaVersion': 2,
+          'sequence': 1,
+          'publishedAt': '2027-01-02T00:00:00.000Z',
+          'contentVersion': sqliteDigest,
+          'sqlite': {'sha256': sqliteDigest, 'bytes': v2.length},
+          'gzip': {
+            'sha256': gzipDigest,
+            'bytes': compressed.length,
+            'path': '/reference/v2/visuals/blobs/$gzipDigest.sqlite.gz',
+          },
+        }),
+      );
+      final signature = await Ed25519().sign(payload, keyPair: key);
+      final updater = VisualUpdateService(
+        gateway: _FixtureGateway(
+          ReferenceUpdateStream.visuals,
+          {
+            'algorithm': 'Ed25519',
+            'keyId': fixtureHash(spki),
+            'payload': _unpadded(payload),
+            'signature': _unpadded(signature.bytes),
+          },
+          (requested) {
+            expect(requested, gzipDigest);
+            expect(cache.snapshot.value, same(previous));
+            return compressed;
+          },
+          version: ReferenceGatewayVersion.v2,
+        ),
+        trustedSpkiBase64: [base64Encode(spki)],
+        readActiveRevision: cache.updateIdentity,
+        readCachedRevision: cache.cachedUpdateRevision,
+        activate:
+            ({required revision, required sha256, required sqliteBytes}) =>
+                cache.install(
+                  schemaVersion: 2,
+                  revision: revision,
+                  sha256: sha256,
+                  sqliteBytes: sqliteBytes,
+                ),
+      );
+      expect(await updater.update(), VisualUpdateResult.updated);
+      final active = (await cache.load())!;
+      expect(active.schemaVersion, 2);
+      expect(active.revision, 1);
+      expect(schemas, [1, 2]);
+      expect(
+        (await DownloadedVisualPackCache(
+          () async => work,
+        ).load())?.schemaVersion,
+        2,
+      );
+      expect(await v1Pointer.readAsBytes(), oldPointer);
+      expect(fixtureHash(await v1Payload.readAsBytes()), fixtureHash(v1));
+
+      final v2Payload = File.fromUri(
+        work.uri.resolve('visual-packs-v2/${fixtureHash(v2)}.sqlite'),
+      );
+      await v2Payload.delete();
+      expect(await cache.load(), same(active));
+      final restarted = DownloadedVisualPackCache(() async => work);
+      expect((await restarted.load())?.schemaVersion, 1);
+      expectCached(
+        await restarted.cachedUpdateRevision(),
+        1,
+        fixtureHash(v2),
+        available: false,
+      );
+      await expectLater(
+        install(
+          restarted,
+          2,
+          1,
+          visualOperatorFixture(
+            work,
+            invalidSql: "UPDATE operator_icon SET operator_name = 'Different'",
+          ),
+        ),
+        throwsStateError,
+      );
+      await install(restarted, 2, 1, v2);
+      expect((await restarted.load())?.schemaVersion, 2);
+    },
+  );
+
+  test('same revision in V1 and V2 changes the visible snapshot', () async {
+    final cache = DownloadedVisualPackCache(() async => work);
+    final revisions = <int>[];
+    cache.changes.addListener(() => revisions.add(cache.changes.value));
+    for (final (schema, bytes) in [
+      (1, visualFixture(work)),
+      (2, visualOperatorFixture(work)),
+    ]) {
+      await cache.install(
+        schemaVersion: schema,
+        revision: 7,
+        sha256: fixtureHash(bytes),
+        sqliteBytes: bytes,
+      );
+    }
+    expect(revisions, [7, 7]);
+    expect((await cache.load())?.schemaVersion, 2);
+  });
+
+  test('invalid operator rows and bad activation pointers cannot displace a usable pack', () async {
+    final cache = DownloadedVisualPackCache(() async => work);
+    Future<void> install(Uint8List bytes, int schema) => cache.install(
+      schemaVersion: schema,
+      revision: 1,
+      sha256: fixtureHash(bytes),
+      sqliteBytes: bytes,
+    );
+    await install(visualFixture(work), 1);
+    for (final sql in [
+      'DROP TABLE line_operator_alias',
+      'DROP TABLE city_operator_mapping; CREATE TABLE city_operator_mapping '
+          '(city_code TEXT, operator_id TEXT REFERENCES operator_icon(operator_id))',
+      "UPDATE operator_icon SET sha256 = 'missing'",
+      "UPDATE operator_icon SET operator_name = ' '",
+      "UPDATE operator_icon SET operator_id = 'bad-id' WHERE operator_id = '$fixtureCityOperator'; UPDATE city_operator_mapping SET operator_id = 'bad-id'",
+      "UPDATE city_operator_mapping SET city_code = '100'",
+      "UPDATE line_operator_alias SET source_line_code = '000a'",
+      "UPDATE line_operator_alias SET source_line_code = '0000'",
+      "UPDATE line_operator_alias SET protocol = 'OTHER'",
+      "UPDATE line_operator_alias SET line_code = 'UNMAPPED'",
+    ]) {
+      await expectLater(
+        install(visualOperatorFixture(work, invalidSql: sql), 2),
+        throwsFormatException,
+      );
+      expect((await cache.load())?.schemaVersion, 1, reason: sql);
+    }
+    await install(visualOperatorFixture(work), 2);
+    await File.fromUri(work.uri.resolve('visual-packs-v2/active.json'))
+        .writeAsString('{}');
+    final restarted = DownloadedVisualPackCache(() async => work);
+    expect((await restarted.load())?.schemaVersion, 1);
+    expect((await restarted.cachedRevision()).available, isTrue);
+    await expectLater(restarted.cachedUpdateRevision(), throwsFormatException);
+  });
+
   test('视觉库检查更新时核对已载入的下载原件，并保留本次仍可用的图标', () async {
     useSupportPath((_) async => work.path);
     final bytes = visualFixture(work);
@@ -686,8 +934,12 @@ const _spkiPrefix = [48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0];
 String _unpadded(List<int> data) => base64UrlEncode(data).replaceAll('=', '');
 
 class _FixtureGateway extends ReferenceGatewayClient {
-  _FixtureGateway(ReferenceUpdateStream stream, this.envelope, this.blob)
-    : super(origin: Uri.https('example.invalid'), stream: stream);
+  _FixtureGateway(
+    ReferenceUpdateStream stream,
+    this.envelope,
+    this.blob, {
+    super.version,
+  }) : super(origin: Uri.https('example.invalid'), stream: stream);
 
   final Map<String, dynamic> envelope;
   final Uint8List Function(String) blob;

@@ -35,6 +35,7 @@ Uint8List visualFixture(
   bool secondLine = false,
   String code = '0100',
   String label = '1号线',
+  void Function(Database db)? prepare,
 }) {
   final temp = work.createTempSync('fixture-');
   final file = File.fromUri(temp.uri.resolve('fixture.sqlite'));
@@ -108,9 +109,77 @@ Uint8List visualFixture(
         },
       }),
     ]);
+    prepare?.call(db);
     if (invalidSql != null) db.execute(invalidSql);
   } finally {
     db.close();
   }
   return file.readAsBytesSync();
 }
+
+const fixtureCityOperator = 'OP-00000000-0000-4000-8000-000000000001';
+const fixtureLineOperator = 'OP-00000000-0000-4000-8000-000000000002';
+
+Uint8List visualOperatorFixture(
+  Directory work, {
+  String code = '0100',
+  String? invalidSql,
+  void Function(Database db)? prepareOperators,
+}) => visualFixture(
+  work,
+  code: code,
+  invalidSql: invalidSql,
+  prepare: (db) {
+    db.execute('''
+      PRAGMA user_version=2;
+      CREATE TABLE operator_icon (
+        operator_id TEXT PRIMARY KEY NOT NULL, operator_name TEXT NOT NULL,
+        sha256 TEXT NOT NULL REFERENCES svg_blob(sha256)) WITHOUT ROWID;
+      CREATE TABLE city_operator_mapping (
+        city_code TEXT PRIMARY KEY NOT NULL,
+        operator_id TEXT NOT NULL REFERENCES operator_icon(operator_id)) WITHOUT ROWID;
+      CREATE TABLE line_operator_mapping (
+        city_code TEXT NOT NULL, line_code TEXT NOT NULL,
+        operator_id TEXT NOT NULL REFERENCES operator_icon(operator_id),
+        PRIMARY KEY(city_code, line_code)) WITHOUT ROWID;
+      CREATE TABLE line_operator_alias (
+        city_code TEXT NOT NULL, protocol TEXT NOT NULL, source_line_code TEXT NOT NULL,
+        line_code TEXT NOT NULL,
+        PRIMARY KEY(city_code, protocol, source_line_code),
+        FOREIGN KEY(city_code, line_code) REFERENCES line_operator_mapping(city_code,line_code)) WITHOUT ROWID;
+      INSERT INTO operator_icon SELECT '$fixtureCityOperator', '示例城轨', sha256 FROM svg_blob;
+    ''');
+    final svg = utf8.encode(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><path d="M0 0H2V2Z"/></svg>',
+    );
+    final digest = sha256.convert(svg).toString();
+    db.execute('INSERT INTO svg_blob VALUES (?, ?)', [digest, svg]);
+    db.execute('INSERT INTO operator_icon VALUES (?, ?, ?)', [
+      fixtureLineOperator,
+      '示例独立运营方',
+      digest,
+    ]);
+    db.execute('INSERT INTO city_operator_mapping VALUES (?, ?)', [
+      code,
+      fixtureCityOperator,
+    ]);
+    db.execute('INSERT INTO line_operator_mapping VALUES (?, ?, ?)', [
+      code,
+      '000A',
+      fixtureLineOperator,
+    ]);
+    db.execute('INSERT INTO line_operator_alias VALUES (?, ?, ?, ?)', [
+      code,
+      'TU',
+      '000A',
+      '000A',
+    ]);
+    db.execute('INSERT INTO line_operator_alias VALUES (?, ?, ?, ?)', [
+      code,
+      'CU',
+      '110A',
+      '000A',
+    ]);
+    prepareOperators?.call(db);
+  },
+);
