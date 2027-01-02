@@ -129,9 +129,9 @@ extension _GalleryAppearanceSettings on _GalleryViewState {
               ? '高对比度下使用不透明表面，保留当前选择'
               : switch (appearance.material) {
                   GalleryMaterial.none => '行程、卡包等组件保留原来的外观',
-                  GalleryMaterial.mica => '卡片轻微融入背景图和主题色',
+                  GalleryMaterial.mica => '卡片融入背景图和主题色',
                   GalleryMaterial.micaAlt => '卡片使用更浓的背景色调',
-                  GalleryMaterial.acrylic => '半透明磨砂效果，模糊卡片背后的内容',
+                  GalleryMaterial.acrylic => '磨砂玻璃透出背景色彩，柔化卡片背后的细节',
                 },
         ),
         if (appearance.error case final error?) ...[

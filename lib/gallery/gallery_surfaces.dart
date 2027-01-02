@@ -166,6 +166,20 @@ class _SurfaceFinish extends StatelessWidget {
   final Color? foreground;
   final bool grouped;
 
+  // Restore some of the local colour lost in the broad blur. The matrix
+  // increases saturation by 60% around Rec. 709 luma without shifting greys.
+  static final _frost = ImageFilter.compose(
+    inner: ImageFilter.blur(sigmaX: 32, sigmaY: 32),
+    // dart format off
+    outer: const ColorFilter.matrix(<double>[
+      1.47244, -.42912, -.04332, 0, 0,
+      -.12756, 1.17088, -.04332, 0, 0,
+      -.12756, -.42912, 1.55668, 0, 0,
+      0, 0, 0, 1, 0,
+    ]),
+    // dart format on
+  );
+
   static bool enabled(BuildContext context) =>
       _AppearanceScope.of(context).material != GalleryMaterial.none &&
       !Theme.of(context).extension<GalleryTokens>()!.highContrast;
@@ -201,9 +215,30 @@ class _SurfaceFinish extends StatelessWidget {
             tint.withValues(alpha: tint.a * appearance.opacity),
             t.action,
           );
-    final mixed = Color.lerp(base, accent, alt ? .17 : .065)!;
-    final top = Color.lerp(mixed, base, alt ? .12 : .52)!;
-    final bottom = Color.lerp(mixed, t.action, alt ? .04 : .018)!;
+    final List<Color> colors;
+    if (acrylic) {
+      // Give the centre a little more transmission than the outer edges.
+      final glaze = Color.lerp(base, accent, .035)!;
+      colors = [
+        _legible(t, base.withValues(alpha: .65)),
+        _legible(t, glaze.withValues(alpha: .56)),
+        _legible(t, base.withValues(alpha: .63)),
+      ];
+    } else {
+      // Give a pale or dark wallpaper a consistent tonal range. Preserve
+      // its hue and keep a neutral source neutral.
+      final hsl = HSLColor.fromColor(accent);
+      final dye = hsl
+          .withSaturation((hsl.saturation * 1.95).clamp(0, .82))
+          .withLightness(t.dark ? .60 : .48)
+          .toColor();
+      // Keep the chosen card colour dominant on custom wallet faces.
+      final amount = foreground == null ? 1.0 : .40;
+      colors = [
+        _legible(t, Color.lerp(base, dye, (alt ? .36 : .17) * amount)!),
+        _legible(t, Color.lerp(base, dye, (alt ? .56 : .30) * amount)!),
+      ];
+    }
     final finish = DecoratedBox(
       key: ValueKey('surface-${mode.label}'),
       decoration: BoxDecoration(
@@ -211,17 +246,13 @@ class _SurfaceFinish extends StatelessWidget {
           // Adjacent rows in a grouped ticket meet without a tint seam.
           begin: Alignment.centerLeft,
           end: Alignment.centerRight,
-          colors: [
-            _legible(t, top.withValues(alpha: acrylic ? .84 : 1)),
-            _legible(t, bottom.withValues(alpha: acrylic ? .72 : 1)),
-          ],
+          colors: colors,
         ),
       ),
     );
     if (!acrylic) return finish;
-    final blur = ImageFilter.blur(sigmaX: 16, sigmaY: 16);
     return grouped
-        ? BackdropFilter.grouped(filter: blur, child: finish)
-        : BackdropFilter(filter: blur, child: finish);
+        ? BackdropFilter.grouped(filter: _frost, child: finish)
+        : BackdropFilter(filter: _frost, child: finish);
   }
 }

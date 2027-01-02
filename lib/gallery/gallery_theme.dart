@@ -176,6 +176,7 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
     Color? monetSeed,
     GalleryMonetColors? monet,
     bool highContrast = false,
+    bool tintedSurfaces = false,
   }) {
     monet ??= monetSeed == null
         ? null
@@ -186,11 +187,25 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
       monet: monet,
       highContrast: highContrast,
     );
+    var roles = colors.roles;
+    if (tintedSurfaces && !highContrast) {
+      // Give the material room to show through even over a very bright or
+      // dark image. Keep the canvas, palette and foreground hierarchy intact.
+      final ink = dark ? Colors.white : Colors.black;
+      roles = GallerySchemeTokens(
+        roles.scheme.copyWith(
+          onSurface: Color.lerp(roles.onSurface, ink, .40),
+          onSurfaceVariant: Color.lerp(roles.onSurfaceVariant, ink, .50),
+        ),
+        roles.canvas,
+        roles.outline,
+      );
+    }
     return GalleryTokens(
-      scheme: colors.roles.scheme,
+      scheme: roles.scheme,
       dynamic: monet != null,
       highContrast: highContrast,
-      roles: colors.roles,
+      roles: roles,
       success: colors.success,
       warning: colors.warning,
       info: colors.info,

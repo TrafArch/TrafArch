@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_appearance.dart';
+import 'package:transit_card_analyzer/gallery/gallery_color_space.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
@@ -148,6 +149,39 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  Future<GalleryBackground> testBackground(
+    WidgetTester tester,
+    Finder anchor,
+    void Function(Canvas canvas) draw, {
+    int width = 8,
+    int height = 8,
+  }) async {
+    final background = await tester.runAsync(() async {
+      final recorder = ui.PictureRecorder();
+      draw(Canvas(recorder));
+      final picture = recorder.endRecording();
+      try {
+        final image = await picture.toImage(width, height);
+        try {
+          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+          final result = await GalleryBackground.decode(
+            bytes!.buffer.asUint8List(),
+          );
+          await precacheImage(
+            MemoryImage(result.bytes),
+            tester.element(anchor),
+          );
+          return result;
+        } finally {
+          image.dispose();
+        }
+      } finally {
+        picture.dispose();
+      }
+    });
+    return background!;
+  }
+
   testWidgets('主页面的转场图层不遮挡背景，透明度只影响图片', (tester) async {
     final frame = GlobalKey();
     await mount(tester, frame: frame);
@@ -176,22 +210,13 @@ void main() {
     final original = await pixel();
     final row = find.byValueKey('wallet-card-shenzhen');
     final before = tester.getRect(row);
-    final background = await tester.runAsync(() async {
-      final recorder = ui.PictureRecorder();
-      Canvas(recorder).drawColor(const Color(0xff103060), BlendMode.src);
-      final picture = recorder.endRecording();
-      final image = await picture.toImage(8, 8);
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      image.dispose();
-      picture.dispose();
-      final background = await GalleryBackground.decode(
-        bytes!.buffer.asUint8List(),
-      );
-      await precacheImage(MemoryImage(background.bytes), tester.element(row));
-      return background;
-    });
+    final background = await testBackground(
+      tester,
+      row,
+      (canvas) => canvas.drawColor(const Color(0xff103060), BlendMode.src),
+    );
     final appearance = preferences.appearance;
-    await appearance.setBackground(background!);
+    await appearance.setBackground(background);
     await appearance.setTransparency(0);
     await tester.pumpAndSettle();
     expect(await pixel(), 0x103060FF);
@@ -259,6 +284,152 @@ void main() {
     expect(preferences.faceRevision(card.id), 0);
   });
 
+  testWidgets('两种云母在亮暗模式下都有明显的色差，关闭后恢复原主题', (tester) async {
+    await mount(tester);
+    c.monet = false;
+    c.navigate(GalleryPage.cards);
+    await tester.pumpAndSettle();
+    final row = find.byValueKey('wallet-card-shenzhen');
+    GalleryTokens tokens() =>
+        Theme.of(tester.element(row)).extension<GalleryTokens>()!;
+    final appearance = preferences.appearance;
+    for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+      c.setThemeMode(mode);
+      await tester.pumpAndSettle();
+      final original = tokens();
+      final bounds = tester.getRect(row);
+      final shades = <Color>[];
+      for (final material in [GalleryMaterial.mica, GalleryMaterial.micaAlt]) {
+        await appearance.setMaterial(material);
+        await tester.pumpAndSettle();
+        final fill = row.descendant(
+          find.byValueKey('surface-${material.label}'),
+        );
+        final box =
+            tester.widget<DecoratedBox>(fill).decoration as BoxDecoration;
+        final colors = box.gradient!.colors;
+        expect(colors.every((c) => c.a == 1), isTrue);
+        expect(row.descendant(find.byType(BackdropFilter)), findsNothing);
+        expect(tokens().canvas, original.canvas);
+        expect(tester.getRect(row), bounds);
+        shades.add(Color.lerp(colors.first, colors.last, .5)!);
+      }
+      // The default indigo theme should remain recognizably cool even on
+      // an untextured canvas. Compare both saturation and tonal separation.
+      final mica = shades.first;
+      final alt = shades.last;
+      expect(mica.b - mica.r, greaterThan(.09), reason: '$mode Mica');
+      expect(
+        alt.b - alt.r,
+        greaterThan(mica.b - mica.r + .055),
+        reason: '$mode Mica Alt',
+      );
+      final plainL = GalleryColorSpace.toOklch(original.surface).l;
+      final micaL = GalleryColorSpace.toOklch(mica).l;
+      final altL = GalleryColorSpace.toOklch(alt).l;
+      expect((micaL - plainL).abs(), greaterThan(.08), reason: '$mode $shades');
+      expect((altL - micaL).abs(), greaterThan(.07), reason: '$mode $shades');
+      await appearance.setMaterial(GalleryMaterial.none);
+      await tester.pumpAndSettle();
+      expect(tokens().muted, original.muted);
+      expect(tokens().text, original.text);
+      expect(tester.getRect(row), bounds);
+    }
+  });
+
+  testWidgets('云母染色跟随可见的暖色图片，完全透明后恢复主题色相', (tester) async {
+    await mount(tester);
+    c.navigate(GalleryPage.cards);
+    await tester.pumpAndSettle();
+    final row = find.byValueKey('wallet-card-shenzhen');
+    final warm = await testBackground(
+      tester,
+      row,
+      (canvas) => canvas.drawColor(const Color(0xffea7433), BlendMode.src),
+    );
+    final appearance = preferences.appearance;
+    for (final mode in [GalleryMaterial.mica, GalleryMaterial.micaAlt]) {
+      await appearance.setMaterial(mode);
+      await tester.pumpAndSettle();
+      Color shade() {
+        final layer = row.descendant(find.byValueKey('surface-${mode.label}'));
+        final fill =
+            tester.widget<DecoratedBox>(layer).decoration as BoxDecoration;
+        return fill.gradient!.colors.last;
+      }
+
+      final themeOnly = shade();
+      await appearance.setBackground(warm);
+      await appearance.setTransparency(0);
+      await tester.pumpAndSettle();
+      expect(shade().r - shade().b, greaterThan(.14));
+      await appearance.setTransparency(100);
+      await tester.pumpAndSettle();
+      expect(shade(), themeOnly);
+    }
+  });
+
+  testWidgets('Acrylic 透出两侧的底图色差，同时柔化卡片背后的硬边', (tester) async {
+    final frame = GlobalKey();
+    await mount(tester, frame: frame);
+    c.navigate(GalleryPage.cards);
+    await tester.pumpAndSettle();
+    final row = find.byValueKey('wallet-card-shenzhen');
+    final image = await testBackground(
+      tester,
+      row,
+      (canvas) {
+        canvas.drawColor(Colors.black, BlendMode.src);
+        canvas.drawRect(
+          const Rect.fromLTWH(206, 0, 206, 892),
+          Paint()..color = Colors.white,
+        );
+      },
+      width: 412,
+      height: 892,
+    );
+    final appearance = preferences.appearance;
+    await appearance.setBackground(image);
+    await appearance.setTransparency(0);
+    await appearance.setMaterial(GalleryMaterial.acrylic);
+    for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+      c.setThemeMode(mode);
+      await tester.pumpAndSettle();
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(frame),
+      );
+      final y = tester.getTopLeft(row).dy.round() + 12;
+      final samples = await tester.runAsync(() async {
+        final snapshot = await boundary.toImage();
+        try {
+          final bytes = await snapshot.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          );
+          int green(int x, int y) =>
+              bytes!.getUint8(4 * (y * snapshot.width + x) + 1);
+          return [
+            for (final x in [78, 176, 236, 334]) green(x, y),
+            green(202, 704),
+            green(210, 704),
+          ];
+        } finally {
+          snapshot.dispose();
+        }
+      });
+      final [left, innerLeft, innerRight, right, outsideLeft, outsideRight] =
+          samples!;
+      // The exposed edge is sharp. Through glass, the two halves must still
+      // differ, but the transition around their boundary should be gradual.
+      expect([outsideLeft, outsideRight], [0, 255]);
+      expect(right - left, greaterThan(54), reason: '$mode $samples');
+      expect(
+        innerRight - innerLeft,
+        lessThan((right - left) * .84),
+        reason: '$mode $samples',
+      );
+    }
+  });
+
   testWidgets('亮暗模式的普通卡片材质在极端背景上保持辅助文字可读', (tester) async {
     await mount(tester);
     c.navigate(GalleryPage.cards);
@@ -267,7 +438,6 @@ void main() {
     for (final mode in [ThemeMode.light, ThemeMode.dark]) {
       c.setThemeMode(mode);
       await tester.pumpAndSettle();
-      final t = Theme.of(tester.element(row)).extension<GalleryTokens>()!;
       for (final material in [
         GalleryMaterial.mica,
         GalleryMaterial.micaAlt,
@@ -275,6 +445,7 @@ void main() {
       ]) {
         await preferences.appearance.setMaterial(material);
         await tester.pumpAndSettle();
+        final t = Theme.of(tester.element(row)).extension<GalleryTokens>()!;
         final fill = row.descendant(
           find.byValueKey('surface-${material.label}'),
         );

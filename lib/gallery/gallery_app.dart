@@ -317,7 +317,7 @@ class _GalleryAppState extends State<GalleryApp> {
     _refreshSystemMonet(initial: earlyColors);
     _preferences = widget.preferences ?? GalleryPreferences();
     _ready = _createController().then((controller) {
-      if (mounted) _appearance.watch(controller);
+      if (mounted) _appearance.watch(controller, _preferences.appearance);
       return controller;
     });
   }
@@ -604,12 +604,24 @@ class _GalleryAppState extends State<GalleryApp> {
 /// routes and update prompt listen to their own data and navigation changes.
 class _GalleryAppearance extends ChangeNotifier {
   (String, GalleryMonetColors?)? _source;
-  final _themes = <(bool, bool), ThemeData>{};
+  late final GalleryAppearancePreferences _surfaces;
+  bool get _tinted => _surfaces.material != GalleryMaterial.none;
+  final _themes = <(bool, bool, bool), ThemeData>{};
   VoidCallback? _unwatch;
 
-  void watch(GalleryController c) {
-    (int, ThemeMode, bool, String, bool, bool) current() =>
-        (c.generation, c.themeMode, c.monet, c.palette, c.docked, c.isMainPage);
+  void watch(GalleryController c, GalleryAppearancePreferences surfaces) {
+    _surfaces = surfaces;
+    // Only crossing between plain and tinted surfaces changes text roles.
+    // Dragging opacity or switching finish must not rebuild the navigator.
+    (int, ThemeMode, bool, String, bool, bool, bool) current() => (
+      c.generation,
+      c.themeMode,
+      c.monet,
+      c.palette,
+      c.docked,
+      c.isMainPage,
+      _tinted,
+    );
     var previous = current();
     void changed() {
       final next = current();
@@ -618,8 +630,9 @@ class _GalleryAppearance extends ChangeNotifier {
       notifyListeners();
     }
 
-    c.addListener(changed);
-    _unwatch = () => c.removeListener(changed);
+    final changes = Listenable.merge([c, surfaces]);
+    changes.addListener(changed);
+    _unwatch = () => changes.removeListener(changed);
   }
 
   @override
@@ -648,13 +661,15 @@ class _GalleryAppearance extends ChangeNotifier {
       _themes.clear();
       _source = source;
     }
+    final tinted = _tinted && !highContrast;
     return _themes.putIfAbsent(
-      (dark, highContrast),
+      (dark, highContrast, tinted),
       () => GalleryTokens.forPalette(
         palette,
         dark: dark,
         monet: monet,
         highContrast: highContrast,
+        tintedSurfaces: tinted,
       ).theme(),
     );
   }
