@@ -159,11 +159,37 @@ class DiagnosticSession {
   bool get isQr => _kind == 'qr';
   bool get visibleInManager =>
       legacy || isScan || isQr || first?.type != 'session_start';
-  Map<String, Object?>? get cardInfo {
-    for (final event in events.reversed) {
-      if (event.type == 'card_info') return event.data;
+  late final Map<String, Object?>? cardInfo = _cardInfo();
+
+  Map<String, Object?>? _cardInfo() {
+    // Resolution updates the display identity without logging the wallet
+    // evidence twice. Only an unambiguous parser → resolved pair can share it.
+    final cards = events.reversed
+        .where((event) => event.sessionId == id && event.type == 'card_info')
+        .take(3)
+        .toList();
+    if (cards.isEmpty) return null;
+    final latest = cards.first.data;
+    if (cards.length != 2 || latest['identificationState'] != 'resolved') {
+      return latest;
     }
-    return null;
+    final parsed = cards.last.data;
+    final parserId = latest['parserId'];
+    if (parsed['identificationState'] != 'parser' ||
+        parserId is! String ||
+        parserId.trim().isEmpty ||
+        parsed['parserId'] != parserId ||
+        parsed['selectedAid'] != latest['selectedAid'] ||
+        parsed['applicationSerialRaw'] != latest['applicationSerialRaw'] ||
+        cards.last.sequence >= cards.first.sequence) {
+      return latest;
+    }
+    return Map.unmodifiable({
+      if (parsed['applications'] case final List apps) 'applications': apps,
+      if (parsed['dualApplication'] case final bool dual)
+        'dualApplication': dual,
+      ...latest,
+    });
   }
 
   String? get outcome => last?.type == 'session_end'
