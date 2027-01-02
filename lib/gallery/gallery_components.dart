@@ -872,7 +872,7 @@ extension _GalleryComponents on _GalleryViewState {
       Divider(
         key: ValueKey('$id-divider-${card.id}'),
         height: 1,
-        color: card.image == null && art == null
+        color: ink == null && art == null
             ? t.cardDivider
             : color.withValues(alpha: .18),
       ),

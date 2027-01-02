@@ -191,15 +191,49 @@ class GalleryCardFace {
     green: 27 / 255,
     blue: 31 / 255,
   );
-  Color get foreground => const Color(0xff18263a);
-  Color get secondaryForeground => const Color(0xff304057);
+  bool get isCustom => id.startsWith('#');
+  Color get foreground => isCustom
+      ? GalleryColorEngine.readable(
+          start.computeLuminance() < .18
+              ? Colors.white
+              : const Color(0xff18263a),
+          start,
+        )
+      : const Color(0xff18263a);
+  Color get secondaryForeground => isCustom
+      ? GalleryColorEngine.readable(
+          start.computeLuminance() < .18
+              ? const Color(0xffeef2f6)
+              : const Color(0xff304057),
+          start,
+        )
+      : const Color(0xff304057);
 
+  static final _hex = RegExp(r'^#?([a-fA-F0-9]{6})$');
+  static Color? parseHex(String value) {
+    final digits = _hex.firstMatch(value.trim())?.group(1);
+    return digits == null
+        ? null
+        : Color(0xff000000 | int.parse(digits, radix: 16));
+  }
+
+  static String hex(Color color) =>
+      '#${color.toARGB32().toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+
+  // Older .face files and the default faces still use these gradient IDs.
   static const values = [
     GalleryCardFace('blue', '海蓝', Color(0xffc4dff7), Color(0xff8fb8e1)),
     GalleryCardFace('teal', '青玉', Color(0xffb9e5d9), Color(0xff82c7bd)),
     GalleryCardFace('graphite', '鸢紫', Color(0xffdccff0), Color(0xffb7a2d6)),
     GalleryCardFace('amber', '暖铜', Color(0xfff2d7b5), Color(0xffd9ad83)),
   ];
-  static GalleryCardFace byId(String id) =>
-      values.firstWhere((p) => p.id == id, orElse: () => values.first);
+  static GalleryCardFace byId(String id) {
+    if (id.startsWith('#')) {
+      final color = parseHex(id);
+      if (color != null) {
+        return GalleryCardFace(hex(color), '自定义', color, color);
+      }
+    }
+    return values.firstWhere((p) => p.id == id, orElse: () => values.first);
+  }
 }

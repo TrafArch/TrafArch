@@ -416,9 +416,9 @@ void main() {
     await tester.pumpAndSettle();
     final design = find.byKey(const ValueKey('aic-face-Aime'));
     expect(design, findsOneWidget);
-    await tester.ensureVisibleAndSettle(find.text('暖铜'));
-    await tester.tapAndSettle(find.text('暖铜'));
+    await tester.enterFaceHex('#CF9758');
     expect(design, findsNothing);
+    await tester.ensureVisibleAndSettle(find.text('品牌'));
     await tester.tapAndSettle(find.text('品牌'));
     expect(design, findsOneWidget);
     await tester.ensureVisibleAndSettle(find.text('完成'));

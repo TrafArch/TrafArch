@@ -300,31 +300,34 @@ void main() {
       });
     }
 
-    testWidgets('default preset removes custom bytes and restores dark text', (
-      tester,
-    ) async {
-      mockPicker(() async => imagePath);
-      await mountFace(tester);
-      await pickAndFinish(tester);
-      // 回到更换卡面界面后，预设仍可清除未提交的图片会话。
-      await tester.tapAndSettle(find.text('完成'));
-      c.update(() => c.current.face = 'amber');
-      await tester.pumpAndSettle();
-      // 独立“恢复默认卡面”按钮已移除，改由卡面预设回到默认。
-      expect(find.text('恢复默认卡面'), findsNothing);
-      await tester.tapAndSettle(find.text('海蓝'));
-      expect(c.current.image, isNull);
-      expect(c.current.face, 'blue');
-      expect(faceImageBytes(tester, c.current), isNull);
-      expect(
-        tester
-            .widget<Text>(find.byValueKey('face-title-shanghai'))
-            .style!
-            .color,
-        GalleryCardFace.byId('blue').foreground,
-      );
-      expect(tester.takeException(), isNull);
-    });
+    testWidgets(
+      'a light custom color replaces an image and restores dark text',
+      (tester) async {
+        mockPicker(() async => imagePath);
+        await mountFace(tester);
+        await pickAndFinish(tester);
+        // 回到更换卡面界面后，调色盘仍可替换未提交的图片会话。
+        await tester.tapAndSettle(find.text('完成'));
+        c.update(() => c.current.face = 'amber');
+        await tester.pumpAndSettle();
+        expect(find.text('恢复默认卡面'), findsNothing);
+        await tester.enterFaceHex('#FCFDFF');
+        expect(c.current.image, isNull);
+        expect(c.current.face, 'amber');
+        expect(c.faceCrop, isNull);
+        expect(faceImageBytes(tester, c.current), isNull);
+        expect(
+          tester
+              .widget<Text>(find.byValueKey('face-title-shanghai'))
+              .style!
+              .color,
+          GalleryCardFace.byId('#FCFDFF').foreground,
+        );
+        await tester.tapAndSettle(find.text('完成'));
+        expect(c.current.face, '#FCFDFF');
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   testWidgets(

@@ -177,6 +177,8 @@ part 'gallery_archive_pages.dart';
 part 'gallery_archive_batches.dart';
 part 'gallery_detail.dart';
 part 'gallery_face_crop.dart';
+part 'gallery_local_photo.dart';
+part 'gallery_face_palette.dart';
 part 'gallery_card_scrim.dart';
 part 'gallery_live_read.dart';
 part 'gallery_annual_archive.dart';
@@ -791,6 +793,9 @@ class _GalleryViewState extends State<_GalleryView>
   String? _openingLink;
   String? _linkError;
   bool _pickingFaceImage = false;
+  String? _draftFace;
+  bool _invalidFaceColor = false;
+  int _paletteRevision = 0;
   bool _checkingLiveSave = false;
   bool _confirmingCardDeletion = false;
   String? _faceImageError;
@@ -849,7 +854,7 @@ class _GalleryViewState extends State<_GalleryView>
     final card = _activeFaceTarget;
     if (card == null) return;
     final generation = c.generation;
-    // The editor, preset list and picker share a route. Keep the user's
+    // The editor, palette and picker share a route. Keep the user's
     // latest choice even if copying or decoding a previous image finishes late.
     final edit = c.faceEditRevision;
 
@@ -862,68 +867,25 @@ class _GalleryViewState extends State<_GalleryView>
       _pickingFaceImage = true;
       _faceImageError = null;
     });
-    String? path;
-    const maxMiB = 20;
     try {
-      const maxBytes = maxMiB * 1024 * 1024;
-      path = await pickQrImageFromGallery(maxBytes: maxBytes);
-      if (path == null || !active()) return;
-      final file = File(path);
-      if (await file.length() > maxBytes) {
-        if (active()) {
-          setState(() => _faceImageError = '图片过大，请选择不超过 $maxMiB MiB 的图片');
-        }
-        return;
-      }
-      if (!active()) return;
-      final frame = await _decodeFaceImage(file);
-      try {
-        final data = await frame.image.toByteData(format: ImageByteFormat.png);
-        if (data != null && active()) {
-          // The bytes stay in a crop session until the sheet's 完成 commits
-          // them (spec 2.4 §8.2).
-          c.beginFaceCrop(
-            card.id,
-            data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-            Size(frame.image.width.toDouble(), frame.image.height.toDouble()),
-          );
-        }
-      } finally {
-        frame.image.dispose();
-      }
+      final photo = await _pickLocalPhoto(active, longestEdge: 1200);
+      if (photo == null || !active()) return;
+      _draftFace = null;
+      _invalidFaceColor = false;
+      _paletteRevision++;
+      // The image stays in the crop session until the outer sheet commits it.
+      c.beginFaceCrop(card.id, photo.bytes, photo.size);
     } catch (error) {
       if (active()) {
         setState(
           () => _faceImageError = imagePickerFailureMessage(
             error,
-            maxMiB: maxMiB,
+            maxMiB: _photoLimitMiB,
           ),
         );
       }
     } finally {
-      await releasePickedImage(path);
       if (mounted) setState(() => _pickingFaceImage = false);
-    }
-  }
-
-  Future<ui.FrameInfo> _decodeFaceImage(File file) async {
-    final buffer = await ImmutableBuffer.fromUint8List(
-      await file.readAsBytes(),
-    );
-    try {
-      final descriptor = await ImageDescriptor.encoded(buffer);
-      try {
-        final codec = await _scaledFaceCodec(descriptor, 1200);
-        try {
-          return await codec.getNextFrame();
-        } finally {
-          codec.dispose();
-        }
-      } finally {
-        descriptor.dispose();
-      }
-    } finally {
-      buffer.dispose();
     }
   }
 

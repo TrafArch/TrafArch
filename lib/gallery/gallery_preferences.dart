@@ -802,7 +802,7 @@ class GalleryPreferences extends ChangeNotifier {
         if (!_disposed && _faceRevisions[id] == revision) {
           faceError = switch (snapshot) {
             null => '已更换卡面，但旧图片未能从本机清除。',
-            GalleryFaceSnapshot(image: null) => '卡面预设未能保存到本机。',
+            GalleryFaceSnapshot(image: null) => '卡面样式未能保存到本机。',
             _ => '卡面图片未能保存到本机。',
           };
         }

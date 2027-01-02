@@ -153,18 +153,20 @@ void main() {
     });
   }
 
-  testWidgets('连续更换卡面时先前预设的写入失败不误报为新预设失败', (tester) async {
+  testWidgets('连续更换卡面时先前颜色的写入失败不误报为新颜色失败', (tester) async {
     await mountFace(tester);
     final gate = store.failingWrite = Completer<void>();
-    await tester.tapAndSettle(find.text('青玉'));
-    expect(c.current.face, 'teal');
+    await tester.applyFaceHex('#51BCAC');
+    expect(c.current.face, '#51BCAC');
     store.failingWrite = null;
-    await tester.tapAndPump(find.text('暖铜'));
+    c.showOverlay(GalleryOverlay.face, card: c.current);
+    await tester.pumpAndSettle();
+    await tester.applyFaceHex('#CB9158');
     gate.complete();
     await tester.pumpAndSettle();
-    expect(store.values[c.current.id]?.preset, 'amber');
-    expect(c.current.face, 'amber');
-    expect(find.text('卡面预设未能保存到本机。'), findsNothing);
+    expect(store.values[c.current.id]?.preset, '#CB9158');
+    expect(c.current.face, '#CB9158');
+    expect(find.text('卡面样式未能保存到本机。'), findsNothing);
   });
 
   Finder cropCanvas(String key) =>
@@ -399,7 +401,7 @@ void main() {
     expect(store.values, isEmpty);
   });
 
-  for (final action in ['调整图片', '暖铜']) {
+  for (final action in ['调整图片', '卡面颜色', '未完成的色值']) {
     testWidgets('外层选图迟到不覆盖随后选择的$action', (tester) async {
       await mountFace(tester);
       if (action == '调整图片') {
@@ -415,13 +417,13 @@ void main() {
       await tester.runAsync(() async {
         await tester.tapAndSettle(choose);
         expect(find.text(picking), findsOneWidget);
-        final next = find.text(action);
-        await tester.ensureVisible(next);
-        await tester.tapAndSettle(next);
         if (action == '调整图片') {
+          final next = find.text(action);
+          await tester.ensureVisible(next);
+          await tester.tapAndSettle(next);
           expect(original!.editing, isTrue);
         } else {
-          expect(c.current.face, 'amber');
+          await tester.enterFaceHex(action == '卡面颜色' ? '#B95F28' : '#B95');
         }
         pick.complete(otherImagePath);
         await tester.waitForGalleryPicker();
@@ -429,6 +431,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(c.faceCrop, same(original));
       expect(c.current.image, isNull);
+      if (action == '未完成的色值') {
+        expect(
+          tester
+              .widget<TextField>(find.byValueKey('face-color-hex'))
+              .controller!
+              .text,
+          '#B95',
+        );
+      }
+      if (action == '卡面颜色') {
+        await tester.ensureVisibleAndSettle(find.text('完成'));
+        await tester.tapAndSettle(find.text('完成'));
+        expect(c.current.face, '#B95F28');
+      }
       expect(tester.takeException(), isNull);
     });
   }

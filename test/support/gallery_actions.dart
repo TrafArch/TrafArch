@@ -36,6 +36,19 @@ extension GalleryActions on WidgetTester {
     await pumpAndSettle();
   }
 
+  Future<void> enterFaceHex(String color) async {
+    final input = find.byKey(const ValueKey('face-color-hex'));
+    await ensureVisibleAndSettle(input);
+    await enterText(input, color);
+    await pumpAndSettle();
+  }
+
+  Future<void> applyFaceHex(String color) async {
+    await enterFaceHex(color);
+    await ensureVisibleAndSettle(find.text('完成'));
+    await tapAndSettle(find.text('完成'));
+  }
+
   Future<void> dragAndSettle(Finder target, Offset offset) async {
     await drag(target, offset);
     await pumpAndSettle();

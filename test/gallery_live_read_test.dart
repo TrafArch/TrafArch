@@ -6586,18 +6586,15 @@ void main() {
     await _unmount(tester);
   });
 
-  testWidgets('已确认的卡面预设在重开档案后恢复', (tester) async {
+  testWidgets('已确认的卡面颜色在重开档案后恢复', (tester) async {
     final fixture = await _showGallery(tester);
     await _read(tester, '开始读取', saveNew: true);
     await _settleIo(tester);
     final controller = tester.gallery;
     await tester.tapAndLoad(find.text('更换卡面'));
-    await tester.reveal(find.text('暖铜'));
-    await tester.tapAndSettle(find.text('暖铜'));
-    await tester.reveal(find.text('完成'));
-    await tester.tapAndSettle(find.text('完成'));
+    await tester.applyFaceHex('#CE8B52');
     final id = controller.current.id;
-    expect(controller.current.face, 'amber');
+    expect(controller.current.face, '#CE8B52');
     await _unmount(tester);
 
     final reopened = GalleryPreferences(
@@ -6611,7 +6608,7 @@ void main() {
     final next = tester.gallery;
     await tester.waitUntil(() => next.current.id == id, '档案重新载入');
     await tester.pumpAndSettle();
-    expect(next.current.face, 'amber');
+    expect(next.current.face, '#CE8B52');
     await _unmount(tester);
   });
 
@@ -7406,7 +7403,7 @@ void main() {
     (tester) => checkWalletDrag(tester, delayedPreview: true),
   );
 
-  testWidgets('删除等待卡面备份期间更换了同卡预设，保留卡片和新卡面', (tester) async {
+  testWidgets('删除等待卡面备份期间更换了同卡颜色，保留卡片和新卡面', (tester) async {
     final store = _MemoryFaceStore();
     final repo = (await _showGallery(tester, faceStore: store)).repository;
     await tester.runAsync(() => repo.importDocuments([walletCard('a')]));
@@ -7422,14 +7419,14 @@ void main() {
       store.readGate = null;
       c.showOverlay(GalleryOverlay.face, card: c.savedCards.single);
       await _settleIo(tester);
-      await tester.tapAndSettle(find.text('暖铜'));
-      expect(store.values['a']?.preset, 'amber');
+      await tester.applyFaceHex('#C27648');
+      expect(store.values['a']?.preset, '#C27648');
     } finally {
       gate.complete();
     }
     await _settleIo(tester);
     expect((await tester.savedCards(repo))!, hasLength(1));
-    expect(store.values['a']?.preset, 'amber');
+    expect(store.values['a']?.preset, '#C27648');
     expect(find.text('卡片已有更新，未删除。请重新确认。'), findsOneWidget);
     await _unmount(tester);
   });
@@ -8434,7 +8431,7 @@ void main() {
     });
   }
 
-  testWidgets('删除另一张卡期间打开的卡面预设和裁切不能写到首页卡片', (tester) async {
+  testWidgets('删除另一张卡期间打开的卡面颜色和裁切不能写到首页卡片', (tester) async {
     final store = _MemoryFaceStore();
     final repo = (await _showGallery(tester, faceStore: store)).repository;
     await _read(tester, '开始读取', saveNew: true);
@@ -8451,7 +8448,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final gate = store.readGate = Completer<void>();
-    late final VoidCallback preset;
+    late final VoidCallback commitColor;
     late final VoidCallback commit;
     try {
       final reads = store.reads.length;
@@ -8473,8 +8470,9 @@ void main() {
       VoidCallback action(String label) => tester
           .widget<TextButton>(find.widgetWithText(TextButton, label))
           .onPressed!;
-      preset = action('暖铜');
       commit = action('完成');
+      await tester.enterFaceHex('#581DAB');
+      commitColor = action('完成');
     } finally {
       gate.complete();
     }
@@ -8485,7 +8483,7 @@ void main() {
     await tester.pumpAndSettle();
     // Even a callback queued by the previous frame must still target B.
     commit();
-    preset();
+    commitColor();
     await _settleIo(tester);
     expect(store.values[original.id], same(snapshot));
     expect(controller.current.face, face);

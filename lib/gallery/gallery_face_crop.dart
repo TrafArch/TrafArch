@@ -593,9 +593,16 @@ extension _GalleryFaceCropper on _GalleryViewState {
 
   /// The outer sheet's 完成 is the only place that commits the image and both
   /// crop parameter sets onto the card (spec 2.4 §8.2).
-  void _commitFaceSheet(GalleryFaceCropSession? session) {
-    final card = session == null ? _activeFaceTarget : _faceForWrite();
-    if (card == null || !identical(c.faceCrop, session)) return;
+  void _commitFaceSheet(GalleryFaceCropSession? session, String? style) {
+    final card = session == null && style == null
+        ? _activeFaceTarget
+        : _faceForWrite();
+    if (card == null ||
+        !identical(c.faceCrop, session) ||
+        _draftFace != style ||
+        _invalidFaceColor) {
+      return;
+    }
     if (session != null) {
       if (session.cardId != card.id || session.editing) return;
       c.update(() {
@@ -610,6 +617,24 @@ extension _GalleryFaceCropper on _GalleryViewState {
           card.id,
           _preferences.saveFaceImage(card),
           '卡面图片未能保存到本机。',
+        ),
+      );
+    } else if (style != null) {
+      c.update(() {
+        card.face = style;
+        card.image = null;
+        card.imageSize = null;
+        card.detailCrop = const GalleryFaceCrop();
+        card.listCrop = const GalleryFaceCrop();
+      }, '保存卡面样式');
+      unawaited(
+        _reportFaceWrite(
+          card.id,
+          _preferences.persistFaceSnapshot(
+            card.id,
+            GalleryFaceSnapshot.preset(style),
+          ),
+          '卡面样式未能保存到本机。',
         ),
       );
     }
@@ -692,15 +717,21 @@ extension _GalleryFaceCropper on _GalleryViewState {
     VoidCallback? onTap,
   ) {
     final art = _AicBrand.artwork(card);
+    final solid = ink?.solid;
+    final color = solid?.start ?? t.cardSurface;
     return Container(
       key: ValueKey('$id-card-${card.id}'),
       clipBehavior: Clip.antiAlias,
       decoration: card.image == null
           ? BoxDecoration(
-              color: art == null ? t.cardSurface : Color(art.start),
+              color: art == null ? color : Color(art.start),
               borderRadius: BorderRadius.circular(24),
               border: Border.all(
-                color: art?.foreground.withValues(alpha: .16) ?? t.cardDivider,
+                color:
+                    (art?.foreground ?? solid?.foreground)?.withValues(
+                      alpha: .16,
+                    ) ??
+                    t.cardDivider,
               ),
             )
           : _faceDecoration(card, radius: 24, border: false),

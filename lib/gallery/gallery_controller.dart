@@ -280,9 +280,15 @@ class GalleryController extends ChangeNotifier {
   GalleryFaceCropSession? _faceCrop;
   GalleryFaceCropSession? get faceCrop => _faceCrop;
   set faceCrop(GalleryFaceCropSession? value) {
-    // Selecting a preset supersedes an open picker even without a draft.
     _faceEditRevision++;
     _faceCrop = value;
+  }
+
+  // Even unfinished text supersedes a pending picker. Keep the previous
+  // preview until the user has entered a complete color.
+  void editFaceColor({required bool valid}) {
+    _faceEditRevision++;
+    if (valid) _faceCrop = null;
   }
 
   String? sceneId;
