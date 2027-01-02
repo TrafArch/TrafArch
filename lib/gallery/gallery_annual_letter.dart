@@ -849,6 +849,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     if (!widget.reduceMotion) _train.forward();
     final controller = _c;
     _nickname.text = controller.annualLetterNickname;
+    _nicknameError = annualLetterNicknameError(_nickname.text);
     _nicknameFocus.addListener(() {
       final editing = _nicknameFocus.hasFocus;
       if (controller.overlay != GalleryOverlay.annualLetter ||

@@ -120,9 +120,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> openCard(WidgetTester tester, String id) async {
-    final app = await boot(tester);
-    await openAnnualReport(tester, app, tripId: id);
+  Future<void> makeCard(WidgetTester tester) async {
     await openSettledLetter(tester);
     final make = find.byValueKey('annual-letter-make-card');
     await tester.scrollGalleryTo(
@@ -131,6 +129,12 @@ void main() {
       within: find.byValueKey('annual-letter-scroll'),
     );
     await tester.tapAndSettle(make);
+  }
+
+  Future<void> openCard(WidgetTester tester, String id) async {
+    final app = await boot(tester);
+    await openAnnualReport(tester, app, tripId: id);
+    await makeCard(tester);
     await tester.waitUntil(
       () =>
           tester
@@ -242,6 +246,47 @@ void main() {
         expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
       }
       expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final tooLong in [false, true]) {
+    testWidgets('重开来信同步恢复昵称草稿与导出状态（${tooLong ? '超长' : '正常'}）', (tester) async {
+      await openCard(tester, 'letter-draft-$tooLong');
+      final field = find.byValueKey('annual-letter-nickname');
+      final draft = tooLong ? '车' * 21 : '小满';
+      void checkDraft(String name, {required bool valid}) {
+        expect(tester.widget<TextField>(field).controller!.text, name);
+        expect(find.text('昵称最多 20 个字符'), valid ? findsNothing : findsOneWidget);
+        for (final action in ['share', 'save']) {
+          final button = find.byValueKey('annual-letter-$action');
+          expect(
+            tester.widget<FilledButton>(button).onPressed,
+            valid ? isNotNull : isNull,
+          );
+        }
+      }
+
+      await tester.ensureVisibleAndSettle(field);
+      await tester.enterText(field, draft);
+      await tester.pumpAndSettle();
+      checkDraft(draft, valid: !tooLong);
+      await tester.tapAndSettle(find.byTooltip('关闭'));
+      expect(find.text('再读一次'), findsOneWidget);
+      await makeCard(tester);
+      // The export controls are disabled while the art is loading too.
+      await tester.waitUntil(
+        () => find.text('正在载入卡面').evaluate().isEmpty,
+        '重新生成卡片后应完成插画加载',
+      );
+      expect(find.text('卡面加载失败'), findsNothing);
+      await tester.ensureVisibleAndSettle(field);
+      checkDraft(draft, valid: !tooLong);
+      if (tooLong) {
+        final corrected = '车' * 20;
+        await tester.enterText(field, corrected);
+        await tester.pumpAndSettle();
+        checkDraft(corrected, valid: true);
+      }
     });
   }
 
