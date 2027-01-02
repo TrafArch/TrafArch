@@ -52,30 +52,32 @@ void main() {
     AppDependencies app, {
     required String id,
     int year = 2026,
-    String cityCode = '3100',
-    String cityName = '上海市',
+    Map<String, String?> cities = const {'3100': '上海市'},
   }) async {
     await tester.tap(find.byTooltip('年度总结'));
     await tester.waitForText('还没有已保存的行程', '空卡包应先显示空态');
     final snapshot = CardSessionSnapshot(
       context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
-      cardCityCode: cityCode,
+      cardCityCode: cities.keys.first,
       recordProvenance: {
-        'cycle[0]': {
-          'capturedDisplay': {'cityName': cityName},
-        },
+        for (final (index, name) in cities.values.indexed)
+          if (name != null)
+            'cycle[$index]': {
+              'capturedDisplay': {'cityName': name},
+            },
       },
       processTrips: [
-        TUnionTripRecord(
-          typeCode: 6,
-          appTypeCode: 2,
-          cityCode: cityCode,
-          terminalId: '0000000000000073',
-          lineStationCode: '00010000000000',
-          time: DateTime(year, 7, 12, 10, 34),
-          amountFen: 100,
-          balanceFen: 5000,
-        ),
+        for (final (index, code) in cities.keys.indexed)
+          TUnionTripRecord(
+            typeCode: 6,
+            appTypeCode: 2,
+            cityCode: code,
+            terminalId: '0000000000000073',
+            lineStationCode: '00010000000000',
+            time: DateTime(year, 7, 12, 10, 34 - index),
+            amountFen: 100,
+            balanceFen: 5000,
+          ),
       ],
     );
     await tester.runAsync(
@@ -344,11 +346,36 @@ void main() {
       app,
       id: 'letter-2025',
       year: 2025,
-      cityCode: '6900',
-      cityName: '重庆市',
+      cities: const {'6900': '重庆市'},
     );
     expect(find.text('打开来信'), findsNothing);
   });
+
+  for (final (year, places, title, heading, target) in [
+    (2026, {'3100': '上海市', '6900': null}, '在 2 处地区乘过车', '乘车地区', '地区 6900'),
+    (2025, {'3100': null, '6900': null}, '在 2 处地区乘过车', '乘车地区', '地区 6900'),
+    (2026, {'3100': '上海市', '6900': '重庆市'}, '在 2 座城市乘过车', '乘车城市', '重庆'),
+  ]) {
+    testWidgets('年度足迹车票和排行按已核实名称显示地点（$year 年，$target）', (tester) async {
+      final app = await boot(tester);
+      await openTicket(
+        tester,
+        app,
+        id: 'annual-places',
+        year: year,
+        cities: places,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(title), findsOneWidget);
+      expect(find.text(heading), findsOneWidget);
+      expect(find.text('7 月乘车最多，共 2 趟'), findsOneWidget);
+      final rank = find.text(target);
+      await tester.ensureVisibleAndSettle(rank);
+      await tester.tapAndSettle(rank);
+      expect(find.text('$year 年 · 1 趟'), findsOneWidget);
+      expect(find.byValueKey('trip-one-way'), findsOneWidget);
+    });
+  }
 
   testWidgets('全部行程横向滑入，行程卡片仍从原位展开', (tester) async {
     final app = await boot(tester);

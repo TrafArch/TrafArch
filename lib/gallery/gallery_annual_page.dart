@@ -59,6 +59,11 @@ extension _GalleryAnnualPage on _GalleryViewState {
       ]);
     }
 
+    final usesRegionWording =
+        summary?.cities.any(
+          (city) => annualCityPlaceholder(city.place.label),
+        ) ??
+        false;
     final letterEligible =
         summary != null && annualLetterAvailable(year, summary.tripCount);
     final letterNote = () {
@@ -111,7 +116,11 @@ extension _GalleryAnnualPage on _GalleryViewState {
               else
                 _annualEmpty('没有可统计的乘车记录', '卡包中没有能确认日期的乘车行程。')
             else ...[
-              _annualTicket(summary, today),
+              _annualTicket(
+                summary,
+                today,
+                usesRegionWording: usesRegionWording,
+              ),
               _annualSection(
                 '每月乘车',
                 action: '全部行程',
@@ -132,7 +141,7 @@ extension _GalleryAnnualPage on _GalleryViewState {
                 ),
               ],
               if (summary.cities.length > 1) ...[
-                _annualSection('乘车城市'),
+                _annualSection(usesRegionWording ? '乘车地区' : '乘车城市'),
                 _panelRows([
                   for (final (index, item) in summary.cities.indexed) ...[
                     if (index > 0) Divider(height: 1, color: t.line),
@@ -286,7 +295,11 @@ extension _GalleryAnnualPage on _GalleryViewState {
     padding: EdgeInsets.fromLTRB(14, 12, 14, retry == null ? 12 : 4),
   );
 
-  Widget _annualTicket(AnnualFootprintYear? year, DateTime today) {
+  Widget _annualTicket(
+    AnnualFootprintYear? year,
+    DateTime today, {
+    bool usesRegionWording = false,
+  }) {
     final palette = Theme.of(context).brightness == Brightness.dark
         ? _AnnualTicketPalette.dark
         : _AnnualTicketPalette.light;
@@ -365,7 +378,11 @@ extension _GalleryAnnualPage on _GalleryViewState {
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                  const TextSpan(text: ' 座城市乘过车'),
+                                  TextSpan(
+                                    text: usesRegionWording
+                                        ? ' 处地区乘过车'
+                                        : ' 座城市乘过车',
+                                  ),
                                 ],
                               },
                             ),
