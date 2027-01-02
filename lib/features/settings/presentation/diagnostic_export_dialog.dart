@@ -83,10 +83,10 @@ class _DiagnosticExportDialog extends StatefulWidget {
 
 class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   late List<DiagnosticSession> sessions = widget.sessions;
+  // Sessions are newest first. Do not preselect an older NFC session off
+  // screen when the most recent recording came from the QR scanner.
   late final Set<String> selected = {
-    ?(sessions.where((s) => s.hasExportContent && s.isScan).firstOrNull ??
-            sessions.where((s) => s.hasExportContent).firstOrNull)
-        ?.id,
+    ?sessions.where((s) => s.hasExportContent).firstOrNull?.id,
   };
   bool busy = false;
   String? error;
