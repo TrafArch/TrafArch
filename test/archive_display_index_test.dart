@@ -6,12 +6,16 @@ import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
+import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/archive_display_index.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
+
+import 'support/archive_fixtures.dart';
 
 CardArchiveDocument _document(String name) => CardArchiveDocument(
   card: SavedCard(
@@ -135,6 +139,40 @@ void main() {
     expect(await index.pending(), isEmpty);
   });
 
+  Future<void> expectReplayedAfterUpgrade(String snapshot, int version) async {
+    final doc = _document('甲');
+    await repo.importDocuments([
+      doc.copyWith(
+        batches: [
+          CardReadBatch(
+            id: 'ride',
+            cardId: doc.card.id,
+            cardFingerprint: doc.card.cardFingerprint,
+            readAt: 1,
+            parseVersion: 1,
+            payloadJson: snapshot,
+          ),
+        ],
+      ),
+    ]);
+    final input = await source();
+    await index.publish(input.key, _data);
+    await db.customStatement('UPDATE archive_display_index SET format=?', [
+      version,
+    ]);
+    await db.close();
+    connect();
+    expect(await index.header('stored'), 'preview');
+    expect(await index.read('stored'), isNull);
+    expect(await index.pending(), [input.key]);
+    final report = (await index.forReport()).single;
+    expect(report.body, isNull);
+    expect(report.document!.decode().batches.single.payloadJson, snapshot);
+    expect(await index.publish(input.key, _data), isTrue);
+    expect(await index.pending(), isEmpty);
+    expect((await index.read('stored'))!.body, [1, 2, 3]);
+  }
+
   test('途中充值合并升级后立即重算旧票据和年度统计，保留卡面与原始交易', () async {
     final snapshot = CardSessionSnapshot(
       trips: [
@@ -161,35 +199,23 @@ void main() {
           ),
       ],
     ).encode();
-    final doc = _document('甲');
-    await repo.importDocuments([
-      doc.copyWith(
-        batches: [
-          CardReadBatch(
-            id: 'ride',
-            cardId: doc.card.id,
-            cardFingerprint: doc.card.cardFingerprint,
-            readAt: 1,
-            parseVersion: 1,
-            payloadJson: snapshot,
+    await expectReplayedAfterUpgrade(snapshot, 9);
+  });
+
+  test('升级期间含 CU 流水的旧详情先核对镜像，卡面仍可直接使用', () async {
+    final snapshot = CardSessionSnapshot(
+      extensions: {
+        'cuProjection': captureCuProjection([
+          capturedCuConsumption(
+            sfi: 0x18,
+            recordNumber: 1,
+            carrier: 2,
+            location: ReferenceMatch(ReferenceMatchStatus.unknown, const []),
           ),
-        ],
-      ),
-    ]);
-    final input = await source();
-    await index.publish(input.key, _data);
-    await db.customStatement('UPDATE archive_display_index SET format=9');
-    await db.close();
-    connect();
-    expect(await index.header('stored'), 'preview');
-    expect(await index.read('stored'), isNull);
-    expect(await index.pending(), [input.key]);
-    final report = (await index.forReport()).single;
-    expect(report.body, isNull);
-    expect(report.document!.decode().batches.single.payloadJson, snapshot);
-    expect(await index.publish(input.key, _data), isTrue);
-    expect(await index.pending(), isEmpty);
-    expect((await index.read('stored'))!.body, [1, 2, 3]);
+        ]),
+      },
+    ).encode();
+    await expectReplayedAfterUpgrade(snapshot, 13);
   });
 
   test('旧登记规则升级时补齐单笔记录，保留有效大卡修订，空卡仍直接读取', () async {

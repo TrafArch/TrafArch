@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
@@ -14,6 +16,8 @@ import 'package:transit_card_analyzer/features/trips/shanghai_mirrored_records.d
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +29,7 @@ import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'support/archive_captures.dart';
+import 'support/archive_field_round_trip.dart';
 
 // The 2026-10-27 and 2026-11-24 reports share these ten ledger rows.
 // TU and CU 0x18 contained the same rows, while TU 1E was all zero and 1A
@@ -140,6 +145,62 @@ void main() {
       ]);
     }
     expect(restored.encode(), encoded);
+  });
+  test('上海双应用逐应用读取相同 HEX 终端，卡包与字段导回只计一次扣款', () async {
+    const rows = ['000E001FA40000019009518020ABCDEF20261024230404'];
+    final view = await _scanLedger(
+      '03104770000000000001',
+      identifiedCu: true,
+      tuRows: rows,
+      cuRows: rows,
+    );
+    final card = view.parsedCard!;
+    final cu = view.cityUnionTransactions.single;
+    expect(cu.record.terminalNumber, isNull);
+    expect(cu.record.terminalHex, '518020ABCDEF');
+    expect(card.transactions.single.terminalId, '518020ABCDEF');
+    final type = CardTypes.regionalTunionType(card.info.applicationSerial);
+    final payload = CardSessionSnapshot(
+      parseVersion: kTripParseVersion,
+      context: ArchiveContext(
+        systemId: card.parserId,
+        applicationId: card.selectedAidHex,
+        currencyCode: 'CNY',
+        minorUnitDigits: 2,
+        clockBasis: 'device-local-card-time-unverified',
+        extensions: {'displayCardType': type},
+      ),
+      trips: view.analysis!.trips,
+      extensions: {
+        'cuProjection': captureCuProjection([cu]),
+      },
+    ).encode();
+    final history = capturedHistory([capturedBatch('read', payload)]);
+    expect(projectGalleryArchiveSpending(history).total, 400);
+    final live = partitionShanghaiMirroredRecords(
+      wallet: MirroredWallet.identify(
+        parserId: card.parserId,
+        displayCardType: type,
+      ),
+      tunionTransactions: card.transactions,
+      cityUnionTransactions: view.cityUnionTransactions,
+    );
+    expect(live.independent, isEmpty);
+    expect(live.walletMirrors[card.transactions.single], same(cu));
+    final imported = await reimportArchiveFields(
+      payload,
+      fields: {
+        ...ArchiveExportOptions.defaultFields,
+        ArchiveExportField.terminal,
+      },
+    );
+    final mirror = imported.importedRecords.singleWhere(
+      (row) => row['source'] == 'CU 0x18',
+    );
+    expect(mirror['amount_raw'], '400');
+    expect(mirror['amount'], isNull);
+    expect(mirror['terminal'], '518020ABCDEF');
+    expect(projectGalleryArchiveSpending(imported).total, 400);
   });
   test('哈尔滨卡仅观察到相同原文、CU 身份未经独立核实时不套用上海地铁匹配', () async {
     final presentation = await _scanLedger(
@@ -542,6 +603,7 @@ Future<ScanPresentation> scanHarbinMirrorLedger() =>
 Future<ScanPresentation> _scanLedger(
   String serial, {
   required bool identifiedCu,
+  List<String> tuRows = _sampleRows,
   List<String> cuRows = _sampleRows,
 }) async {
   final tuPublic = '02002900FFFFFFFF0201${serial}2024010120291231AABB';
@@ -574,7 +636,7 @@ Future<ScanPresentation> _scanLedger(
     if (hex != null) return [...LocalHex.hexToBytes(hex), 0x90, 0];
     if (apdu[1] == 0xB2) {
       final slot = apdu[2];
-      final ledger = selected == 'cu' ? cuRows : _sampleRows;
+      final ledger = selected == 'cu' ? cuRows : tuRows;
       if (apdu[3] == 0xC4 && slot <= ledger.length) {
         return [...LocalHex.hexToBytes(ledger[slot - 1]), 0x90, 0];
       }

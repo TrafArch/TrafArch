@@ -7,6 +7,7 @@ import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_file_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 
 import 'support/local_wallet_fixture.dart';
 
@@ -66,6 +67,31 @@ void main() {
     final view = _cu(_bytes());
     final changedReserved = _cu(_bytes()..[2] = 1);
     _expectIndependent(_tu(view), changedReserved);
+  });
+
+  test('HEX 终端只折叠完整同笔记录，不能覆盖终端或时间冲突', () {
+    final bytes = _bytes()..[15] = 0xAB;
+    final view = _cu(bytes);
+    final tu = CommonUnitTu.decodeWalletTransaction(bytes, recordNumber: 1)!;
+    expect(_partition([tu], [view]).mirrored, [view]);
+    _expectIndependent(tu, _copyCu(view, terminal: '2000110126AC'));
+    _expectIndependent(tu, _cu([...bytes]..[15] = 0xAC));
+    _expectIndependent(tu, _copyCu(view, time: '23:04:05'));
+    _expectIndependent(tu, _copyCu(view, date: '2026-02-30'));
+  });
+
+  test('缺失的 BCD 终端与全 FF 终端都不能用于折叠', () {
+    final decimal = _cu(_bytes());
+    final blank = _bytes()..fillRange(10, 16, 0xFF);
+    final view = _cu(blank);
+    _expectIndependent(
+      _tu(decimal),
+      _copyCu(view, rawHex: decimal.record.rawHex),
+    );
+    _expectIndependent(
+      CommonUnitTu.decodeWalletTransaction(blank, recordNumber: 1)!,
+      view,
+    );
   });
 
   test(
