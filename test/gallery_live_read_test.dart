@@ -744,10 +744,11 @@ void main() {
       }
     }
 
-    for (final action in ['切页', '弹窗遮挡', '进入扫码页', '从相册导入']) {
+    for (final action in ['切页', '弹窗遮挡', '进入扫码页', '从相册导入', '取消档案导入']) {
       testWidgets('首页本地整理时$action，返回后仍可保存已读完的卡片', (tester) async {
         final reader = _ForegroundReader();
-        final app = (await startForegroundRead(tester, reader)).app;
+        final fixture = await startForegroundRead(tester, reader);
+        final app = fixture.app;
         final processing = Completer<void>();
         final complete = app.scan.onCompleted!;
         app.scan.onCompleted = (result, id, time, current) async {
@@ -761,6 +762,11 @@ void main() {
           await tester.tap(find.byKey(const ValueKey('nav-trips')));
         } else if (action == '弹窗遮挡') {
           coverHome(tester);
+        } else if (action == '取消档案导入') {
+          final row = find.text('导入卡片记录');
+          await _openSettingsControl(tester, row);
+          await tester.tapAndPump(row);
+          await tester.waitUntil(() => fixture.documents.opens == 1, '打开文件选择器');
         } else {
           await tester.tapAndPump(find.byTooltip('扫码'), advanceMs: 400);
           expect(tester.gallery.page, GalleryPage.qr);
@@ -794,6 +800,8 @@ void main() {
         } else {
           if (action == '弹窗遮挡') {
             expect(find.text('其他操作'), findsOneWidget);
+          } else if (action == '取消档案导入') {
+            expect(tester.gallery.page, GalleryPage.settings);
           } else {
             expect(tester.gallery.page, GalleryPage.qr);
           }

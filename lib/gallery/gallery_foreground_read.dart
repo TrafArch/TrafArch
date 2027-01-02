@@ -214,9 +214,7 @@ extension _ForegroundReading on _GalleryLiveRead {
     _holds++;
     try {
       if (app.scan.listening) await app.stopListening();
-      if (_attempt != null && !_deciding && !app.hasCompletedRead) {
-        await cancel();
-      }
+      if (_needsNfcSession) await cancel();
       return await operation();
     } finally {
       _holds--;
