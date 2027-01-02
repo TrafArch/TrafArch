@@ -580,7 +580,11 @@ class ArchiveDocumentStore {
       }
       final mergedSummary = existing == null
           ? null
-          : _mergeCard(existing, source);
+          : _mergeCard(
+              existing,
+              source,
+              firstTuReaderCapture: changedFingerprint,
+            );
       final combinedBatches = <String, CardReadBatch>{
         for (final batch in existing?.batches ?? const <CardReadBatch>[])
           batch.id: batch,
@@ -1015,8 +1019,9 @@ class _SummaryMerge {
 
 _SummaryMerge _mergeCard(
   CardArchiveDocument previous,
-  CardArchiveDocument incoming,
-) {
+  CardArchiveDocument incoming, {
+  required bool firstTuReaderCapture,
+}) {
   final existing = previous.card;
   final source = incoming.card;
   final fields = Map<String, dynamic>.of(existing.toJson());
@@ -1061,18 +1066,26 @@ _SummaryMerge _mergeCard(
     }
   }
 
-  bool newer(String name) =>
-      (incomingTimes[name] ?? -8640000000000000) >
-      (previousTimes[name] ?? -8640000000000000);
+  bool preferIncoming(String name) {
+    // An unbound TU-Reader card's edit time can follow the first NFC read.
+    // Its imported name and origin are only fallbacks for that verified pair.
+    if (firstTuReaderCapture &&
+        (name == 'officialName' || name == 'identity')) {
+      return source.lastReadAt != null;
+    }
+    return (incomingTimes[name] ?? -8640000000000000) >
+        (previousTimes[name] ?? -8640000000000000);
+  }
+
   for (final name in scalarFields) {
-    if (values[name] != null && (fields[name] == null || newer(name))) {
+    if (values[name] != null && (fields[name] == null || preferIncoming(name))) {
       fields[name] = values[name];
       remember(name);
     }
   }
   final takeBalance =
       source.balanceFen != null &&
-      (existing.balanceFen == null || newer('balanceFen'));
+      (existing.balanceFen == null || preferIncoming('balanceFen'));
   if (takeBalance) {
     fields['balanceFen'] = source.balanceFen;
     fields['currencyCode'] = source.currencyCode;
@@ -1085,7 +1098,8 @@ _SummaryMerge _mergeCard(
     }
   }
   if (source.identificationSource != 'unknown' &&
-      (existing.identificationSource == 'unknown' || newer('identity'))) {
+      (existing.identificationSource == 'unknown' ||
+          preferIncoming('identity'))) {
     fields['identificationSource'] = source.identificationSource;
     fields['identificationConfidence'] = source.identificationConfidence;
     remember('identity');

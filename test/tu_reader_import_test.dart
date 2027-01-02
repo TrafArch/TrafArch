@@ -1113,6 +1113,66 @@ void main() {
     },
   );
 
+  for (final pendingLocal in [true, false]) {
+    test('行旅录改名时间不覆盖首次贴卡的识别结果，未贴卡档案在本机=$pendingLocal', () async {
+      picker.file = cardFixture();
+      await importOne(exclude: 'card-fixture');
+      final pending = await singleDocument();
+      final id = pending.card.id;
+      final fingerprint = tuReaderCardFingerprints(pending.cardExtensions)
+          .single;
+      final at = pending.card.createdAt + 1000;
+      Future<void> capture(int time, String name, String source) =>
+          repository.saveIdentity(
+            fingerprint: fingerprint,
+            readAt: DateTime.fromMillisecondsSinceEpoch(time),
+            identity: CardArchiveIdentity(
+              cardType: CardTypes.chinaTunion,
+              officialName: name,
+              identificationSource: source,
+              confidence: 0.9,
+            ),
+          );
+      await capture(at, '实卡名称', CardIdentificationSources.cardCatalog);
+      final first = await singleDocument();
+      await capture(at + 1000, '更新名称', CardIdentificationSources.cityCode);
+      final newer = await singleDocument();
+
+      await restore(id, pending);
+      await repository.renameCard(id, '我的卡');
+      if (!pendingLocal) await repository.renameCard(id, null);
+      final edited = await singleDocument();
+      // The unbound copy was edited on a second device after both reads.
+      final renamed = edited.copyWith(
+        card: edited.card.copyWith(updatedAt: at + 2000),
+      );
+      await restore(id, pendingLocal ? renamed : first);
+      picker.file = fullBackup([pendingLocal ? first : renamed]);
+      await transfer.confirmImport((await transfer.pickImport())!);
+      final merged = await singleDocument();
+      expect(merged.card.customName, pendingLocal ? '我的卡' : isNull);
+      expect(merged.card.cardFingerprint, fingerprint);
+      expect(merged.batches, first.batches);
+      expect(merged.card.officialName, '实卡名称');
+      expect(
+        merged.card.identificationSource,
+        CardIdentificationSources.cardCatalog,
+      );
+      expect(merged.card.identificationConfidence, 0.9);
+      expect(merged.fieldObservationTimes['officialName'], at);
+      expect(merged.fieldObservationTimes['identity'], at);
+
+      await repository.importDocuments([newer]);
+      final updated = await singleDocument();
+      expect(updated.card.officialName, '更新名称');
+      expect(
+        updated.card.identificationSource,
+        CardIdentificationSources.cityCode,
+      );
+      expect(updated.card.customName, pendingLocal ? '我的卡' : isNull);
+    });
+  }
+
   test('uses a downloaded CU terminal index, then applies a rematch on confirmation', () async {
     picker.file = _createFixture(temp);
     final preview = (await transfer.pickImport())!;
