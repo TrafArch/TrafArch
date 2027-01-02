@@ -23,6 +23,7 @@ import 'package:transit_card_analyzer/app/trafarch_app.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/application/card_records_export.dart';
+import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_import.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_location.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
@@ -39,6 +40,8 @@ import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/card_provider_registry_asset.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tft_balances.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/updates/cnb_release.dart';
@@ -75,6 +78,7 @@ import 'package:transit_card_analyzer/shared/domain/tft_balance_source.dart';
 import 'beijing_bmac_test.dart'
     show beijingWalletSnapshot, beijingNewYearSnapshot;
 import 'qingdao_cu_wallet_regression_test.dart' show qingdaoMetroReplay;
+import 'support/archive_fixtures.dart' show capturedCuConsumption;
 import 'shanghai_local_terminal_regression_test.dart'
     show scanHarbinMirrorLedger;
 import 'support/gallery_actions.dart';
@@ -4467,6 +4471,67 @@ void main() {
       await _unmount(tester);
     });
   }
+
+  testWidgets('CU 公交同一笔流水重读补站名时年度只计一趟，仍可查看两份地点证据', (tester) async {
+    final db = testDatabase();
+    final fixture = await _showGallery(
+      tester,
+      database: db,
+      now: () => DateTime(2024, 12),
+    );
+    const id = 'cu-annotations';
+    final base = _journeyCard(id, 0, numberSuffix: 73);
+    String snapshot(bool found) => CardSessionSnapshot(
+      context: const ArchiveContext(
+        systemId: CardParserIds.cityUnion,
+        applicationId: 'A00000000386980701',
+        currencyCode: 'CNY',
+        minorUnitDigits: 2,
+      ),
+      extensions: {
+        'cuProjection': captureCuProjection([
+          capturedCuConsumption(
+            sfi: 0x1A,
+            recordNumber: found ? 2 : 1,
+            carrier: 1,
+            location: found
+                ? ReferenceMatch(ReferenceMatchStatus.matched, const [
+                    StationCodeEntry(code: '01', station: '补全车站'),
+                  ])
+                : ReferenceMatch(ReferenceMatchStatus.unavailable, const []),
+          ),
+        ]),
+      },
+    ).encode();
+    final doc = base.copyWith(
+      card: base.card.copyWith(
+        cardType: CardTypes.cityUnion,
+        sessionDataJson: Value(snapshot(true)),
+      ),
+      batches: [
+        base.batches.single.copyWith(payloadJson: snapshot(true)),
+        base.batches.single.copyWith(
+          id: 'offline',
+          readAt: 1,
+          payloadJson: snapshot(false),
+        ),
+      ],
+    );
+    await tester.runAsync(() => fixture.repository.importDocuments([doc]));
+    await _awaitStoredView(tester, db, id);
+    tester.binding.handleMemoryPressure();
+    await tester.tap(find.byTooltip('年度总结'));
+    await tester.waitForAnnualTicket('CU 公交应有年度票据');
+    await tester.pumpAndSettle();
+    expect(find.text('9 月乘车最多，共 1 趟'), findsOneWidget);
+    await tester.popAndSettle();
+    await tester.openLoadedWallet();
+    await tester.tapKeyAndLoad(const ValueKey('wallet-card-$id'));
+    expect(tester.gallery.liveLedgers[id], hasLength(2));
+    await tester.tapAndSettle(find.text('消费统计'));
+    expect(find.text('1 次'), findsOneWidget);
+    await _unmount(tester);
+  });
 
   testWidgets('年度足迹对已关联的实卡和行旅录只计一次', (tester) async {
     final repository = (await _showGallery(

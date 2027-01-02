@@ -48,6 +48,73 @@ class CuArchiveProjection {
   final Map<CuTransactionView, List<ArchiveRecordSource>> sources;
   final List<String> issues;
 
+  /// Location changes remain separate observations. For monetary totals,
+  /// a reread only adds occurrences beyond those seen together in one scan.
+  Set<CuTransactionView> repeatedDebits(
+    List<ArchiveBatchEvidence> batches, {
+    required Set<CuTransactionView> mirrored,
+  }) {
+    if (batches.length < 2 || transactions.length < 2) return const {};
+    final snapshots = {
+      for (final batch in batches) batch.id: batch.decoded.snapshot,
+    };
+    final groups = <Record, List<CuTransactionView>>{};
+    for (final view in transactions) {
+      final row = view.record;
+      final snapshot = snapshots[sources[view]?.firstOrNull?.batchId];
+      final context = snapshot?.context;
+      if (context == null ||
+          context.applicationId?.isNotEmpty != true ||
+          context.currencyCode != 'CNY' ||
+          context.minorUnitDigits != 2 ||
+          (view.interpretedAmountFen ?? 0) >= 0 ||
+          view.qingdaoMetro?.isEntry == true) {
+        continue;
+      }
+      final key = (
+        context.systemId,
+        context.applicationId,
+        context.clockBasis,
+        context.timeZoneOffsetMinutes,
+        snapshot?.cardCityCode,
+        row.sfi,
+        row.rawHex.replaceAll(' ', '').toUpperCase(),
+        row.sequence,
+        row.kind,
+        row.transactionType,
+        row.amountRaw,
+        row.terminalNumber,
+        row.transactionDate,
+        row.transactionTime,
+        view.transactionTime,
+        view.qingdaoMetro,
+      );
+      (groups[key] ??= []).add(view);
+    }
+    final repeated = <CuTransactionView>{};
+    for (final views in groups.values) {
+      if (views.length == 1) continue;
+      final counts = <String, int>{};
+      var keep = 0;
+      for (final view in views) {
+        for (final source in sources[view]!) {
+          final count = (counts[source.batchId] ?? 0) + 1;
+          counts[source.batchId] = count;
+          if (count > keep) keep = count;
+        }
+      }
+      // An already mirrored debit has a paying TU wallet. Prefer a resolved
+      // station among the other observations without changing their evidence.
+      final preferred = <CuTransactionView>{
+        ...views.where(mirrored.contains),
+        ...views.where((view) => view.location.value != null),
+        ...views,
+      };
+      repeated.addAll(preferred.skip(keep));
+    }
+    return repeated;
+  }
+
   /// A wallet amount is in fen only when every source confirms CNY cents.
   Set<CuTransactionView> transactionsInCnyFen(
     List<ArchiveBatchEvidence> batches,

@@ -5,11 +5,14 @@ import 'package:transit_card_analyzer/features/archive/domain/card_session_snaps
 import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/cu_transaction_analysis.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_file_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
 
 import 'support/archive_captures.dart';
+import 'support/archive_field_round_trip.dart';
 import 'support/archive_fixtures.dart';
+import 'support/hex_fixture.dart';
 
 void main() {
   test('CU archive freezes matching labels and raw reference identifiers', () {
@@ -232,6 +235,98 @@ void main() {
       );
     },
   );
+
+  for (final (name, first, second, expected) in [
+    ('离线后下载资料', [false], [true], 1),
+    ('最新一次资料不可用', [true], [false], 1),
+    ('旧批两槽', [false, false], [true], 2),
+    ('新批两槽', [false], [true, true], 2),
+    ('同批保留两个地点视图', [true, false], [true], 2),
+  ]) {
+    test('CU 同一原始扣款跨批次补站名不重复入账，$name', () async {
+      String capture(List<bool> matches, int offset) {
+        final transactions = [
+          for (final (i, found) in matches.indexed)
+            CuTransactionView(
+              record: CityUnionFileParser.parseWalletRecord(
+                0x18,
+                fromHex('000E001FA4000001900951802001020320261024230404'),
+                kind: CityUnionTransactionKind.consumption,
+                recordNumber: i + offset,
+              ),
+              transactionTime: DateTime.utc(2026, 10, 24, 15, 4, 4),
+              carrier: 2,
+              regionCode: '5180',
+              location: found
+                  ? ReferenceMatch(ReferenceMatchStatus.matched, const [
+                      StationCodeEntry(code: '01', station: '示例站'),
+                    ])
+                  : ReferenceMatch(ReferenceMatchStatus.unavailable, const []),
+            ),
+        ];
+        return CardSessionSnapshot(
+          context: const ArchiveContext(
+            systemId: 'city_union',
+            applicationId: 'A00000000386980701',
+            currencyCode: 'CNY',
+            minorUnitDigits: 2,
+          ),
+          extensions: {'cuProjection': captureCuProjection(transactions)},
+        ).encode();
+      }
+
+      final older = capture(first, 1);
+      final latest = capture(second, 3);
+      final original = historyFromCaptures(savedCardFixture(), [
+        older,
+        latest,
+      ], versionAt: (_) => 1);
+      final views = projectCuArchive(original).transactions;
+      expect(
+        views.map((row) => row.locationLabel),
+        containsAll(['示例站', '参考数据不可用']),
+      );
+      final stats = projectGalleryArchiveSpending(original);
+      expect(stats.total, 400 * expected);
+      expect(stats.entries, hasLength(expected));
+      expect(stats.entries.map((e) => e.record['title']), contains('示例站'));
+      final imported = await reimportArchiveFields(
+        latest,
+        previousSnapshots: [older],
+      );
+      expect(imported.importedRecords, hasLength(views.length));
+      expect(
+        imported.importedRecords.map((row) => row['amount_raw']),
+        everyElement('400'),
+      );
+      expect(
+        imported.importedRecords.where((row) => row['amount'] == '-4.00'),
+        hasLength(expected),
+      );
+      expect(projectGalleryArchiveSpending(imported).total, 400 * expected);
+    });
+  }
+
+  test('CU 跨批同秒同额的不同文件或钱包保持独立', () {
+    ArchiveBatchEvidence observation(String id, String aid, int sfi) => _batch(
+      id,
+      captureCuProjection([_capturedView(sfi: sfi)]),
+      context: ArchiveContext(
+        systemId: 'city_union',
+        applicationId: aid,
+        currencyCode: 'CNY',
+        minorUnitDigits: 2,
+      ),
+    );
+    final history = batchHistory([
+      observation('one', 'A00000000386980701', 0x18),
+      observation('two', 'A00000000386980701', 0x1A),
+      observation('three', 'D156000136', 0x1A),
+    ]);
+    final summary = projectGalleryArchiveSpending(history);
+    expect(summary.entries, hasLength(3));
+    expect(summary.total, 3);
+  });
 
   test(
     'CU identical captures from distinct application contexts stay separate',

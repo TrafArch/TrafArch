@@ -236,15 +236,20 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     );
   }
   final cu = projectCuArchive(history);
-  final independent = partitionShanghaiArchiveMirroredRecords(
+  final partition = partitionShanghaiArchiveMirroredRecords(
     history: history,
     cityUnion: cu,
-  ).independent;
+  );
+  final repeated = cu.repeatedDebits(
+    history.batches,
+    mirrored: partition.mirrored.toSet(),
+  );
   final cnyTransactions = cu.transactionsInCnyFen(history.batches);
-  for (final transaction in independent) {
+  for (final transaction in partition.independent) {
     final debit = transaction.interpretedAmountFen;
     if (debit == null ||
         debit >= 0 ||
+        repeated.contains(transaction) ||
         transaction.qingdaoMetro?.isEntry == true ||
         !cnyTransactions.contains(transaction)) {
       continue;

@@ -3284,10 +3284,15 @@ List<GalleryRecord> _galleryRecords(
   }
   final cu = projectCuArchive(history);
   if (cu.issues.isNotEmpty) annual?.partial = true;
-  final independent = partitionShanghaiArchiveMirroredRecords(
+  final cuPartition = partitionShanghaiArchiveMirroredRecords(
     history: history,
     cityUnion: cu,
-  ).independent;
+  );
+  final independent = cuPartition.independent;
+  late final repeatedCu = cu.repeatedDebits(
+    history.batches,
+    mirrored: cuPartition.mirrored.toSet(),
+  );
   final cuEntries = describeCuTrips(
     independent,
     amountsInFen: cu.transactionsInCnyFen(history.batches),
@@ -3308,7 +3313,12 @@ List<GalleryRecord> _galleryRecords(
       citySystem: 'cu',
     );
     records.add(row);
-    annual?.cityUnion(row, journey, cu, cuSources!);
+    if (annual != null &&
+        !journey.events.any(
+          (event) => repeatedCu.contains(cuSources![event.payload]),
+        )) {
+      annual.cityUnion(row, journey, cu, cuSources!);
+    }
   }
   for (final local in history.localCardRecords) {
     final profile = localTripProfileOf(local.fields, cardType: local.cardType);

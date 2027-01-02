@@ -535,6 +535,10 @@ List<Map<String, dynamic>> _projectArchiveRecords(
       history: history,
       cityUnion: cu,
     ).mirrored.toSet();
+    late final repeatedCu = cu.repeatedDebits(
+      history.batches,
+      mirrored: mirrors,
+    );
     for (final view in cu.transactions) {
       final record = view.record;
       final location = view.location.value;
@@ -562,6 +566,7 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         'line_code': location?.lineCode,
         'amount':
             !mirrored &&
+                (!reconcileFares || !repeatedCu.contains(view)) &&
                 cny &&
                 amount != null &&
                 view.qingdaoMetro?.isEntry != true

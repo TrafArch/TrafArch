@@ -216,6 +216,7 @@ void main() {
       },
     ).encode();
     await expectReplayedAfterUpgrade(snapshot, 13);
+    await expectReplayedAfterUpgrade(snapshot, 15);
   });
 
   test('旧版岭南通双钱包详情重新核对短读身份', () async {
