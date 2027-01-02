@@ -10,6 +10,7 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_updates.dart';
+import 'package:transit_card_analyzer/features/updates/cnb_release.dart';
 import 'package:transit_card_analyzer/features/updates/update_service.dart';
 import 'package:transit_card_analyzer/features/updates/update_prompt.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
@@ -19,6 +20,7 @@ import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
+import 'package:transit_card_analyzer/platform/updates/android_update_platform.dart';
 
 import 'support/gallery_actions.dart';
 import 'support/gallery_view.dart';
@@ -44,6 +46,28 @@ UpdateService _customService(UpdateFetch fetch) => UpdateService(
   manifestUrl: 'https://example.com/manifest',
   fetch: fetch,
 );
+
+class _DirectUpdates extends Fake implements AndroidUpdatePlatform {
+  @override
+  void listen(VoidCallback? changed) {}
+
+  @override
+  Future<UpdateDevice> device() async => UpdateDevice.fromMap({
+    'distributionChannel': 'direct',
+    'trusted': true,
+    'build': 2337,
+    'version': '2.0.0-beta.5',
+    'sdk': 34,
+    'abis': ['arm64-v8a'],
+  });
+
+  @override
+  Future<InstallStatus> status() async =>
+      InstallStatus.fromMap({'state': 'idle'});
+
+  @override
+  Future<bool> cached(Map<String, Object> target) async => false;
+}
 
 class _DelayedClose extends Fake implements ForegroundNfcChannel {
   final closed = Completer<void>();
@@ -178,24 +202,42 @@ void main() {
     });
   }
 
-  for (final waitingForPresenter in [false, true]) {
+  for (final (cnb, waitingForPresenter) in [
+    (false, false),
+    (false, true),
+    (true, false),
+    (true, true),
+  ]) {
+    final source = cnb ? '默认 CNB 源' : '自定义源';
     final phase = waitingForPresenter ? '等待展示' : '等待清单';
-    testWidgets('手动检查自定义源$phase时进入致谢再返回，不弹旧结果且可重新检查', (tester) async {
+    testWidgets('手动检查$source$phase时进入致谢再返回，不弹旧结果且可重新检查', (tester) async {
       tester.useGallerySize(const Size(412, 892), dimensionsOnly: true);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final response = Completer<Uint8List>();
       final reader = _DelayedClose();
       var requests = 0;
+      final manifest = cnb
+          ? File('test/fixtures/cnb/latest-2338.json').readAsBytesSync()
+          : _manifestBytes(2);
+      Future<Uint8List> fetch(Uri _, int _) {
+        requests++;
+        return response.future;
+      }
+
       final app = AppDependencies(
         channel: reader,
         database: testDatabase(),
         bundle: MissingTestAssets(),
         settingsStore: MemorySettingsStore(),
         logger: AppLogger(store: MemoryLogStore()),
-        updateService: _customService((_, _) {
-          requests++;
-          return response.future;
-        }),
+        updatePlatform: cnb ? _DirectUpdates() : null,
+        updateService: cnb
+            ? UpdateService(
+                currentBuild: 2337,
+                manifestUrl: CnbRelease.latest,
+                fetch: fetch,
+              )
+            : _customService(fetch),
       );
       addTearDown(app.dispose);
       await tester.runAsync(app.init);
@@ -216,7 +258,7 @@ void main() {
       if (waitingForPresenter) {
         // The real presenter waits for passive listening to close.
         unawaited(app.scan.waitForTag());
-        response.complete(_manifestBytes(2));
+        response.complete(manifest);
         await tester.pump();
         expect(app.scan.releasing, isTrue);
       }
@@ -227,13 +269,16 @@ void main() {
       if (waitingForPresenter) {
         reader.closed.complete();
       } else {
-        response.complete(_manifestBytes(2));
+        response.complete(manifest);
       }
       await tester.pumpAndSettle();
+      final prompt = find.text(cnb ? '发现新版本' : '发现新版本 next');
       expect(find.byType(AlertDialog), findsNothing);
+      expect(prompt, findsNothing);
+      expect(find.text('请先完成当前操作，再查看更新'), findsNothing);
       expect(requests, 1);
       await tester.tapAndSettle(check);
-      expect(find.text('发现新版本 next'), findsOneWidget);
+      expect(prompt, findsOneWidget);
       expect(requests, 2);
       await tester.tapAndSettle(find.text('暂不更新'));
       await tester.pumpWidget(const SizedBox.shrink());

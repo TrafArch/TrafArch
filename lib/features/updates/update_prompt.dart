@@ -398,9 +398,11 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
     final revision = _taskRevision;
     final service = widget.service;
     final controller = widget.controller;
-    // A settings subpage can open and close while a custom check waits.
-    // The original route is current again, but the old prompt has expired.
-    final navigation = controller == null ? widget.navigationRevision : null;
+    // A new check belongs to the settings visit that started it. Existing
+    // download and installation tasks remain available across navigation.
+    final navigation = controller?.hasTask == true
+        ? null
+        : widget.navigationRevision;
     final origin = navigation?.call();
     bool current() =>
         _current &&
@@ -408,7 +410,8 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
         identical(controller, widget.controller) &&
         identical(resolver, _resolver) &&
         (controller?.foreground ?? _appInForeground) &&
-        navigation?.call() == origin &&
+        (controller?.device?.isGooglePlay == true ||
+            navigation?.call() == origin) &&
         revision == _taskRevision;
     setState(() {
       _checking = true;
@@ -440,7 +443,7 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
         if (!current()) return;
         setState(() => _checking = false);
         if (result == UpdateCheck.available || result == UpdateCheck.task) {
-          await _openTask(controller);
+          await _openTask(controller, checkIsCurrent: current);
         } else {
           _feedback(
             result == UpdateCheck.ahead ? '当前版本高于公开发布版本' : latestVersionMessage,
@@ -490,22 +493,27 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
     }
   }
 
-  Future<void> _openTask(UpdateController controller) async {
+  Future<void> _openTask(
+    UpdateController controller, {
+    bool Function()? checkIsCurrent,
+  }) async {
+    // The presenter may still be waiting for passive NFC listening to stop.
+    bool permit() =>
+        checkIsCurrent?.call() ?? (_current && controller.foreground);
+
     // A manual refresh can invalidate the automatic prompt while its host
     // waits for passive NFC listening to stop. Reuse only a shown route.
     final existing = _activeRelease[controller];
     if (existing != null) {
-      if (await existing || !mounted || !_current || !controller.foreground) {
-        return;
-      }
+      if (await existing || !mounted || !permit()) return;
     }
     final opened = await _showRelease(
       context,
       controller,
       widget.presenter,
-      permit: () => _current && controller.foreground,
+      permit: permit,
     );
-    if (!opened && _current) _feedback('请先完成当前操作，再查看更新');
+    if (!opened && permit()) _feedback('请先完成当前操作，再查看更新');
   }
 
   Future<void> _openReleasePage() async {
