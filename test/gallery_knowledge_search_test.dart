@@ -141,6 +141,44 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('手动开合线路保留搜索高亮和编码来源，不重复定位或自动展开', (tester) async {
+    await openKnowledge(tester, () async => index);
+    await tester.tapAndSettle(entry);
+    const code = '1000010001';
+    await submitQuery(tester, code);
+    await tester.tapAndSettle(find.widgetWithText(ListTile, code));
+    final first = find.byValueKey('knowledge-line-toggle-TU:0');
+    final second = find.byValueKey('knowledge-line-toggle-TU:1');
+    final row = find.byValueKey('knowledge-city-station-TU:0:0');
+    void expectMatch() {
+      expect(row.descendant(find.text('站1')), findsOneWidget);
+      expect(row.descendant(find.text('匹配编码 $code')), findsOneWidget);
+      expect(row.descendant(find.text('来源字段 M0.i0.a')), findsOneWidget);
+      final tokens = Theme.of(tester.element(row)).extension<GalleryTokens>()!;
+      expect(
+        (tester.widget<Container>(row).decoration! as BoxDecoration).color,
+        tokens.tone,
+      );
+    }
+
+    expectMatch();
+    final initial = tester.getTopLeft(first).dy;
+    await tester.dragAndSettle(second, const Offset(0, 120));
+    final moved = tester.getTopLeft(first).dy;
+    expect(moved, greaterThan(initial));
+    await tester.tapAndSettle(second);
+    expect(find.text('站2'), findsOneWidget);
+    expectMatch();
+    expect(tester.getTopLeft(first).dy, closeTo(moved, .1));
+
+    await tester.tapAndSettle(first);
+    await tester.tapAndSettle(second);
+    expect(row, findsNothing);
+    await tester.tapAndSettle(first);
+    expectMatch();
+    expect(tester.getTopLeft(first).dy, closeTo(moved, .1));
+  });
+
   testWidgets('nested knowledge cities retain their own route selection', (
     tester,
   ) async {

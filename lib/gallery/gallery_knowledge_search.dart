@@ -631,8 +631,6 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
                 c.knowledgeExpanded.remove(id);
               } else {
                 c.knowledgeExpanded.add(id);
-                _entry.knowledge?.station = null;
-                _entry.knowledge?.code = null;
               }
             }),
             child: Padding(
