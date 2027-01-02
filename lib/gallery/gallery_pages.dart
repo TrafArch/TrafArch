@@ -2231,14 +2231,17 @@ extension _GalleryPages on _GalleryViewState {
       children: [
         Expanded(child: body),
         if (settings != null && settings.hasUnsavedSettings)
-          MaterialBanner(
-            content: const Text('部分设置尚未保存到本机'),
-            actions: [
-              TextButton(
-                onPressed: settings.retryUnsavedSettings,
-                child: const Text('重试保存'),
-              ),
-            ],
+          SafeArea(
+            top: false,
+            child: MaterialBanner(
+              content: const Text('部分设置尚未保存到本机'),
+              actions: [
+                TextButton(
+                  onPressed: settings.retryUnsavedSettings,
+                  child: const Text('重试保存'),
+                ),
+              ],
+            ),
           ),
       ],
     );

@@ -2297,6 +2297,12 @@ void main() {
     (tester) async {
       final store = _FailThemeWrite();
       final fixture = await _showGallery(tester, settingsStore: store);
+      const navigation = FakeViewPadding(bottom: 48);
+      tester.view.padding = navigation;
+      tester.view.viewPadding = navigation;
+      addTearDown(tester.view.resetPadding);
+      addTearDown(tester.view.resetViewPadding);
+      await tester.pumpAndSettle();
       final dark = find.text('深色');
       await _openSettingsControl(tester, dark);
       await tester.tapAndSettle(dark);
@@ -2304,6 +2310,14 @@ void main() {
       await fixture.app.settings.setHapticEnabled(false);
       await tester.pumpAndSettle();
       expect(find.text('部分设置尚未保存到本机').hitTestable(), findsOneWidget);
+      final retry = find.widgetWithText(TextButton, '重试保存');
+      expect(
+        tester.getBottomLeft(retry).dy,
+        lessThanOrEqualTo(
+          (tester.view.physicalSize.height - navigation.bottom) /
+              tester.view.devicePixelRatio,
+        ),
+      );
       store.fail = false;
       await tester.tapAndSettle(find.text('重试保存'));
       expect(store.values[SettingsKeys.themeMode], 'dark');
