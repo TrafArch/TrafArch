@@ -38,7 +38,7 @@ class ExchangePolicy {
     retry6700: true,
     correctContinuationLe: true,
   );
-  static const transit = ExchangePolicy();
+  static const transit = ExchangePolicy(correctContinuationLe: true);
   ExchangePolicy withStrictLength(bool strict) => ExchangePolicy(
     follow6100: follow6100,
     correct6c00: correct6c00,

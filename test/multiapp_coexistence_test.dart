@@ -29,6 +29,42 @@ import 'support/tu_scenario.dart';
 
 // 一芯多应用卡只读取交通应用，APDU 由离线夹具重放。
 void main() {
+  for (final correction in ['6C12', '6C00', '重复 6C12']) {
+    test('TU 公共文件只按非零 6C 校正一次 GET RESPONSE 长度 $correction', () async {
+      const full = _ChipLink._tuPublic;
+      final link = _ChipLink();
+      final requests = <String>[];
+      final scan = await link.intercept((hex) {
+        if (link.selected != 'tu') return null;
+        if (hex == '00B0950000' || hex.startsWith('00C0')) requests.add(hex);
+        return switch (hex) {
+          '00B0950000' => fromHex('${full.substring(0, 24)}6114'),
+          '00C0000014' => fromHex(correction == '6C00' ? '6C00' : '6C12'),
+          '00C0000012' when correction == '重复 6C12' => fromHex('6C12'),
+          '00C0000012' => okHex(full.substring(24)),
+          _ => null,
+        };
+      }).scan();
+      final wallet = scan.applications.singleApp('tu');
+      if (correction == '6C12') {
+        expect(
+          scan.result?.parsedCard.info.applicationSerial,
+          _ChipLink._serial,
+        );
+        expect(wallet.observations['SFI 0x15'], full);
+        expect(wallet.balanceFen, 10000);
+      } else {
+        expect(wallet.cardNumber, isNull);
+        expect(wallet.balanceFen, isNull);
+      }
+      expect(requests, [
+        '00B0950000',
+        '00C0000014',
+        if (correction != '6C00') '00C0000012',
+      ]);
+    });
+  }
+
   for (final (prefix, fci, command, accepted) in [
     (_ChipLink._tuPublic.substring(0, 40), false, '00B095140A', true),
     ('', true, '00B0950000', true),
