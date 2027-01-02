@@ -337,7 +337,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       -debit,
       'CNY',
       2,
-      tuReaderText(row['time']),
+      galleryFieldRecordTime(row),
       _spendingKind(_tuReaderDebitMode(row)),
       tuReaderText(row['station']) ??
           tuReaderText(row['line']) ??

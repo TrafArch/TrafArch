@@ -9378,6 +9378,8 @@ void main() {
     final original = _tuReaderArchive();
     final rows = [
       original.importedRecords.first,
+      {...original.importedRecords.last, 'time': '2024-05-01T25:00:00'},
+      {...original.importedRecords.last, 'time': '2024-04-30 12:15'},
       for (final time in ['2024-04', 20240401, '2024-02-31T08:00:00'])
         {...original.importedRecords.last, 'time': time},
       {
@@ -9406,14 +9408,19 @@ void main() {
     await tester.tapKeyAndLoad(ValueKey('wallet-card-$id'));
     final live = tester.gallery;
     final ledger = live.ledger(live.selectedCard);
-    expect(ledger, hasLength(5));
+    expect(ledger, hasLength(7));
     expect(ledger.first['isoDate'], '2024-05-01');
-    expect(ledger[1]['isoDate'], '2024-04-01');
-    expect(ledger[1]['title'], '交易记录');
-    expect(ledger[1]['amount'], '未知');
-    expect(ledger[1]['balanceAfter'], isNull);
-    expect(ledger.skip(2).every((row) => row['isoDate'] == null), isTrue);
-    expect(ledger.skip(1).every((row) => row['time'] == '未记录'), isTrue);
+    expect(ledger.first['time'], '08:30:00');
+    expect(ledger[1]['isoDate'], '2024-05-01');
+    expect(ledger[1]['time'], '未记录');
+    expect(ledger[2]['isoDate'], '2024-04-30');
+    expect(ledger[2]['time'], '12:15');
+    expect(ledger[3]['isoDate'], '2024-04-01');
+    expect(ledger[3]['title'], '交易记录');
+    expect(ledger[3]['amount'], '未知');
+    expect(ledger[3]['balanceAfter'], isNull);
+    expect(ledger.skip(4).every((row) => row['isoDate'] == null), isTrue);
+    expect(ledger.skip(3).every((row) => row['time'] == '未记录'), isTrue);
     expect(ledger.every((row) => row['tuReaderRaw'] != null), isTrue);
     final saved = await tester.runAsync(
       () => app.cardRepository.exportDocuments(),

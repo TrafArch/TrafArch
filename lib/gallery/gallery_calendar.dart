@@ -10,7 +10,14 @@ DateTime galleryCalendarDay(DateTime date) =>
 /// establish the card's calendar day for a ticket or a spending period.
 String? galleryFieldRecordTime(Map<String, dynamic> row) {
   if (row['time_basis'] == 'stored_epoch_unverified') return null;
-  for (final key in const ['time', 'exit_time', 'entry_time']) {
+  // TU Reader has one transaction date. Unrelated extension fields must
+  // not provide a substitute when its original time is missing.
+  final keys =
+      row.containsKey('tu_reader_originals') ||
+          row.containsKey('tu_reader_wallet_transaction')
+      ? const ['time']
+      : const ['time', 'exit_time', 'entry_time'];
+  for (final key in keys) {
     final value = row[key];
     if (value is String && value.trim().isNotEmpty) {
       return archiveFieldDisplayTime(value.trim());

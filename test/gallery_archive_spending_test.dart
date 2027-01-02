@@ -1395,6 +1395,37 @@ void main() {
     expect(spending.rideCount, 3);
   });
 
+  test('行旅录旧备份时钟越界只保留有效日期，日期无效时不展示时刻', () {
+    final summary = projectGalleryArchiveSpending(
+      ArchiveHistoryResult(
+        card: null,
+        importedRecords: [
+          for (final time in [
+            '2024-04-30T25:00:00',
+            '2024-04-30T11:00:60',
+            '2024-04-30 12:15',
+            '2024-02-31T08:00:00',
+          ])
+            {
+              'tu_reader_wallet_transaction': true,
+              'currency': 'CNY',
+              'time': time,
+              'tu_reader_amount_fen': -150,
+            },
+        ],
+      ),
+    );
+    expect(summary.total, 600);
+    expect(summary.daily, {DateTime.utc(2024, 4, 30): 450});
+    expect(summary.undatedCount, 1);
+    expect(summary.entries.map((e) => e.record['time']), [
+      '12:15',
+      null,
+      null,
+      null,
+    ]);
+  });
+
   test('行旅录旧备份的非文本日期、站名与非整数金额不会阻断其他消费', () {
     const row = {
       'tu_reader_wallet_transaction': true,

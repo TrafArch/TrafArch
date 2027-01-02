@@ -3548,7 +3548,7 @@ void _appendImportedRecords(
 GalleryRecord _tuReaderGalleryRecord(Map<String, dynamic> row) {
   // Full backups retain scalar source fields, including older non-text values.
   // Bad display metadata must not prevent the other rows from being shown.
-  final time = tuReaderText(row['time']);
+  final time = galleryFieldRecordTime(row);
   final prefix = tuReaderDay(time);
   final day = galleryRecordedDate({'isoDate': prefix}) == null ? null : prefix;
   final type = tuReaderText(row['record_type']);
@@ -3612,7 +3612,7 @@ GalleryRecord _tuReaderGalleryRecord(Map<String, dynamic> row) {
     'mode': type ?? '其他',
     'date': day ?? '未知日期',
     'isoDate': day,
-    'time': day == null || time == null || time.length < 19
+    'time': day == null || time == null || time.length < 16
         ? '未记录'
         : time.substring(11),
     'amount': tuReaderText(row['amount']) ?? '未知',
