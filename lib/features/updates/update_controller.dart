@@ -53,7 +53,9 @@ class UpdateController extends OwnedNotifier {
   bool get _apkAllowed => !disposed && device?.canUpdateApk == true;
   bool _readDevice = false;
   UpdateManifest? manifest;
-  UpdateManifest? _newerRelease;
+  // A later device lookup can fail while the old download is still running.
+  // Keep the selected target. Starting a download still requires a live device.
+  ({UpdateManifest manifest, ApkTarget preferred})? _newerRelease;
   ApkTarget? target;
   ApkTarget? recommended;
   UpdateStage stage = UpdateStage.idle;
@@ -183,15 +185,16 @@ class UpdateController extends OwnedNotifier {
       throw const UpdateFailure('检查更新失败，请稍后重试');
     }
     if (hasSession || _installing) return UpdateCheck.task;
+    final release = found.release!;
+    final preferred = release.select(local.abis);
     // A package awaiting removal must not become installable
     // again just because the user re-opened the task via Check for updates.
     if (transferring || stage == UpdateStage.cleanupFailed) {
-      final release = found.release!;
       _newerRelease =
           found.build > target!.build &&
               local.sdk >= release.minSdk &&
-              release.select(local.abis) != null
-          ? found
+              preferred != null
+          ? (manifest: found, preferred: preferred)
           : null;
       return UpdateCheck.task;
     }
@@ -201,11 +204,9 @@ class UpdateController extends OwnedNotifier {
           ? UpdateCheck.current
           : UpdateCheck.ahead;
     }
-    final release = found.release!;
     if (local.sdk < release.minSdk) {
       throw UpdateFailure('新版本需要 Android API ${release.minSdk} 或更高版本');
     }
-    final preferred = release.select(local.abis);
     if (preferred == null) throw const UpdateFailure('暂无兼容此设备架构的安装包');
     final previous = target;
     _newerRelease = null;
@@ -214,7 +215,7 @@ class UpdateController extends OwnedNotifier {
         (found.build != previous.build ||
             release.apks[previous.abi]?.sha256 != previous.sha256)) {
       if (found.build > previous.build && _hasVerifiedPackage) {
-        _newerRelease = found;
+        _newerRelease = (manifest: found, preferred: preferred);
         resumedPermission = false;
         _set(UpdateStage.ready);
         return UpdateCheck.task;
@@ -356,12 +357,12 @@ class UpdateController extends OwnedNotifier {
 
   String? get newerNotice => !_hasVerifiedPackage || _newerRelease == null
       ? null
-      : '发现更新的构建 ${_newerRelease!.build}，删除此安装包后可查看新版本。';
+      : '发现更新的构建 ${_newerRelease!.manifest.build}，删除此安装包后可查看新版本。';
 
   void _switchToNewer() {
     if (_newerRelease case final newer?) {
-      manifest = newer;
-      recommended = target = newer.release!.select(device!.abis)!;
+      manifest = newer.manifest;
+      recommended = target = newer.preferred;
       _newerRelease = null;
     }
   }
@@ -369,7 +370,7 @@ class UpdateController extends OwnedNotifier {
   void _requireRedownload(String failure) {
     // There is no longer a usable file to keep. A retry should target the
     // latest compatible release we already checked, just like cancellation.
-    final newer = _newerRelease;
+    final newer = _newerRelease?.manifest;
     _switchToNewer();
     received = 0;
     resumedPermission = false;

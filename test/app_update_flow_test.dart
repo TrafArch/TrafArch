@@ -59,6 +59,7 @@ void main() {
   String? installerError;
   String? confirmationError;
   String? stateAfterSubmitError;
+  bool deviceUnavailable = false;
   bool statusUnavailable = false;
   bool cancelFails = false;
   String? verificationError;
@@ -76,6 +77,7 @@ void main() {
     installerError = null;
     confirmationError = null;
     stateAfterSubmitError = null;
+    deviceUnavailable = false;
     statusUnavailable = false;
     cancelFails = false;
     verificationError = null;
@@ -107,6 +109,7 @@ void main() {
         case 'openPlayStoreDetails':
           return 'store';
         case 'device':
+          if (deviceUnavailable) throw PlatformException(code: 'busy');
           return {
             'build': installed,
             'version': '2.0.0-beta.5',
@@ -1050,6 +1053,54 @@ void main() {
       await pending;
       expect(calls, contains('cancelInstall'));
       expectNoCalls(['submit', 'discard']);
+    });
+  }
+
+  for (final cancel in [true, false]) {
+    test('查到新版后设备查询失败，旧包${cancel ? '取消' : '中断'}仍能结束并在恢复后重试', () async {
+      abis = ['x86_64'];
+      await controller.check();
+      controller.toggleUniversal();
+      final pending = controller.startDownload();
+      await Future<void>.delayed(Duration.zero);
+      expect(transfer.selected.abi, 'universal');
+      body = newerRelease();
+      expect(await controller.check(), UpdateCheck.task);
+      deviceUnavailable = true;
+      await expectLater(controller.check(), throwsA(isA<UpdateFailure>()));
+      expect(controller.device, isNull);
+      expect(requests, 2);
+
+      if (cancel) {
+        controller.cancelDownload();
+      } else {
+        transfer.done.completeError(const UpdateFailure('下载中断'));
+      }
+      await pending;
+      expect(
+        controller.stage,
+        cancel ? UpdateStage.available : UpdateStage.failed,
+      );
+      expect(controller.working, isFalse);
+      expect(controller.received, 0);
+      expect(controller.manifest!.build, 2339);
+      expect(controller.target!.build, 2339);
+      expect(controller.target!.abi, 'x86_64');
+      expect(controller.recommended, same(controller.target));
+      if (!cancel) expect(controller.message, contains('2339'));
+      expect(calls.where((call) => call == 'cancelDownload'), hasLength(1));
+
+      await controller.startDownload();
+      expect(calls.where((call) => call == 'prepare'), hasLength(1));
+      deviceUnavailable = false;
+      expect(await controller.check(), UpdateCheck.available);
+      transfer = _Transfer();
+      final retry = controller.startDownload();
+      await Future<void>.delayed(Duration.zero);
+      expect(transfer.selected.build, 2339);
+      expect(transfer.selected.abi, 'x86_64');
+      controller.cancelDownload();
+      await retry;
     });
   }
 
