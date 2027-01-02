@@ -1977,7 +1977,9 @@ class _GalleryLiveRead extends ChangeNotifier
     try {
       if (_closing) {
         await app.stop();
-      } else if (!app.finishingReadLocally) {
+      } else if (!app.finishingReadLocally && !_deciding && _conflict == null) {
+        // A local save prompt owns no NFC session. Cancelling it here would
+        // record a skip even though the user only opened the QR page.
         await cancel();
       }
       if (_disposed || _qrOpenInterrupted || !_homeVisible) return true;

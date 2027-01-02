@@ -8807,6 +8807,32 @@ void main() {
     },
   );
 
+  testWidgets('旧卡等候确认时打开扫码，返回仍能更新原卡余额', (tester) async {
+    final fixture = await _showGallery(tester);
+    tester.view.physicalSize = const Size(1024, 768);
+    await tester.pumpAndSettle();
+    final app = fixture.app;
+    await app.setArchiveConflictPolicy(ArchiveConflictPolicy.ask);
+    await _read(tester, '开始读取', saveNew: true);
+    final original = (await tester.savedCards(fixture.repository))!.single;
+    fixture.native.balanceFen = 8000;
+    fixture.native.readAt = _readAt.add(const Duration(minutes: 1));
+    await _read(tester, '再次读取');
+    final pending = app.pendingCardSave!;
+    expect(find.text('更新'), findsOneWidget);
+    await tester.tapAndSettle(find.byTooltip('扫码'));
+    expect(tester.gallery.page, GalleryPage.qr);
+    await tester.popAndSettle();
+    expect(app.pendingCardSave, same(pending));
+    expect((await tester.savedCards(fixture.repository))!.single, original);
+    await tester.tapAndLoad(find.text('更新'));
+    final updated = (await tester.savedCards(fixture.repository))!.single;
+    expect(updated.id, original.id);
+    expect(updated.balanceFen, 8000);
+    expect(app.pendingCardSave, isNull);
+    await _unmount(tester);
+  });
+
   testWidgets(
     '2.x settings persist and apply ask/skip/overwrite to the same archive',
     (tester) async {
