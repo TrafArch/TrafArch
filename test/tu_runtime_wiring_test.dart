@@ -25,6 +25,7 @@ void main() {
       data.add('4520', '45201121', 'M0.a0.a', '甲线', '丙站');
       data.add('4520', '45201121', 'M0.a0.a', '乙线', '丙站');
       data.add('1610', '413180000003', 'M0.n0.a', '2', '丁站', kind: 'bus');
+      data.add('3010', '301007001200', 'M0.E.a', '7路', '独立公交站', kind: 'bus');
       data.add(
         '5840',
         '518024',
@@ -112,6 +113,37 @@ void main() {
     expect(trip.stationLabel, '铜陵新村');
     expect(trip.stationConfidence, StationMatchConfidence.exact);
   }, skip: '收到针对合肥铜陵新村站名的 bug 反馈并要求修复时恢复');
+
+  for (final rail in [true, false]) {
+    test('明确的轨道记录不借用 0x18 基础终端的公交站名，轨道关联=$rail', () {
+      final time = DateTime(2026, 10, 20, 12);
+      final card = referenceCard(
+        'tu runtime wiring',
+        time,
+        info: const TUnionCardInfo(cityCode: '3010'),
+        terminal: '301007001200',
+        process: rail
+            ? TUnionProcessRecord(
+                sfi: 0x1A,
+                recordNumber: 1,
+                recordName: '轨道记录',
+                raw: const [],
+                railTransit: TransitRecord(
+                  statusCode: 2,
+                  exitCityCode: '3010',
+                  exitTime: time,
+                  exitAmountFen: 100,
+                ),
+              )
+            : null,
+      );
+      final trip = AnalysisEngine(knowledge).analyze(card).trips.single;
+      expect(trip.displayApplicationKey != null, rail);
+      expect(trip.terminalId, '301007001200');
+      expect(trip.stationLabel, rail ? null : '独立公交站');
+      expect(trip.lineLabel, rail ? null : '7路');
+    });
+  }
 
   test('Taiyuan basic terminal resolves the rail station', () {
     final time = DateTime(2026, 10, 20, 12);

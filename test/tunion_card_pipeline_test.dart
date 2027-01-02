@@ -1345,6 +1345,61 @@ void main() {
       expect(trip.stationLabel, '02'); // 上车站点原始编码
     });
 
+    for (final source in ['1E', '1A', '仅钱包']) {
+      test('0x18 终端切片的公交站线不能覆盖已确认的轨道记录，$source', () {
+        final time = DateTime(2026, 10, 2, 8);
+        final mixed = KnowledgeBase(
+          cities: kb.cities,
+          issuers: kb.issuers,
+          terminalRules: kb.terminalRules,
+          stationCodes: StationCodeTable.fromDatasets(const [
+            StationDataset(
+              file: 'local-bus',
+              cityCode: '3910',
+              kind: 'bus',
+              codes: {
+                '0712': StationCodeEntry(
+                  code: '0712',
+                  type: '公交',
+                  line: '7路',
+                  station: '公交站',
+                ),
+              },
+            ),
+            fuzhouMetro,
+          ]),
+        );
+        final card = _walletCard(
+          [
+            _txn(
+              seq: 1,
+              time: time,
+              amountFen: 0,
+              terminalId: '391007001200',
+              rawType: 9,
+            ),
+          ],
+          info: const TUnionCardInfo(cityCode: '3910'),
+          processes: [
+            if (source == '1E') _entryRecord(time: time),
+            if (source == '1A') _railEntryRecord(time: time),
+          ],
+        );
+        final trip = AnalysisEngine(mixed).analyze(card).trips.single;
+        expect(trip.location?.lineCode, '07');
+        expect(trip.location?.stationCode, '12');
+        if (source == '仅钱包') {
+          expect(trip.stationLabel, '公交站');
+          expect(trip.lineLabel, '7路');
+        } else {
+          expect(trip.appTypeName, '城市轨道交通');
+          expect(trip.stationLabel, source == '1E' ? '苏洋' : '12');
+          expect(trip.lineLabel, source == '1E' ? '2号线' : '07');
+          expect(trip.stationType, isNot('公交'));
+        }
+      });
+    }
+
     test('终端解码编码 → 站点代码表补齐线路/站点名称', () {
       final trip = fuzhouTrips(
         _txn(

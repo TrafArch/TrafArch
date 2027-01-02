@@ -416,6 +416,7 @@ class StationCodeTable {
     String? lineCode,
     String? stationCode,
     String? cityCode,
+    bool railOnly = false,
   }) {
     final line = lineCode ?? '';
     final station = stationCode ?? '';
@@ -431,6 +432,14 @@ class StationCodeTable {
       if (line.isNotEmpty) line,
     ];
     for (final candidate in candidates) {
+      if (railOnly) {
+        if (cityCode == null) return null;
+        final match = matchTuRailKeyExact(cityCode: cityCode, key: candidate);
+        if (match.isUnmatched) continue;
+        return match.confidence == StationMatchConfidence.exact
+            ? match.entry
+            : null;
+      }
       final entry = lookup(code: candidate, cityCode: cityCode);
       if (entry != null) return entry;
     }
