@@ -15,6 +15,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_session_snaps
 import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
 import 'support/archive_fixtures.dart';
 
@@ -142,14 +143,16 @@ void main() {
 
   test('重复打开已核实的旧详情无需重扫正文，同修订换格式和改档均须重验', () async {
     await repo.importDocuments([
-      _document('甲').copyWith(importedRecords: const [
-        {
-          'entry_time': '2026-11-30T23:50:00',
-          'amount': '-3.00',
-          'currency': 'CNY',
-          'source': 'TU 0x1A',
-        },
-      ]),
+      _document('甲').copyWith(
+        importedRecords: const [
+          {
+            'entry_time': '2026-11-30T23:50:00',
+            'amount': '-3.00',
+            'currency': 'CNY',
+            'source': 'TU 0x1A',
+          },
+        ],
+      ),
     ]);
     final input = await source();
     await index.publish(input.key, _data);
@@ -272,21 +275,54 @@ void main() {
     await expectReplayedAfterUpgrade(snapshot, 19);
   });
 
-  test('含 TU 过程记录的旧详情重建前重新核对扣款日', () async {
-    final snapshot = CardSessionSnapshot(
-      processTrips: [
-        TUnionTripRecord(
-          typeCode: 6,
-          terminalId: '0000300089000340',
-          appTypeCode: 2,
-          lineStationCode: '00010002000300',
-          amountFen: 200,
-          balanceFen: 9000,
-          time: DateTime(2026, 10, 1),
-        ),
-      ],
-    ).encode();
-    await expectReplayedAfterUpgrade(snapshot, 17);
+  test('只有 TU 过程记录的兼容详情不重载原档，存在钱包关联时须先核对扣款日', () async {
+    final cycle = TUnionTripRecord(
+      typeCode: 6,
+      terminalId: '0000300089000340',
+      appTypeCode: 2,
+      lineStationCode: '00010002000300',
+      amountFen: 200,
+      balanceFen: 9000,
+      time: DateTime(2026, 10, 1),
+    );
+    String capture([TransitTrip? wallet]) =>
+        CardSessionSnapshot(processTrips: [cycle], trips: [?wallet]).encode();
+    final doc = _document('甲');
+    await repo.importDocuments([
+      doc.copyWith(
+        batches: [
+          CardReadBatch(
+            id: 'solo',
+            cardId: doc.card.id,
+            cardFingerprint: doc.card.cardFingerprint,
+            readAt: 1,
+            parseVersion: 1,
+            payloadJson: capture(),
+          ),
+        ],
+      ),
+    ]);
+    final input = await source();
+    await index.publish(input.key, _data);
+    await db.customStatement('UPDATE archive_display_index SET format=17');
+    expect((await index.read('stored'))?.key, input.key);
+    expect(await index.pending(), [input.key]);
+
+    for (final byKey in [true, false]) {
+      await repo.deleteCard('stored');
+      final wallet = TransitTrip(
+        time: DateTime(2026, 10, 2),
+        sequence: 2,
+        amountFen: 300,
+        overdraftLimitFen: 0,
+        isConsume: true,
+        typeName: '消费',
+        terminalId: '300089000340',
+        displayProcessKey: byKey ? cycleDisplayKey(cycle) : null,
+        matchedProcessTrip: byKey ? null : cycle,
+      );
+      await expectReplayedAfterUpgrade(capture(wallet), 17);
+    }
   });
 
   test('旧版岭南通双钱包详情重新核对短读身份', () async {

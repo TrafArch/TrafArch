@@ -327,7 +327,11 @@ class ArchiveDisplayIndex {
         AND (
           instr(CAST(d.payload_json AS BLOB), CAST('cuProjection' AS BLOB))>0
           OR (v.format<19 AND instr(CAST(d.payload_json AS BLOB), CAST('entry_time' AS BLOB))>0)
-          OR (v.format<18 AND instr(CAST(d.payload_json AS BLOB), CAST('lineStationCode' AS BLOB))>0)
+          -- A standalone 1E has no wallet link that could hide a second
+          -- debit. Check both the explicit key and the older embedded link.
+          OR (v.format<18 AND instr(CAST(d.payload_json AS BLOB), CAST('lineStationCode' AS BLOB))>0
+              AND (instr(CAST(d.payload_json AS BLOB), CAST('1E|' AS BLOB))>0
+                   OR instr(CAST(d.payload_json AS BLOB), CAST('matchedProcess' AS BLOB))>0))
           OR (v.format<17 AND instr(CAST(d.payload_json AS BLOB), CAST('lingnanTong' AS BLOB))>0)
           OR (v.format<11 AND instr(CAST(d.payload_json AS BLOB), CAST('大兴机场线' AS BLOB))>0)
           OR (v.format<10 AND instr(CAST(d.payload_json AS BLOB), CAST('充值' AS BLOB))>0)
