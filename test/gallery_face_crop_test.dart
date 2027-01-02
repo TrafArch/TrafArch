@@ -665,7 +665,7 @@ void main() {
   });
 
   for (final action in ['完成', '系统返回']) {
-    testWidgets('色值未输完时重新调整图片，${action}后仍可保存原图和两套裁切', (tester) async {
+    testWidgets('色值未输完时重新调整图片，$action后仍可保存原图和两套裁切', (tester) async {
       await openImageCrop(tester);
       final draft = c.faceCrop!;
       await dragRegion(tester, 'face-crop-region-detail', const Offset(0, 60));
