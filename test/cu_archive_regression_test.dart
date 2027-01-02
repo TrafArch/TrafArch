@@ -1,18 +1,40 @@
+import 'dart:convert';
+
+import 'package:flutter/widgets.dart' show FutureBuilder, Size, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_import.dart';
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_location.dart';
+import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/data/tu_reader_backup.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/cu_transaction_analysis.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
+import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_file_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
 
 import 'support/archive_captures.dart';
 import 'support/archive_field_round_trip.dart';
 import 'support/archive_fixtures.dart';
+import 'support/archive_memory.dart';
+import 'support/gallery_actions.dart';
+import 'support/gallery_async.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/hex_fixture.dart';
+import 'support/test_app.dart';
+import 'support/test_database.dart';
 
 void main() {
   test('CU archive freezes matching labels and raw reference identifiers', () {
@@ -307,6 +329,109 @@ void main() {
     });
   }
 
+  for (final (name, older, latest, tuReads, total, rides) in [
+    ('离线后补站名', [false], [true], 0, 400, 1),
+    ('已匹配后离线', [true], [false], 0, 400, 1),
+    ('同批双槽另一批补站名', [false, false], [true], 0, 1200, 2),
+    ('重读看见双槽', [false], [true, true], 0, 1200, 2),
+    ('同批两种地点证据', [true, false], [true], 0, 1200, 2),
+    ('两批均有 TU 镜像', [false], [true], 2, 400, 1),
+    ('仅首批有 TU 镜像', [false], [true], 1, 400, 1),
+  ]) {
+    final doc = _linkedCuWallet(older, latest, tuReads: tuReads);
+    test('CU 补站名关联行旅录的字段导回和已保存条数，$name', () async {
+      final (_, repo) = memoryArchive();
+      await repo.importDocuments([doc]);
+      final history = await ArchiveHistory(repo).load(doc.card.id);
+      final views = projectCuArchive(history).transactions;
+      expect(
+        views.map((v) => v.locationLabel),
+        containsAll(['公交 · 补全站', '参考数据不可用']),
+      );
+      final imported = await reimportSavedArchiveFields(repo, doc.card.id);
+      final rows = imported.importedRecords;
+      final cuRows = rows.where((r) => r['source'] == 'CU 0x18');
+      expect(cuRows, hasLength(views.length));
+      expect(cuRows.map((r) => r['station']), containsAll([null, '补全站']));
+      expect(cuRows.map((r) => r['amount_raw']), everyElement('400'));
+      expect(projectGalleryArchiveSpending(imported).total, total);
+      expect(
+        rows.where((r) => r['source'] == tuReaderLabel),
+        hasLength(rides == 2 ? 1 : 0),
+      );
+      expect(countArchiveRecords(history), rows.length);
+      expect(projectArchiveRecords([history]), hasLength(rows.length));
+    });
+    testWidgets('CU 补站名关联行旅录的卡包、消费与年度趟数，$name', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final repo = CardRepository(testDatabase());
+      final app = WalletTestApp(repo);
+      addTearDown(app.dispose);
+      await tester.runAsync(() async {
+        await app.init();
+        await repo.importDocuments([doc]);
+      });
+      await tester.mountAndSettle(
+        GalleryApp(liveApp: app, now: () => DateTime(2026, 12)),
+      );
+      await tester.tap(find.byTooltip('年度总结'));
+      await tester.waitForText('10 月乘车最多，共 $rides 趟', '年度只计入实卡核实的乘车');
+      await tester.pumpAndSettle();
+      await tester.popAndSettle();
+      await tester.tapAndSettle(find.byValueKey('nav-cards'));
+      final card = find.byValueKey('wallet-card-${doc.card.id}');
+      await tester.waitUntil(() => card.evaluate().isNotEmpty, '等待卡包');
+      await tester.tap(card);
+      await tester.waitUntil(
+        () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
+        '等待已保存的行程',
+      );
+      await tester.pumpAndSettle();
+      final controller = await tester
+          .widget<FutureBuilder<GalleryController>>(
+            find.byType(FutureBuilder<GalleryController>),
+          )
+          .future!;
+      final ledger = controller.ledger(controller.selectedCard);
+      final history = (await tester.runAsync(
+        () => ArchiveHistory(repo).load(doc.card.id),
+      ))!;
+      final summary = GalleryArchiveSpendingCache().summary(
+        history,
+        ledger,
+        const GallerySpendingSelection.all(),
+      );
+      expect(summary.total, total);
+      final reader = ledger.singleWhere((row) => row['tuReaderRaw'] == _cuFare);
+      expect(reader['sources'], contains(tuReaderLabel));
+      if (rides == 2) {
+        // Both physical slots remain eligible. Neither uniquely identifies
+        // the imported debit, which must retain its own source and amount.
+        expect(reader['mergedTuReaderIndexes'], isNull);
+        expect(
+          ledger,
+          hasLength(projectCuArchive(history).transactions.length + 1),
+        );
+      } else {
+        expect(reader['mergedTuReaderIndexes'], [0]);
+        expect(ledger, hasLength(tuReads == 2 ? 1 : 2));
+        if (tuReads == 0) {
+          expect(reader['source'], 'CU 0x18 #3');
+          expect(ledger.map((row) => row['source']), contains('CU 0x18 #1'));
+        } else {
+          expect(reader['source'], '0x18 交易明细');
+        }
+      }
+      await tester.tapAndSettle(find.text('消费统计'));
+      final overview = find.byValueKey('spending-overview');
+      expect(
+        overview.descendant(find.text('¥${total ~/ 100}.00')),
+        findsWidgets,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   test('CU 跨批同秒同额的不同文件或钱包保持独立', () {
     ArchiveBatchEvidence observation(String id, String aid, int sfi) => _batch(
       id,
@@ -368,6 +493,115 @@ void main() {
     expect(batch.decoded.snapshot!.encode(), batch.decoded.rawJson);
     expect(future.decoded.snapshot!.encode(), future.decoded.rawJson);
   });
+}
+
+const _cuFare = '000E001FA4000001900651801001020320261024230404';
+const _cuAid = 'A00000000386980701';
+
+CardArchiveDocument _linkedCuWallet(
+  List<bool> older,
+  List<bool> latest, {
+  required int tuReads,
+}) {
+  String snapshot(List<bool> matches, int batch) {
+    final cu = [
+      for (final (slot, found) in matches.indexed)
+        CuTransactionView(
+          record: CityUnionFileParser.parseWalletRecord(
+            0x18,
+            fromHex(_cuFare),
+            kind: CityUnionTransactionKind.consumption,
+            recordNumber: (found ? 3 : 1) + slot,
+          ),
+          transactionTime: DateTime.utc(2026, 10, 24, 15, 4, 4),
+          carrier: 1,
+          regionCode: '5180',
+          location: found
+              ? ReferenceMatch(ReferenceMatchStatus.matched, const [
+                  StationCodeEntry(code: '01', type: '公交', station: '补全站'),
+                ])
+              : ReferenceMatch(ReferenceMatchStatus.unavailable, const []),
+        ),
+    ];
+    return CardSessionSnapshot(
+      context: ArchiveContext(
+        systemId: tuReads == 0 ? 'city_union' : 'tunion',
+        applicationId: tuReads == 0 ? _cuAid : 'A000000632010105',
+        currencyCode: 'CNY',
+        minorUnitDigits: 2,
+        clockBasis: 'device-local-card-time-unverified',
+        extensions: {
+          if (tuReads > 0) 'displayCardType': CardTypes.shanghaiTransitUnion,
+        },
+      ),
+      trips: [
+        if (batch < tuReads)
+          TransitTrip(
+            time: DateTime(2026, 10, 24, 23, 4, 4),
+            amountFen: 400,
+            overdraftLimitFen: 8100,
+            isConsume: true,
+            typeName: '消费',
+            sequence: 14,
+            terminalId: '518010010203',
+            appTypeName: '公共汽电车',
+            rawHex: _cuFare,
+          ),
+      ],
+      extensions: {'cuProjection': captureCuProjection(cu)},
+    ).encode();
+  }
+
+  final captures = [snapshot(older, 0), snapshot(latest, 1)];
+  final card = savedCardFixture(
+    cardType: tuReads == 0
+        ? CardTypes.cityUnion
+        : CardTypes.shanghaiTransitUnion,
+    sessionDataJson: captures.last,
+  );
+  final doc = CardArchiveDocument(
+    card: card,
+    fieldObservationTimes: const {},
+    batches: [
+      for (final (batch, payload) in captures.indexed)
+        CardReadBatch(
+          id: 'capture-$batch',
+          cardId: card.id,
+          cardFingerprint: card.cardFingerprint,
+          readAt: batch + 1,
+          parseVersion: 1,
+          payloadJson: payload,
+        ),
+    ],
+  );
+  final reader = TuReaderCard(
+    'reader',
+    '公交测试卡',
+    [
+      {
+        'tu_reader_originals': jsonEncode([
+          {
+            'cardId': 'reader',
+            'selectedAid': _cuAid,
+            'sfi': '0x18',
+            'hex': _cuFare,
+            'data': {'app_id': 1, 'resolved_date': '20261024'},
+          },
+        ]),
+      },
+    ],
+    {
+      'card': {'card_id': 'reader'},
+      'apps': [
+        {'app_id': 1, 'selected_aid': _cuAid},
+      ],
+      'raw': [],
+    },
+  );
+  return TuReaderImport(
+    [reader],
+    [doc],
+  ).plan(null, targets: {'reader': card.id}).documents.single;
 }
 
 CuTransactionView _capturedView({int recordNumber = 5, int sfi = 0x06}) =>

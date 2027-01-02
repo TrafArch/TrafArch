@@ -581,6 +581,11 @@ List<Map<String, dynamic>> _projectArchiveRecords(
       final cny = cnyTransactions.contains(view);
       final amount = view.interpretedAmountFen;
       final mirrored = mirrors.contains(view);
+      // TU-Reader pairing changes row membership even on the count-only
+      // path. Count a debit's wallet slot once across location updates.
+      final repeated =
+          (reconcileFares || history.importedRecords.isNotEmpty) &&
+          repeatedCu.contains(view);
       final row = {
         ..._base(card),
         'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
@@ -599,7 +604,7 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         'line_code': location?.lineCode,
         'amount':
             !mirrored &&
-                (!reconcileFares || !repeatedCu.contains(view)) &&
+                !repeated &&
                 cny &&
                 amount != null &&
                 view.qingdaoMetro?.isEntry != true
@@ -611,7 +616,9 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         'city': view.regionCode,
         'terminal': record.terminalHex,
       };
-      witness('A00000000386980701', record.sfi, record.rawHex, row);
+      if (!repeated) {
+        witness('A00000000386980701', record.sfi, record.rawHex, row);
+      }
       result.add(row);
     }
     for (final record in history.localCardRecords) {

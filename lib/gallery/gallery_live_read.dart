@@ -3303,6 +3303,13 @@ List<GalleryRecord> _galleryRecords(
   );
   final cnyCu = cu.transactionsInCnyFen(history.batches);
   final cuEntries = describeCuTrips(independent, amountsInFen: cnyCu);
+  // Keep every captured location on its ticket. Only the observations
+  // retained for spending can also witness a TU-Reader wallet debit.
+  final repeatedInfos = <TripEntryInfo>{
+    if (history.importedRecords.isNotEmpty && repeatedCu.isNotEmpty)
+      for (final (index, view) in independent.indexed)
+        if (repeatedCu.contains(view)) cuEntries[index].info,
+  };
   final cuJourneys = projectJourneys(
     cuEntries.map((entry) => entry.journeyEvent!.withPayload(entry)),
   );
@@ -3317,6 +3324,7 @@ List<GalleryRecord> _galleryRecords(
       journey: journey.state == JourneyState.completed ? journey : null,
       event: entry.journeyEvent,
       citySystem: 'cu',
+      repeatedWalletInfos: repeatedInfos,
     );
     records.add(row);
     if (annual != null &&
@@ -3397,7 +3405,9 @@ List<GalleryRecord> _galleryRecords(
       records,
       suicaRecords,
       history,
-      mirroredCu: cuPartition.mirrored.where(cnyCu.contains),
+      mirroredCu: cuPartition.mirrored.where(
+        (view) => cnyCu.contains(view) && !repeatedCu.contains(view),
+      ),
       annual: annual,
     );
   }
@@ -3672,6 +3682,7 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   JourneyPresentation<TripCardPresentation<T>>? journey,
   JourneyEvent<TripEntryInfo>? event,
   String? citySystem,
+  Set<TripEntryInfo> repeatedWalletInfos = const {},
 }) {
   final info = entry.info;
   final storedEvents = journey?.events ?? const [];
@@ -3895,7 +3906,9 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
     'rawHex': info.rawHex,
     if (citySystem != null)
       'walletRecordKeys': {
-        for (final item in infos) ?_walletRecordKey(item, citySystem),
+        for (final item in infos)
+          if (!repeatedWalletInfos.contains(item))
+            ?_walletRecordKey(item, citySystem),
       },
     if (terminals.isNotEmpty)
       'terminalNumbers': List<_GalleryTripTerminal>.unmodifiable(terminals),
