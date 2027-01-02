@@ -88,6 +88,7 @@ class _GalleryLiveRead extends ChangeNotifier
   late final _annual = _GalleryAnnualState(
     app.cardRepository,
     _indexer.discard,
+    () => app.includeShanghaiOverdraft,
     () {
       _indexer.schedule();
       notifyListeners();

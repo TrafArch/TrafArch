@@ -4360,6 +4360,114 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final indexed in [false, true]) {
+    testWidgets('年度详情按上海透支设置显示余额（${indexed ? '索引' : '原档案'}）', (tester) async {
+      tester.disableGalleryAnimations();
+      final db = testDatabase();
+      final repo = CardRepository(db);
+      CardArchiveDocument card(String id, bool shanghai) {
+        final base = _journeyCard(id, 0, numberSuffix: shanghai ? 71 : 72);
+        final data = CardSessionSnapshot(
+          parseVersion: base.batches.single.parseVersion,
+          context: ArchiveContext(
+            systemId: shanghai ? CardParserIds.shanghaiTunion : 'TU',
+            applicationId: 'A000000632010105',
+            currencyCode: 'CNY',
+            minorUnitDigits: 2,
+          ),
+          trips: [
+            for (final hour in shanghai ? [10, 8] : [9])
+              TransitTrip(
+                time: DateTime(2026, 11, 1, hour),
+                amountFen: 300,
+                overdraftLimitFen: 0,
+                isConsume: true,
+                typeName: '消费',
+                sequence: hour == 10 ? 2 : 1,
+                terminalId: '000000000001',
+                appTypeName: '公共汽电车',
+                resolvedBusLineLabel: '$hour路',
+                balanceAfterFen: hour == 10 ? 600 : 900,
+                balanceAfterIsRecorded: false,
+              ),
+          ],
+        ).encode();
+        return base.copyWith(
+          card: base.card.copyWith(
+            cardType: shanghai
+                ? CardTypes.shanghaiTransitUnion
+                : CardTypes.chinaTunion,
+            balanceFen: Value(shanghai ? 600 : 900),
+            sessionDataJson: Value(data),
+          ),
+          batches: [base.batches.single.copyWith(payloadJson: data)],
+        );
+      }
+
+      final docs = [card('annual-sh', true), card('annual-tu', false)];
+      await tester.runAsync(() async {
+        await repo.importDocuments(docs);
+        if (!indexed) {
+          for (final key in await repo.displayIndex.pending()) {
+            await repo.displayIndex.publish(key, null);
+          }
+        }
+      });
+      final fixture = await _showGallery(tester, database: db);
+      if (indexed) {
+        for (final doc in docs) {
+          await _awaitStoredView(tester, db, doc.card.id);
+        }
+      }
+      final input = (await tester.runAsync(() => repo.reportInput()))!;
+      expect(input.indexed, hasLength(indexed ? 2 : 0));
+      expect(input.decodeRows(), hasLength(indexed ? 0 : 2));
+      final c = tester.gallery;
+      Future<void> check(Finder target, String balance) async {
+        await tester.ensureVisibleAndSettle(target);
+        await tester.tapAndSettle(target);
+        expect(c.overlay, GalleryOverlay.trip);
+        _expectIn(
+          find.byKey(const ValueKey('trip-detail-field-交易金额')),
+          find.text('-¥ 3.00'),
+        );
+        expect(c.selectedTrip?['balanceAfter'], balance);
+        _expectIn(
+          find.byKey(const ValueKey('trip-detail-field-交易后余额')),
+          find.text(balance),
+        );
+        c.back();
+        await tester.pumpAndSettle();
+      }
+
+      for (final include in [false, true]) {
+        await fixture.app.setIncludeShanghaiOverdraft(include);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('年度总结'));
+        await tester.waitForAnnualTicket('年度报告应保留所有乘车');
+        await tester.pumpAndSettle();
+        expect(find.text('11 月乘车最多，共 3 趟'), findsOneWidget);
+        final first = find.byKey(const ValueKey('annual-milestone'));
+        final balance = include ? '¥ 9.00' : '¥ 1.00';
+        _expectIn(first, find.text('交易后余额 $balance'));
+        await check(first, balance);
+        await tester.tapKeyAndSettle(const ValueKey('annual-all-trips'));
+        await check(find.text('10路'), include ? '¥ 6.00' : '¥ -2.00');
+        await check(find.text('9路'), '¥ 9.00');
+        c.back();
+        await tester.pumpAndSettle();
+        c.back();
+        await tester.pumpAndSettle();
+      }
+      final saved = (await tester.runAsync(() => repo.exportDocuments()))!;
+      expect(
+        saved.map((doc) => doc.batches.single.payloadJson),
+        unorderedEquals(docs.map((doc) => doc.batches.single.payloadJson)),
+      );
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('年度足迹对已关联的实卡和行旅录只计一次', (tester) async {
     final repository = (await _showGallery(
       tester,

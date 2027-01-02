@@ -288,6 +288,7 @@ class _ArchiveDisplayCodec {
               record.context.displayCardType == CardTypes.shanghaiTransitUnion,
         );
     final common = {'id': key.id, 'revision': key.revision, 'header': header};
+    final excluded = adjust ? _AnnualLedgerCapture() : null;
     final detail = _ArchiveDetailPages.write(
       metadata: {
         ...common,
@@ -296,15 +297,19 @@ class _ArchiveDisplayCodec {
           'manualNumber': ?history.cardExtensions['suicaManualNumber'],
       },
       records: records,
-      excludingOverdraft: adjust
-          ? _galleryRecords(history, false, batchRecords: slots)
+      excludingOverdraft: excluded != null
+          ? _galleryRecords(
+              history,
+              false,
+              annual: excluded,
+              batchRecords: slots,
+            )
           : null,
       spending: spending,
     );
     // Report pages use only verified rides, their ticket and drill-down
-    // fields. Do not read the wallet's debit groups, raw event lists,
-    // non-ride transactions or duplicate balance variants across all cards.
-    final annual = _AnnualPages.write(common, capture);
+    // fields. Reuse the wallet's second pass only for differing balances.
+    final annual = _AnnualPages.write(common, capture, excluded);
 
     // The wallet preview uses only the latest capture unless its balance
     // needs an earlier source. Do not add a brand from an older capture.

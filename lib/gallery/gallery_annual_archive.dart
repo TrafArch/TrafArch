@@ -20,13 +20,13 @@ Future<_AnnualArchiveProjection> _projectAnnualArchives(
   ArchiveReportInput input,
   CardRepository repository,
   Future<void> Function(ArchiveDisplayKey) discard,
+  bool overdraft,
 ) async {
   try {
-    return await compute(
-      _annualArchiveProjection,
+    return await compute(_annualArchiveProjection, (
       input,
-      debugLabel: 'TrafArch annual archives',
-    );
+      overdraft,
+    ), debugLabel: 'TrafArch annual archives');
   } on _InvalidAnnualIndex catch (error) {
     try {
       for (final key in error.keys) {
@@ -34,22 +34,20 @@ Future<_AnnualArchiveProjection> _projectAnnualArchives(
       }
       // Reacquire a coherent snapshot. A damaged card should not require
       // reading the full capture history of every other card in the wallet.
-      return await compute(
-        _annualArchiveProjection,
+      return await compute(_annualArchiveProjection, (
         await repository.reportInput(),
-        debugLabel: 'TrafArch annual index recovery',
-      );
+        overdraft,
+      ), debugLabel: 'TrafArch annual index recovery');
     } on Object {
       // A damaged derived index is not evidence of a damaged archive.
     }
   } on FormatException {
     // A broken envelope still needs the checked legacy scalar and diagnostics.
   }
-  return compute(
-    _annualArchiveProjection,
+  return compute(_annualArchiveProjection, (
     await repository.reportInput(full: true),
-    debugLabel: 'TrafArch annual archive recovery',
-  );
+    overdraft,
+  ), debugLabel: 'TrafArch annual archive recovery');
 }
 
 class _InvalidAnnualIndex implements Exception {
@@ -58,11 +56,12 @@ class _InvalidAnnualIndex implements Exception {
 }
 
 Future<_AnnualArchiveProjection> _annualArchiveProjection(
-  ArchiveReportInput input,
+  (ArchiveReportInput, bool) request,
 ) async {
+  final (input, overdraft) = request;
   final rows = input.decodeRows();
   final captures = _PreparedCaptures();
-  if (rows.isNotEmpty) await captures.prepare(rows, true);
+  if (rows.isNotEmpty) await captures.prepare(rows, overdraft);
   final slots = captures.slots;
   final histories = <String, ArchiveHistoryResult>{};
   final unreadable = <String>{};
@@ -83,7 +82,7 @@ Future<_AnnualArchiveProjection> _annualArchiveProjection(
     }
     try {
       final history = ArchiveHistory.project(row, batchRecords: slots);
-      cards[id] = _LiveArchiveCard.header(true, card, history, null);
+      cards[id] = _LiveArchiveCard.header(overdraft, card, history, null);
       if (history.cardExtensions['tuReaderDatabase'] is Map &&
           (card.identificationSource == 'tu_reader' ||
               card.cardType == CardTypes.importedTuReader) &&
@@ -139,7 +138,7 @@ Future<_AnnualArchiveProjection> _annualArchiveProjection(
     try {
       final id = entry.key.id;
       if (ArchiveProjectionPages.matches(entry.body)) {
-        final view = _AnnualPages.read(entry);
+        final view = _AnnualPages.read(entry, overdraft);
         cards[id] = view.card;
         prepared.addAll(view.years);
       } else {
@@ -190,7 +189,7 @@ Future<_AnnualArchiveProjection> _annualArchiveProjection(
         linked == null
             ? history
             : _includeTuReaderHistory(history, histories[linked]!),
-        true,
+        overdraft,
         annual: capture,
         batchRecords: slots,
         prepared: captures.bySlots,
