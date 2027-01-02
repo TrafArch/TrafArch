@@ -6433,19 +6433,21 @@ void main() {
     );
     await tester.runAsync(() => fixture.repository.importDocuments([airport]));
     await _awaitStoredView(tester, db, airport.card.id);
-    // Pre-seat caches may carry a valid fare but no verified seat.
+    // Old tickets can omit the seat or infer it from a stale exit.
     final index = fixture.repository.displayIndex;
-    await tester.runAsync(
-      () => db.customStatement(
-        'UPDATE archive_display_index SET format=8 WHERE card_id=?',
-        [airport.card.id],
-      ),
-    );
-    expect(await tester.runAsync(() => index.read(airport.card.id)), isNull);
-    expect(
-      await tester.runAsync(() => index.header(airport.card.id)),
-      isNotNull,
-    );
+    for (final version in [8, 9, 10]) {
+      await tester.runAsync(
+        () => db.customStatement(
+          'UPDATE archive_display_index SET format=? WHERE card_id=?',
+          [version, airport.card.id],
+        ),
+      );
+      expect(await tester.runAsync(() => index.read(airport.card.id)), isNull);
+      expect(
+        await tester.runAsync(() => index.header(airport.card.id)),
+        isNotNull,
+      );
+    }
     await tester.runAsync(
       () => db.customStatement(
         'UPDATE archive_display_index SET format=? WHERE card_id=?',

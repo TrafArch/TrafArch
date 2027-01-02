@@ -105,7 +105,7 @@ class ArchiveDisplayIndex {
   final AppDatabase db;
 
   // Increment whenever projection, matching or presentation semantics change.
-  static const format = 10;
+  static const format = 11;
   // A wallet containing many short histories is still a large report.
   // Inspect only small envelopes. Never parse a large document in a trigger.
   static const _alwaysIndex = 8 * 1024;
@@ -320,7 +320,7 @@ class ArchiveDisplayIndex {
     AND CASE WHEN v.format>=$format THEN 1 ELSE NOT EXISTS (
       SELECT 1 FROM archive_documents d WHERE d.card_id=v.card_id
         AND (
-          (v.format<9 AND instr(CAST(d.payload_json AS BLOB), CAST('大兴机场线' AS BLOB))>0)
+          (v.format<11 AND instr(CAST(d.payload_json AS BLOB), CAST('大兴机场线' AS BLOB))>0)
           OR (v.format<10 AND instr(CAST(d.payload_json AS BLOB), CAST('充值' AS BLOB))>0)
         )
     ) END

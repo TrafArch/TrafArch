@@ -382,6 +382,35 @@ void main() {
     }
   });
 
+  for (final (status, exitHour) in [(1, 8), (2, 7)]) {
+    test('归档1A大兴机场线旧出站保留原金额但不标商务座，状态 $status', () {
+      final record = _record(ArchiveRecordKind.rail, {
+        ...CardSessionSnapshot.railFields(
+          TransitRecord(
+            statusCode: status,
+            entryCityCode: '1000',
+            exitCityCode: '1000',
+            entryTime: DateTime.utc(2026, 10, 27, 8),
+            exitTime: DateTime.utc(2026, 10, 27, exitHour, 30),
+            exitAmountFen: 5000,
+          ),
+        ),
+        'capturedDisplay': {
+          'exit': {'line': '大兴机场线'},
+        },
+      });
+      final projection = presentArchiveTrips([record]);
+      final oldExit = projection.journeys.singleWhere(
+        (ride) => ride.state == JourneyState.incomplete,
+      );
+      expect(oldExit.events.single.role, JourneyEventRole.unknown);
+      expect(oldExit.events.single.endpoint.line, '大兴机场线');
+      expect(oldExit.events.single.amountText, '¥ 50.00');
+      expect(projection.independentFares([record]), isEmpty);
+      expect(oldExit.seatLabel, isNull);
+    });
+  }
+
   test('归档独立1E席别使用保存线路和过程消费类型', () {
     for (final (type, expected) in [(4, '商务座'), (3, null), (9, null)]) {
       final event = _project([

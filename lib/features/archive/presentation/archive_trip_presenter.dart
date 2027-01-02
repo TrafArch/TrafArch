@@ -1725,7 +1725,7 @@ class _ArchiveEvent {
         : cycle != null
         ? cycle.isConsume
         : rail
-        ? side != null && seatAmount is int && seatAmount > 0
+        ? role == JourneyEventRole.exit && seatAmount is int && seatAmount > 0
         : record.kind == ArchiveRecordKind.bus && side == 'exit';
     final confirmedBalance = journeyBalanceAfterText;
     return JourneyEvent(
