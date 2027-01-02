@@ -9,7 +9,9 @@ import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/qr_acquire.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/qr_scan_page.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_color_space.dart';
 import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
+import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
@@ -88,6 +90,74 @@ void main() {
     await tester.pump();
     expect(frames.hasListener, isFalse);
   });
+
+  for (final dark in [false, true]) {
+    for (final highContrast in [false, true]) {
+      testWidgets('相机授权和关闭失败时重试按钮在黑底可读 暗色=$dark 高对比=$highContrast', (
+        tester,
+      ) async {
+        final camera = _installCamera(ready: false);
+        final theme = GalleryTokens.forPalette(
+          'indigo',
+          dark: dark,
+          highContrast: highContrast,
+        ).theme();
+        await tester.pumpWidget(
+          MaterialApp(theme: theme, home: const SizedBox()),
+        );
+        final result = _pushScanner(tester);
+        await tester.pumpAndSettle();
+        camera.starting.completeError(
+          const MobileScannerException(
+            errorCode: MobileScannerErrorCode.permissionDenied,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Future<void> checkAndRetry() async {
+          final retry = find.text('重试相机');
+          void check(Color background) {
+            final color = DefaultTextStyle.of(tester.element(retry))
+                .style
+                .color!;
+            expect(
+              GalleryColorSpace.contrast(
+                Color.alphaBlend(color, background),
+                background,
+              ),
+              greaterThanOrEqualTo(highContrast ? 7 : 4.5),
+            );
+          }
+
+          check(Colors.black);
+          final press = await tester.startGesture(tester.getCenter(retry));
+          await tester.pumpAndSettle();
+          final ink = tester.widget<InkWell>(
+            find.ancestor(of: retry, matching: find.byType(InkWell)),
+          );
+          final overlay = ink.overlayColor!.resolve({WidgetState.pressed})!;
+          expect(overlay.a, greaterThan(0));
+          check(Color.alphaBlend(overlay, Colors.black));
+          await press.up();
+          await tester.pumpAndSettle();
+        }
+
+        await checkAndRetry();
+        expect(camera.starts, 2);
+        final stop = camera.stopping = Completer<void>();
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        stop.completeError(StateError('close failed'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('相机尚未确认关闭'), findsOneWidget);
+        camera.stopping = null;
+        await checkAndRetry();
+        expect(camera.stops, 2);
+        expect(find.byType(QrScanPage), findsNothing);
+        expect(await result, isNull);
+      });
+    }
+  }
 
   testWidgets('相机绑定失败未返回预览纹理时，先释放原生资源再重试', (tester) async {
     final previous = MobileScannerPlatform.instance;

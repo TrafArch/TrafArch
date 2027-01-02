@@ -458,7 +458,11 @@ class _ScanErrorView extends StatelessWidget {
                   style: const TextStyle(color: Colors.white70, fontSize: 12),
                 ),
                 const SizedBox(height: 8),
-                TextButton(onPressed: onRetry, child: const Text('重试相机')),
+                TextButton(
+                  style: TextButton.styleFrom(foregroundColor: Colors.white),
+                  onPressed: onRetry,
+                  child: const Text('重试相机'),
+                ),
                 const Text(
                   '也可返回扫码页，点击「从相册导入」选择二维码图片。',
                   textAlign: TextAlign.center,
