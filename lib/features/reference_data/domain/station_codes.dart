@@ -561,10 +561,9 @@ class StationCodeTable {
     // 无线路号（或三键未命中）时只按站点片段单维查表；查不到表直接
     // 未匹配（末 2 位推测通道已取消）。
     if (stationNum4 == null) return _miss;
-    final rows =
-        _tuByStation['$cityKey|$stationNum4'] ??
-        tuSource?.fragStation(cityKey, stationNum4);
-    return rows == null || rows.isEmpty ? _miss : _classifyTu(rows);
+    return _railFragmentMatch(_tuByStation['$cityKey|$stationNum4']) ??
+        _railFragmentMatch(tuSource?.fragStation(cityKey, stationNum4)) ??
+        _miss;
   }
 
   /// 线路号字节的两种展示口径候选：十进制字符串 + HEX 字符串（如 0x15 →
@@ -657,11 +656,16 @@ class StationCodeTable {
     String city,
     String line,
     String station,
-  ) {
-    final rows =
-        _tuByLineStation['$city|$line|$station'] ??
-        source?.fragLineStation(city, line, station);
-    return rows == null || rows.isEmpty ? null : _classifyTu(rows);
+  ) =>
+      _railFragmentMatch(_tuByLineStation['$city|$line|$station']) ??
+      _railFragmentMatch(source?.fragLineStation(city, line, station));
+
+  // Legacy rail fragments can come from several source fields. Filter by
+  // transport before ranking so an in-memory bus hit cannot mask live rail.
+  static StationMatch? _railFragmentMatch(List<StationCodeEntry>? rows) {
+    if (rows == null || rows.isEmpty) return null;
+    final rail = rows.where((entry) => railKinds.contains(entry.kind)).toList();
+    return rail.isEmpty ? null : _classifyTu(rail);
   }
 
   /// 公交/BRT 的 1E 字段只按完整的两字节线路、两字节站点查 TU 库。
