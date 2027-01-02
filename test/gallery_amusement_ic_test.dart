@@ -103,11 +103,13 @@ class _SuicaReader extends _Reader {
   _SuicaReader({
     bool withAic = false,
     this.octopusIc,
+    this.octopusBytes,
     this.denyPurse = false,
     this.denyHistory = false,
   }) : super(0x78, withAic ? amusementIcSamples.first.encrypted : null);
 
   final int? octopusIc;
+  final List<int>? octopusBytes;
   final bool denyPurse;
   final bool denyHistory;
   int scans = 0;
@@ -143,7 +145,7 @@ class _SuicaReader extends _Reader {
       6 when command[11] == 0x17 =>
         denyPurse
             ? felicaFrame([7, ...octopus, 1, 0xA1])
-            : blocksReply(octopus, [octopusBlock(350)]),
+            : blocksReply(octopus, [octopusBytes ?? octopusBlock(350)]),
       6 when command[11] == 0x0F && denyHistory && command[15] > 0 =>
         felicaFrame([7, ...idm, 1, 0xA1]),
       6 when command[11] == 0x0F => blocksReply(idm, [
@@ -778,6 +780,80 @@ void main() {
       expect(find.text('Suica 电子货币 · JPY'), findsOneWidget);
       expect(find.text(r'HK$35.00'), findsOneWidget);
       await _close(tester, app);
+    });
+  }
+
+  for (final (name, fill, missing) in [
+    ('全 00', 0, false),
+    ('全 FF', 0xFF, false),
+    ('前四字节为零但有计数', null, false),
+    ('仅另一系统存有填充块', null, true),
+  ]) {
+    testWidgets('Suica 附属 8008 旧现场核对完整余额块，$name', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final db = testDatabase();
+      final memory = ArchiveRecovery();
+      final raw = fill == 0xFF ? 0xFFFFFFFF : 0;
+      final reader = _SuicaReader(
+        octopusIc: 0x043B,
+        octopusBytes: octopusBlock(raw, counter: 1),
+      );
+      final first = await _launch(tester, db, reader: reader, memory: memory);
+      await _read(tester);
+      expect(first.currentOctopusResult?.purseValue.raw, raw);
+      expect(
+        await tester.runAsync(() => first.handleMemoryPressure(true)),
+        isTrue,
+      );
+      await _close(tester, first);
+      final stored = jsonDecode((await memory.readRecovery())!) as Map;
+      final capture = stored['capture'] as Map;
+      final snapshot = jsonDecode(capture['snapshotJson'] as String) as Map;
+      expect(snapshot, isNot(contains('octopusPurse')));
+      // Old readers marked a complete fill pattern as a successful amount.
+      // Preserve that frozen interpretation, varying only the block evidence.
+      for (final systems in [
+        snapshot['felicaSystems'],
+        capture['summary']['decoded']['systemResults'],
+      ]) {
+        final system = systems['8008'] as Map;
+        final block = (system['rawBlocks'] as List).single;
+        expect(block['label'], '0117 / 0');
+        if (missing) {
+          system.remove('rawBlocks');
+          systems['0003']['rawBlocks'] = [
+            {'label': '0117 / 0', 'bytes': List.filled(16, 0)},
+          ];
+        } else if (fill != null) {
+          block['bytes'] = List.filled(16, fill);
+        }
+      }
+      capture['snapshotJson'] = jsonEncode(snapshot);
+      await memory.writeRecovery(jsonEncode(stored));
+      final before = (reader.scans, reader.exchanges);
+      final restored = await _launch(
+        tester,
+        db,
+        reader: reader,
+        memory: memory,
+      );
+      await _openOctopusSystem(tester);
+      for (final include in [false, true]) {
+        await restored.setIncludeOctopusOverdraft(include);
+        await tester.pumpAndSettle();
+        if (fill == null) {
+          expect(
+            find.text(include ? r'HK$0.00' : r'HK$-35.00'),
+            findsOneWidget,
+          );
+        } else {
+          expect(find.text('港币余额未读取'), findsOneWidget);
+          expect(find.textContaining(r'HK$'), findsNothing);
+        }
+      }
+      expect((reader.scans, reader.exchanges), before);
+      expect(restored.recoveredCapture!.snapshotJson, capture['snapshotJson']);
+      await _close(tester, restored);
     });
   }
 

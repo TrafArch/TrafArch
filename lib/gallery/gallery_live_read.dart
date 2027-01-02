@@ -4532,7 +4532,11 @@ extension _GalleryLivePages on _GalleryViewState {
       final type = OctopusIssueType.values
           .where((type) => type.name == frozen['issueType'])
           .singleOrNull;
-      if (raw is! int || raw < 0 || raw > 0xFFFFFFFF || type == null) {
+      if (raw is! int ||
+          raw < 0 ||
+          raw > 0xFFFFFFFF ||
+          type == null ||
+          hasBlankOctopusBalanceBlock(system, idm: idm, raw: raw)) {
         return unread;
       }
       purse = OctopusPurseValue(raw, issueType: type);

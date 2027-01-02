@@ -278,7 +278,7 @@ OctopusPurseValue? _legacyOctopusBlock(
   SavedCard card,
   CardSessionSnapshot? snapshot,
 ) {
-  final block = _capturedOctopusBlock(snapshot);
+  final block = _capturedOctopusBlock(_octopusSystem(snapshot));
   if (block == null ||
       card.cardFingerprint.toUpperCase() != 'FELICA:OCTOPUS:IDM:${block.idm}' ||
       OctopusBalanceReader.isBlankBalanceBlock(block.bytes)) {
@@ -287,12 +287,14 @@ OctopusPurseValue? _legacyOctopusBlock(
   return OctopusBalanceReader.decodeBalanceBlock(block.bytes);
 }
 
-({String idm, List<int> bytes})? _capturedOctopusBlock(
-  CardSessionSnapshot? snapshot,
-) {
-  final systems = snapshot?.extensions['felicaSystems'];
-  final system = systems is Map ? systems['8008'] : null;
-  if (system is! Map || system['idm'] is! String) return null;
+Map? _octopusSystem(CardSessionSnapshot? snapshot) =>
+    switch (snapshot?.extensions['felicaSystems']) {
+      {'8008': final Map system} => system,
+      _ => null,
+    };
+
+({String idm, List<int> bytes})? _capturedOctopusBlock(Map? system) {
+  if (system == null || system['idm'] is! String) return null;
   final idm = (system['idm'] as String).replaceAll(' ', '').toUpperCase();
   if (!OctopusBalanceReader.isValidIdm(idm)) return null;
   final blocks = system['rawBlocks'];
@@ -312,14 +314,27 @@ OctopusPurseValue? _legacyOctopusBlock(
 
 /// Older captures normalized an all-00 or all-FF block as an amount. Only
 /// reject it when the full block from this purse confirms the fill pattern.
-bool hasBlankOctopusPurse(CardSessionSnapshot? snapshot) {
-  final entry = snapshot?.extensions['octopusPurse'];
-  if (entry is! Map) return false;
-  final raw = entry['raw'];
-  if (raw is! int || (raw != 0 && raw != 0xFFFFFFFF)) return false;
-  final block = _capturedOctopusBlock(snapshot);
+bool hasBlankOctopusPurse(CardSessionSnapshot? snapshot) =>
+    switch (snapshot?.extensions['octopusPurse']) {
+      {'idm': final String idm, 'raw': final int raw} =>
+        hasBlankOctopusBalanceBlock(
+          _octopusSystem(snapshot),
+          idm: idm,
+          raw: raw,
+        ),
+      _ => false,
+    };
+
+/// A secondary 8008 wallet can have its own 0117 block without a top-level purse.
+bool hasBlankOctopusBalanceBlock(
+  Map? system, {
+  required String idm,
+  required int raw,
+}) {
+  if (raw != 0 && raw != 0xFFFFFFFF) return false;
+  final block = _capturedOctopusBlock(system);
   return block != null &&
-      block.idm == entry['idm'] &&
+      block.idm == idm &&
       block.bytes.first == (raw & 0xFF) &&
       OctopusBalanceReader.isBlankBalanceBlock(block.bytes);
 }
