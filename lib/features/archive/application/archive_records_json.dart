@@ -352,7 +352,7 @@ List<Map<String, dynamic>> _projectArchiveRecords(
               )) {
             if (recipients == null &&
                 key != null &&
-                links.consumeRepeatedCycleFare(record, key, batches, row)) {
+                links.consumeRepeatedFare(record, key, batches, row)) {
               // A later read can retain the same cycle after the wallet
               // entry rolls out. Keep its fields, but never sign it twice.
               for (final source in slot) {
@@ -383,69 +383,73 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         }
         continue;
       }
-      final original = _tuRow(card, record);
-      final sides = <String>[
-        for (final side in ['entry', 'exit'])
-          if (original['${side}_time'] != null &&
-              record.fields['${side}Time'] is int)
-            side,
-      ];
-      final remaining = sides.toSet();
-      for (final side in sides) {
-        final key = tunionDisplayKey(
-          '1A-${record.kind == ArchiveRecordKind.rail ? 'rail' : 'bus'}-${side == 'entry'}',
-          DateTime.fromMillisecondsSinceEpoch(
-            record.fields['${side}Time'] as int,
-            isUtc: true,
-          ),
-          _text(record.fields['${side}TerminalId']),
-          _text(record.fields['rawHex']),
-        );
-        // A display link alone does not resolve conflicting monetary evidence.
-        final recipients = links.consume(
-          record,
-          key,
-          exitFare: side == 'exit' && original['amount_raw'] != null
-              ? original
-              : null,
-        );
-        if (recipients == null) {
-          if (side == 'exit' &&
-              links.coversRepeatedExit(record, key, original)) {
-            // A partial reread keeps its independent display evidence. The same
-            // charge already has a wallet row in the original linked capture.
-            for (final source in record.sources) {
-              paid[(source.batchId, source.path)] =
-                  original['amount'] as String;
+      for (final slot in _slots(record.sources)) {
+        final batches = [for (final source in slot) source.batchId];
+        final original = _tuRow(card, record);
+        final sides = <String>[
+          for (final side in ['entry', 'exit'])
+            if (original['${side}_time'] != null &&
+                record.fields['${side}Time'] is int)
+              side,
+        ];
+        final remaining = sides.toSet();
+        for (final side in sides) {
+          final key = tunionDisplayKey(
+            '1A-${record.kind == ArchiveRecordKind.rail ? 'rail' : 'bus'}-${side == 'entry'}',
+            DateTime.fromMillisecondsSinceEpoch(
+              record.fields['${side}Time'] as int,
+              isUtc: true,
+            ),
+            _text(record.fields['${side}TerminalId']),
+            _text(record.fields['rawHex']),
+          );
+          // A display link alone does not resolve conflicting monetary evidence.
+          final recipients = links.consume(
+            record,
+            key,
+            slotBatches: batches,
+            exitFare: side == 'exit' && original['amount_raw'] != null
+                ? original
+                : null,
+          );
+          if (recipients == null) {
+            if (side == 'exit' &&
+                links.consumeRepeatedFare(record, key, batches, original)) {
+              // A partial reread keeps its independent display evidence. The same
+              // charge already has a wallet row in the original linked capture.
+              for (final source in slot) {
+                paid[(source.batchId, source.path)] =
+                    original['amount'] as String;
+              }
+              original['amount'] = null;
             }
-            original['amount'] = null;
+            continue;
           }
-          continue;
+          remaining.remove(side);
+          for (final recipient in recipients) {
+            recipient.addSource('0x1A');
+            _copyMissing(recipient.row, original, _sideColumns(side));
+          }
         }
-        remaining.remove(side);
-        for (final recipient in recipients) {
-          recipient.addSource('0x1A');
-          _copyMissing(recipient.row, original, _sideColumns(side));
+        if (sides.isNotEmpty && remaining.isEmpty) continue;
+        for (final side in sides.where((side) => !remaining.contains(side))) {
+          for (final key in _sideColumns(side)) {
+            original[key] = null;
+          }
         }
-      }
-      if (sides.isNotEmpty && remaining.isEmpty) continue;
-      for (final side in sides.where((side) => !remaining.contains(side))) {
-        for (final key in _sideColumns(side)) {
-          original[key] = null;
+        if (sides.contains('exit') && !remaining.contains('exit')) {
+          // The linked exit already belongs to a transaction row. Its completed
+          // fare must not also appear on the remaining independent entry event.
+          original['amount'] = null;
+          original['amount_raw'] = null;
         }
-      }
-      if (sides.contains('exit') && !remaining.contains('exit')) {
-        // The linked exit already belongs to a transaction row. Its completed
-        // fare must not also appear on the remaining independent entry event.
-        original['amount'] = null;
-        original['amount_raw'] = null;
-      }
-      if (original['amount'] != null) {
-        for (final source in record.sources) {
-          applicationRows[(source.batchId, source.path)] = original;
+        if (original['amount'] != null) {
+          for (final source in slot) {
+            applicationRows[(source.batchId, source.path)] = original;
+          }
         }
+        result.add(original);
       }
-      result.add(original);
     }
     if (applicationRows.isNotEmpty || cycleRows.isNotEmpty) {
       for (final rows in transactions.values) {
@@ -1216,14 +1220,20 @@ class _SavedLinks {
   // the separate display queues have consumed their matching observations.
   final _uniqueApplicationLinks = <(String, String), _TransactionRow?>{};
 
-  bool consumeRepeatedCycleFare(
+  bool consumeRepeatedFare(
     ArchiveHistoryRecord record,
     String key,
     List<String> batches,
-    Map<String, dynamic> cycle,
+    Map<String, dynamic> fare,
   ) {
-    final amount = cycle['amount'];
-    final epoch = record.fields['time'];
+    final application = record.kind != ArchiveRecordKind.process;
+    if (application &&
+        (record.context.applicationId?.isNotEmpty != true ||
+            _text(record.fields['rawHex']) == null)) {
+      return false;
+    }
+    final amount = fare['amount'];
+    final epoch = record.fields[application ? 'exitTime' : 'time'];
     if (batches.length < 2 ||
         epoch is! int ||
         amount is! String ||
@@ -1238,6 +1248,10 @@ class _SavedLinks {
       final queue = _byBatch[batch]?[(key, false)];
       if (queue == null || queue.isEmpty) continue;
       if (queue.length != 1) return false;
+      // Using an earlier slot must not turn a disputed 1A link into proof.
+      if (application && _uniqueApplicationLinks[(batch, key)] != queue.single) {
+        return false;
+      }
       queues.add(queue);
       candidates.add(queue.single);
     }
@@ -1247,7 +1261,7 @@ class _SavedLinks {
         wallet.record.fields['isEntry'] == true ||
         wallet.record.context.systemId != record.context.systemId ||
         wallet.record.context.applicationId != record.context.applicationId ||
-        !wallet.matchesFare(epoch, cycle)) {
+        !wallet.matchesFare(epoch, fare)) {
       return false;
     }
     for (final queue in queues) {
@@ -1256,57 +1270,17 @@ class _SavedLinks {
     return true;
   }
 
-  bool coversRepeatedExit(
-    ArchiveHistoryRecord record,
-    String key,
-    Map<String, dynamic> application,
-  ) {
-    final amount = application['amount'];
-    if (amount is! String ||
-        !amount.startsWith('-') ||
-        record.context.applicationId?.isNotEmpty != true ||
-        _text(record.fields['rawHex']) == null ||
-        record.sources.length < 2) {
-      return false;
-    }
-    final batches = <String>{};
-    final candidates = <_TransactionRow>{};
-    var partialRead = false;
-    for (final source in record.sources) {
-      // An aggregate with repeated slots in a single capture cannot identify
-      // which physical occurrence is covered by this transaction.
-      if (!batches.add(source.batchId)) return false;
-      final link = (source.batchId, key);
-      if (!_uniqueApplicationLinks.containsKey(link)) {
-        partialRead = true;
-        continue;
-      }
-      final row = _uniqueApplicationLinks[link];
-      if (row == null) return false;
-      candidates.add(row);
-    }
-    final wallet = candidates.singleOrNull;
-    return partialRead &&
-        wallet != null &&
-        wallet.matchesFare(record.fields['exitTime'] as int, application) &&
-        wallet.record.fields['isEntry'] != true &&
-        wallet.record.context.systemId == record.context.systemId &&
-        wallet.record.context.applicationId == record.context.applicationId;
-  }
-
   Set<_TransactionRow>? consume(
     ArchiveHistoryRecord record,
     String key, {
-    List<String>? slotBatches,
+    required List<String> slotBatches,
     TUnionTripRecord? cycle,
     Map<String, dynamic>? exitFare,
   }) {
     final link = (key, record.isTunionRecharge);
-    final batches =
-        slotBatches ?? record.sources.map((source) => source.batchId).toSet();
-    if (batches.isEmpty) return null;
+    if (slotBatches.isEmpty) return null;
     final matches = <(List<_TransactionRow>, int)>[];
-    for (final batch in batches) {
+    for (final batch in slotBatches) {
       final queue = _byBatch[batch]?[link];
       if (queue == null || queue.isEmpty) return null;
       final index = queue.indexWhere((row) {

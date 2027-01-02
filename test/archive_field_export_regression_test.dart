@@ -9,8 +9,11 @@ import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/gallery/gallery_calendar.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/archive_captures.dart';
 import 'support/archive_field_round_trip.dart';
+import 'support/archive_fixtures.dart';
 
 const _wallet = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
 
@@ -476,6 +479,90 @@ void main() {
     expect(stats.categories, {'轨道交通': 300, '公共汽电车': 200});
     expect(stats.daily, {DateTime.utc(2026, 10, 2): 500});
   });
+
+  for (final bus in [false, true]) {
+    final exit = DateTime.utc(2026, 10, 2, 8);
+    const terminal = '000102030405';
+    const raw = '01020304';
+    final rail = TransitRecord(
+      statusCode: 2,
+      exitTime: exit,
+      exitAmountFen: 300,
+      exitTerminalId: terminal,
+      rawHex: raw,
+    );
+    final ride = BusTransitRecord(
+      statusCode: 0,
+      exitTime: exit,
+      transactionAmountFen: 300,
+      exitTerminalId: terminal,
+      rawHex: raw,
+    );
+    final wallet = TransitTrip(
+      time: exit,
+      amountFen: 300,
+      overdraftLimitFen: 0,
+      isConsume: true,
+      typeName: '消费',
+      rideStatusName: bus ? '下车' : '出站',
+      terminalId: terminal,
+      sequence: 1,
+      displayApplicationKey: tunionDisplayKey(
+        bus ? '1A-bus-false' : '1A-rail-false',
+        exit,
+        terminal,
+        raw,
+      ),
+    );
+    String capture(int count, {bool linked = false}) => CardSessionSnapshot(
+      context: tunionContext,
+      rails: List.filled(bus ? 0 : count, rail),
+      buses: List.filled(bus ? count : 0, ride),
+      trips: [if (linked) wallet],
+    ).encode();
+    const fare = ('TU 0x1A', '-3.00');
+    const linked = [('TU 0x18 + 0x1A', '-3.00'), fare];
+    const rolled = [('TU 0x18', '-3.00'), ('TU 0x1A', null), fare];
+    for (final (name, snapshots, expected) in [
+      ('同批两笔相同扣款', [capture(2)], [fare, fare]),
+      ('其中一笔已关联钱包', [capture(2, linked: true)], linked),
+      ('重读少一笔', [capture(2), capture(1)], [fare, fare]),
+      ('重读多一笔', [capture(1), capture(2)], [fare, fare]),
+      (
+        '两次读取均有关联',
+        [capture(2, linked: true), capture(2, linked: true)],
+        linked,
+      ),
+      ('重读时钱包已滚出', [capture(2, linked: true), capture(2)], rolled),
+      ('钱包滚出且少读一笔', [capture(2, linked: true), capture(1)], rolled),
+      ('钱包滚出且多读一笔', [capture(1, linked: true), capture(2)], rolled),
+    ]) {
+      test('0x1A ${bus ? '公交' : '轨道'}$name，字段回导保留两笔', () async {
+        final original = historyFromCaptures(
+          savedCardFixture(),
+          snapshots,
+          versionAt: (_) => 1,
+        );
+        final before = projectGalleryArchiveSpending(original);
+        expect(before.total, 600, reason: '原档消费');
+        expect(before.entries, hasLength(2));
+        final restored = await reimportArchiveFields(
+          snapshots.last,
+          previousSnapshots: snapshots.sublist(0, snapshots.length - 1),
+        );
+        final after = projectGalleryArchiveSpending(restored);
+        expect(after.total, 600, reason: restored.importedRecords.toString());
+        expect(after.entries, hasLength(2));
+        final rows = restored.importedRecords;
+        expect(countArchiveRecords(original), expected.length);
+        expect(rows.map((row) => row['amount_raw']), everyElement('300'));
+        expect(
+          rows.map((row) => (row['source'], row['amount'])),
+          unorderedEquals(expected),
+        );
+      });
+    }
+  }
 
   test('字段回导保留分别捕获的上下车站线名与原始编码', () async {
     final time = DateTime.utc(2026, 10, 2, 8);
