@@ -14,6 +14,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_docum
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'support/archive_fixtures.dart';
 
@@ -217,6 +218,23 @@ void main() {
     ).encode();
     await expectReplayedAfterUpgrade(snapshot, 13);
     await expectReplayedAfterUpgrade(snapshot, 15);
+  });
+
+  test('含 TU 过程记录的旧详情重建前重新核对扣款日', () async {
+    final snapshot = CardSessionSnapshot(
+      processTrips: [
+        TUnionTripRecord(
+          typeCode: 6,
+          terminalId: '0000300089000340',
+          appTypeCode: 2,
+          lineStationCode: '00010002000300',
+          amountFen: 200,
+          balanceFen: 9000,
+          time: DateTime(2026, 10, 1),
+        ),
+      ],
+    ).encode();
+    await expectReplayedAfterUpgrade(snapshot, 17);
   });
 
   test('旧版岭南通双钱包详情重新核对短读身份', () async {

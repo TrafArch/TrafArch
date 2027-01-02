@@ -227,52 +227,150 @@ void main() {
   }
 
   for (final price in [200, 300]) {
-    test('同终端跨日的 1E 独立扣款不被钱包展示关联吞掉，钱包 $price 分', () async {
-      final cycle = TUnionTripRecord(
-        typeCode: 6,
-        terminalId: '0000300089000340',
-        appTypeCode: 2,
-        lineStationCode: '00010002000300',
-        amountFen: 200,
-        balanceFen: 9000,
-        time: moment.subtract(const Duration(days: 1)),
-      );
-      final wallet = TransitTrip(
-        sequence: 2,
-        time: moment,
-        terminalId: '300089000340',
-        amountFen: price,
-        overdraftLimitFen: 0,
-        isConsume: true,
-        typeName: '消费',
-        appTypeName: '公共汽电车',
-        rideStatusName: '单次消费',
-        displayProcessKey: cycleDisplayKey(cycle),
-      );
-      String capture(bool hasWallet) {
-        final payload = CardSessionSnapshot(
-          context: tunionContext,
-          processTrips: [cycle],
-          trips: [if (hasWallet) wallet],
-        ).encode();
-        if (price == 200) return payload;
-        // Same UTC day, different dates on the card.
-        final data = jsonDecode(payload);
-        void offsetClock(Map row, String civil) {
-          row['time'] = DateTime.parse(civil).millisecondsSinceEpoch;
-          row['capturedTimes']['time'] = {
-            'civil': civil,
-            'conversionOffsetMinutes': 480,
-          };
-        }
-
-        offsetClock(data['cycle'][0], '2026-10-01T16:00:00+08:00');
-        if (hasWallet) {
-          offsetClock(data['trips'][0], '2026-10-02T01:00:00+08:00');
-        }
-        return jsonEncode(data);
+    final cycle = TUnionTripRecord(
+      typeCode: 6,
+      terminalId: '0000300089000340',
+      appTypeCode: 2,
+      lineStationCode: '00010002000300',
+      amountFen: 200,
+      balanceFen: 9000,
+      time: moment.subtract(const Duration(days: 1)),
+    );
+    final wallet = TransitTrip(
+      sequence: 2,
+      time: moment,
+      terminalId: '300089000340',
+      amountFen: price,
+      overdraftLimitFen: 0,
+      isConsume: true,
+      typeName: '消费',
+      appTypeName: '公共汽电车',
+      rideStatusName: '单次消费',
+      displayProcessKey: cycleDisplayKey(cycle),
+    );
+    String capture(bool hasWallet) {
+      final payload = CardSessionSnapshot(
+        context: tunionContext,
+        processTrips: [cycle],
+        trips: [if (hasWallet) wallet],
+      ).encode();
+      if (price == 200) return payload;
+      // Same UTC day, different dates on the card.
+      final data = jsonDecode(payload);
+      void offsetClock(Map row, String civil) {
+        row['time'] = DateTime.parse(civil).millisecondsSinceEpoch;
+        row['capturedTimes']['time'] = {
+          'civil': civil,
+          'conversionOffsetMinutes': 480,
+        };
       }
 
+      offsetClock(data['cycle'][0], '2026-10-01T16:00:00+08:00');
+      if (hasWallet) {
+        offsetClock(data['trips'][0], '2026-10-02T01:00:00+08:00');
+      }
+      return jsonEncode(data);
+    }
+
+    void setClock(Map row, String civil) {
+      row['capturedTimes']['time'] = {
+        'civil': civil,
+        'basis': 'parser-local-unverified',
+      };
+    }
+
+    if (price == 300) {
+      for (final (name, walletClock, cycleClock) in [
+        ('过程时钟越界', null, '2026-10-01T25:00:00'),
+        ('钱包时钟越界', '2026-10-02T01:60:00', null),
+        ('两侧时钟越界', '2026-10-02T01:60:00', '2026-10-01T08:00:60'),
+      ]) {
+        test('同终端异日扣款在$name时仍分别入账', () async {
+          final data = jsonDecode(capture(true));
+          if (walletClock != null) setClock(data['trips'][0], walletClock);
+          if (cycleClock != null) setClock(data['cycle'][0], cycleClock);
+          final raw = jsonEncode(data);
+          final original = capturedHistory([capturedBatch('first', raw)]);
+          final restored = await reimportArchiveFields(raw);
+          final summaries = [
+            for (final history in [original, restored])
+              projectGalleryArchiveSpending(history),
+          ];
+          expect(summaries.map((s) => s.total), [500, 500]);
+          for (final stats in summaries) {
+            expect(stats.daily, {
+              DateTime.utc(2026, 10, 1): 200,
+              DateTime.utc(2026, 10, 2): 300,
+            });
+            for (final entry in stats.entries) {
+              if ((entry.amount == 200 ? cycleClock : walletClock) != null) {
+                expect(entry.record['time'], isNull);
+              }
+            }
+          }
+          expect(
+            restored.importedRecords.map((row) => row['source']),
+            unorderedEquals(['TU 0x18', 'TU 0x1E']),
+          );
+        });
+      }
+      test('同日或日期未核实时沿用已存展示关联，不根据日期新增关联', () async {
+        for (final (civil, linked, total) in [
+          ('2026-10-02T25:00:00', true, 300),
+          (null, true, 300),
+          ('2026-02-30T25:00:00', true, 300),
+          ('2026-10-01T25:00:00Z', true, 300),
+          ('2026-10-02T25:00:00', false, 500),
+        ]) {
+          final data = jsonDecode(capture(true));
+          if (civil == null) {
+            data['cycle'][0].remove('capturedTimes');
+          } else {
+            setClock(data['cycle'][0], civil);
+          }
+          if (!linked) data['trips'][0].remove('displayProcessKey');
+          final raw = jsonEncode(data);
+          for (final history in [
+            capturedHistory([capturedBatch('first', raw)]),
+            await reimportArchiveFields(raw),
+          ]) {
+            expect(projectGalleryArchiveSpending(history).total, total);
+          }
+        }
+      });
+    } else {
+      test('同终端同额同时间戳但卡内日冲突，钱包滚出后不抵消 1E 扣款', () async {
+        final first = jsonDecode(capture(true));
+        setClock(first['cycle'][0], '2026-10-02T25:00:00');
+        first['trips'][0]['time'] = cycle.time.millisecondsSinceEpoch;
+        first['trips'][0]['capturedTimes']['time']['civil'] = cycle.time
+            .toIso8601String();
+        final raw = jsonEncode(first);
+        first['trips'] = [];
+        final repeat = jsonEncode(first);
+        final original = capturedHistory([
+          capturedBatch('repeat', repeat, readAt: 2),
+          capturedBatch('first', raw),
+        ]);
+        final restored = await reimportArchiveFields(
+          repeat,
+          previousSnapshots: [raw],
+        );
+        final summaries = [
+          for (final history in [original, restored])
+            projectGalleryArchiveSpending(history),
+        ];
+        expect(summaries.map((s) => s.total), [400, 400]);
+        for (final stats in summaries) {
+          expect(stats.daily, {
+            DateTime.utc(2026, 10, 1): 200,
+            DateTime.utc(2026, 10, 2): 200,
+          });
+        }
+      });
+    }
+
+    test('同终端跨日的 1E 独立扣款不被钱包展示关联吞掉，钱包 $price 分', () async {
       for (final reread in [false, true]) {
         final batches = [
           for (final (i, payload) in [

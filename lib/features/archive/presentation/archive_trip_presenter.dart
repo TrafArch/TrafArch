@@ -36,6 +36,27 @@ DateTime? archiveTransactionCivilTime(ArchiveHistoryRecord record) {
   return time != null && time.year >= 1 && time.year <= 9999 ? time : null;
 }
 
+/// A printed day can veto an existing wallet link. It cannot establish an
+/// instant, create a match or replace an unknown day with the epoch's UTC day.
+bool canRepresentArchivedCycleDebit(
+  TUnionTripRecord cycle,
+  ArchiveHistoryRecord wallet,
+  ArchiveHistoryRecord process,
+) {
+  final walletTime = archiveTransactionCivilTime(wallet);
+  final cycleTime = archiveTransactionCivilTime(process);
+  if (walletTime != null && cycleTime != null) {
+    return canRepresentCycleDebit(cycle, walletTime, cycleTime);
+  }
+  if (!cycle.isConsume || cycle.amountFen <= 0) return true;
+  String? day(ArchiveHistoryRecord record, DateTime? time) =>
+      time?.toIso8601String().substring(0, 10) ??
+      archiveDayWithInvalidClock(record.fields, 'time');
+  final walletDay = day(wallet, walletTime);
+  final cycleDay = day(process, cycleTime);
+  return walletDay == null || cycleDay == null || walletDay == cycleDay;
+}
+
 /// Shared by saved journey cards and the spending summary, including legacy
 /// snapshots that retain a numeric bus label without the matched cycle.
 TuTransitFacility? archiveTransactionFacility(ArchiveHistoryRecord record) {
@@ -861,11 +882,7 @@ ArchiveTripProjection _presentArchiveRecords(
         link.$1 == key &&
         link.$3.isTunionRecharge == record.isTunionRecharge &&
         (cycle == null ||
-            canRepresentCycleDebit(
-              cycle,
-              archiveTransactionCivilTime(link.$3),
-              archiveTransactionCivilTime(record),
-            )) &&
+            canRepresentArchivedCycleDebit(cycle, link.$3, record)) &&
         (exitFare == null || link.$3.fields['time'] == exitFare.time) &&
         (link.$2 == null || appType == null || link.$2 == appType);
     if (batches.isEmpty ||

@@ -366,7 +366,13 @@ List<Map<String, dynamic>> _projectArchiveRecords(
               )) {
             if (recipients == null &&
                 key != null &&
-                links.consumeRepeatedFare(record, key, batches, row)) {
+                links.consumeRepeatedFare(
+                  record,
+                  key,
+                  batches,
+                  row,
+                  cycle: process,
+                )) {
               // A later read can retain the same cycle after the wallet
               // entry rolls out. Keep its fields, but never sign it twice.
               for (final source in slot) {
@@ -1270,6 +1276,7 @@ class _SavedLinks {
     List<String> batches,
     Map<String, dynamic> fare, {
     int ordinal = 0,
+    TUnionTripRecord? cycle,
   }) {
     final application = record.kind != ArchiveRecordKind.process;
     if (application &&
@@ -1291,7 +1298,9 @@ class _SavedLinks {
         wallet.record.fields['isEntry'] != true &&
         wallet.record.context.systemId == record.context.systemId &&
         wallet.record.context.applicationId == record.context.applicationId &&
-        wallet.matchesFare(epoch, fare);
+        wallet.matchesFare(epoch, fare) &&
+        (cycle == null ||
+            canRepresentArchivedCycleDebit(cycle, wallet.record, record));
     final queues = <List<_TransactionRow>>[];
     for (final batch in batches) {
       final queue = _byBatch[batch]?[(key, false)];
@@ -1359,11 +1368,7 @@ class _SavedLinks {
       if (queue == null || queue.isEmpty) return null;
       final index = queue.indexWhere((row) {
         if (cycle != null &&
-            !canRepresentCycleDebit(
-              cycle,
-              archiveTransactionCivilTime(row.record),
-              archiveTransactionCivilTime(record),
-            )) {
+            !canRepresentArchivedCycleDebit(cycle, row.record, record)) {
           return false;
         }
         return exitFare == null ||
