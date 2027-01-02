@@ -494,47 +494,53 @@ void main() {
     });
   }
 
-  testWidgets('制卡编码中返回并立即重开，不弹出上次的分享', (tester) async {
-    await openCard(tester, 'letter-share-encode');
-    const channel = MethodChannel('transit_card_analyzer/archive_documents');
-    final messenger = tester.binding.defaultBinaryMessenger;
-    final calls = <MethodCall>[];
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      calls.add(call);
-      return null;
+  for (final (action, label) in [('share', '分享'), ('save', '保存选择器')]) {
+    testWidgets('制卡编码中返回并立即重开，不弹出上次的$label', (tester) async {
+      await openCard(tester, 'letter-$action-encode');
+      const channel = MethodChannel('transit_card_analyzer/archive_documents');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.tapAndSettle(find.byTooltip('返回来信'));
+      final button = find.byValueKey('annual-letter-make-card');
+      await tester.scrollGalleryTo(
+        button,
+        300,
+        within: find.byValueKey('annual-letter-scroll'),
+      );
+      final make = tester.widget<FilledButton>(button).onPressed!;
+      make();
+      await tester.pumpAndSettle();
+      final share = find.byValueKey('annual-letter-share');
+      final back = tester
+          .widget<IconButton>(
+            find.byWidgetPredicate(
+              (w) => w is IconButton && w.tooltip == '返回来信',
+            ),
+          )
+          .onPressed!;
+      tester
+          .widget<FilledButton>(find.byValueKey('annual-letter-$action'))
+          .onPressed!();
+      back();
+      make();
+      await tester.pumpAndSettle();
+      await tester.waitUntil(
+        () => tester.widget<FilledButton>(share).onPressed != null,
+        '新卡片可以分享',
+      );
+      await tester.tapAndPump(share);
+      await tester.waitUntil(
+        () => tester.widget<FilledButton>(share).onPressed != null,
+        '新卡片分享完成',
+      );
+      expect(calls.map((e) => e.method), ['sharePng']);
     });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    await tester.tapAndSettle(find.byTooltip('返回来信'));
-    final button = find.byValueKey('annual-letter-make-card');
-    await tester.scrollGalleryTo(
-      button,
-      300,
-      within: find.byValueKey('annual-letter-scroll'),
-    );
-    final make = tester.widget<FilledButton>(button).onPressed!;
-    make();
-    await tester.pumpAndSettle();
-    final share = find.byValueKey('annual-letter-share');
-    final back = tester
-        .widget<IconButton>(
-          find.byWidgetPredicate((w) => w is IconButton && w.tooltip == '返回来信'),
-        )
-        .onPressed!;
-    tester.widget<FilledButton>(share).onPressed!();
-    back();
-    make();
-    await tester.pumpAndSettle();
-    await tester.waitUntil(
-      () => tester.widget<FilledButton>(share).onPressed != null,
-      '新卡片可以分享',
-    );
-    await tester.tapAndPump(share);
-    await tester.waitUntil(
-      () => tester.widget<FilledButton>(share).onPressed != null,
-      '新卡片分享完成',
-    );
-    expect(calls.map((e) => e.method), ['sharePng']);
-  });
+  }
 
   testWidgets('没有对应信稿的年份不显示来信入口', (tester) async {
     final app = await boot(tester);

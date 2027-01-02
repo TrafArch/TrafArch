@@ -844,7 +844,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
   Object? _artError;
   bool _artLoading = false;
   _CardExport? _exporting;
-  Completer<void>? _pendingShare;
+  Completer<void>? _pendingExport;
   late final GalleryController _owner;
   String? _nicknameError;
 
@@ -861,7 +861,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     );
     if (!widget.reduceMotion) _train.forward();
     final controller = _c;
-    _owner = controller..addListener(_checkShare);
+    _owner = controller..addListener(_checkExport);
     _nickname.text = controller.annualLetterNickname;
     _nicknameError = annualLetterNicknameError(_nickname.text);
     _nicknameFocus.addListener(() {
@@ -895,8 +895,8 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
 
   @override
   void dispose() {
-    _owner.removeListener(_checkShare);
-    _cancelShare();
+    _owner.removeListener(_checkExport);
+    _cancelExport();
     _train.dispose();
     _letterScroll.dispose();
     _cardScroll.dispose();
@@ -906,20 +906,20 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     super.dispose();
   }
 
-  void _checkShare() {
+  void _checkExport() {
     if (_owner.overlay != GalleryOverlay.annualLetter ||
         !_owner.annualLetterCardMode ||
         !identical(_owner.annualLetterSnapshot, widget.snapshot)) {
-      _cancelShare();
+      _cancelExport();
     }
   }
 
-  void _cancelShare() {
-    final request = _pendingShare;
+  void _cancelExport() {
+    final request = _pendingExport;
     if (request == null) return;
     // The same sheet can immediately switch back to the card. The old
     // encoder and document callback must not affect that new request.
-    _pendingShare = null;
+    _pendingExport = null;
     _exporting = null;
     request.complete();
   }
@@ -964,8 +964,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     if (_art == null || _exporting != null) return;
     final nickname = normalizeAnnualLetterNickname(_nickname.text);
     final night = _night;
-    final share = action == _CardExport.share ? Completer<void>() : null;
-    _pendingShare = share;
+    final cancelled = _pendingExport = Completer<void>();
     setState(() => _exporting = action);
     var failure = '图片生成失败，请重试';
     try {
@@ -975,22 +974,24 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
         night: night,
         art: _art!,
       );
-      if (!mounted || share?.isCompleted == true || !_c.annualLetterCardMode) {
+      if (!mounted || cancelled.isCompleted || !_c.annualLetterCardMode) {
         return;
       }
       final store =
           _GalleryLiveScope.of(context)?.app.images ??
           const MethodChannelImageDocumentStore();
       final name = annualLetterFileName(widget.snapshot.year, night: night);
-      if (share != null) {
+      if (action == _CardExport.share) {
         failure = '无法打开分享，请稍后重试';
         if (store is CancellableImageDocumentStore) {
-          await store.sharePng(name, bytes, cancelled: share.future);
+          await store.sharePng(name, bytes, cancelled: cancelled.future);
         } else {
           await store.sharePng(name, bytes);
         }
         return;
       }
+      // Once the system picker owns this save, the user can finish it there.
+      _pendingExport = null;
       failure = '保存失败，请重新选择位置';
       final saved = await store.savePng(name, bytes);
       if (!mounted) return;
@@ -1000,14 +1001,14 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
         );
       }
     } catch (_) {
-      if (!mounted || share?.isCompleted == true) return;
+      if (!mounted || cancelled.isCompleted) return;
       context.findAncestorStateOfType<_GalleryViewState>()!._toast(
         failure,
         type: GalleryFeedbackType.error,
       );
     } finally {
-      if (mounted && share?.isCompleted != true) {
-        _pendingShare = null;
+      if (mounted && !cancelled.isCompleted) {
+        _pendingExport = null;
         setState(() => _exporting = null);
       }
     }
