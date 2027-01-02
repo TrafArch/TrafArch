@@ -316,11 +316,13 @@ class UpdateCheckButton extends StatefulWidget {
     this.openUrl,
     this.onFeedback,
     this.canPresent,
+    this.navigationRevision,
   });
   final UpdateService service;
   final UpdateController? controller;
   final UpdatePresenter? presenter;
   final bool Function()? canPresent;
+  final Object Function()? navigationRevision;
   final Future<bool> Function(Uri)? openUrl;
   final void Function(String message, bool isError)? onFeedback;
   final UpdateChannelResolver? resolver;
@@ -396,12 +398,17 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
     final revision = _taskRevision;
     final service = widget.service;
     final controller = widget.controller;
+    // A settings subpage can open and close while a custom check waits.
+    // The original route is current again, but the old prompt has expired.
+    final navigation = controller == null ? widget.navigationRevision : null;
+    final origin = navigation?.call();
     bool current() =>
         _current &&
         identical(service, widget.service) &&
         identical(controller, widget.controller) &&
         identical(resolver, _resolver) &&
         (controller?.foreground ?? _appInForeground) &&
+        navigation?.call() == origin &&
         revision == _taskRevision;
     setState(() {
       _checking = true;

@@ -7,15 +7,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_updates.dart';
 import 'package:transit_card_analyzer/features/updates/update_service.dart';
 import 'package:transit_card_analyzer/features/updates/update_prompt.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
+import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
+import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
+import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
+import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
 import 'support/gallery_actions.dart';
+import 'support/gallery_view.dart';
 import 'support/published_reference_fixture.dart';
 import 'support/online_reference_fixture.dart';
+import 'support/test_database.dart';
 
 Map<String, dynamic> appManifest(int build) => {
   'format_version': 1,
@@ -35,6 +44,23 @@ UpdateService _customService(UpdateFetch fetch) => UpdateService(
   manifestUrl: 'https://example.com/manifest',
   fetch: fetch,
 );
+
+class _DelayedClose extends Fake implements ForegroundNfcChannel {
+  final closed = Completer<void>();
+  final tag = Completer<NfcScanResult>();
+
+  @override
+  Future<NfcScanResult> waitForTag(
+    String sessionId, {
+    bool silentRetry = false,
+  }) => tag.future;
+
+  @override
+  Future<void> closeSession(String sessionId) async {
+    tag.completeError(PlatformException(code: 'NFC_STOPPED'));
+    await closed.future;
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -149,6 +175,68 @@ void main() {
       expect(requests, 2);
       expect(presentations, waitingForPresenter ? 2 : 1);
       await tester.tapAndSettle(find.text('暂不更新'));
+    });
+  }
+
+  for (final waitingForPresenter in [false, true]) {
+    final phase = waitingForPresenter ? '等待展示' : '等待清单';
+    testWidgets('手动检查自定义源$phase时进入致谢再返回，不弹旧结果且可重新检查', (tester) async {
+      tester.useGallerySize(const Size(412, 892), dimensionsOnly: true);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final response = Completer<Uint8List>();
+      final reader = _DelayedClose();
+      var requests = 0;
+      final app = AppDependencies(
+        channel: reader,
+        database: testDatabase(),
+        bundle: MissingTestAssets(),
+        settingsStore: MemorySettingsStore(),
+        logger: AppLogger(store: MemoryLogStore()),
+        updateService: _customService((_, _) {
+          requests++;
+          return response.future;
+        }),
+      );
+      addTearDown(app.dispose);
+      await tester.runAsync(app.init);
+      await tester.mountAndSettle(
+        GalleryApp(
+          liveApp: app,
+          railLineCatalog: GalleryRailLineCatalog.empty(),
+        ),
+      );
+      await tester.tapAndSettle(find.byTooltip('设置'));
+      final check = find.text('检查更新');
+      await tester.scrollGalleryTo(check, 250);
+      await Scrollable.ensureVisible(tester.element(check), alignment: .5);
+      await tester.pumpAndSettle();
+      final row = tester.element(find.byType(UpdateCheckButton));
+      await tester.tapAndPump(check);
+      expect(requests, 1);
+      if (waitingForPresenter) {
+        // The real presenter waits for passive listening to close.
+        unawaited(app.scan.waitForTag());
+        response.complete(_manifestBytes(2));
+        await tester.pump();
+        expect(app.scan.releasing, isTrue);
+      }
+      await tester.tapAndPump(find.text('致谢'), advanceMs: 400);
+      expect(find.text('读卡识途数据源'), findsOneWidget);
+      await tester.tapAndPump(find.byTooltip('返回'), advanceMs: 400);
+      expect(tester.element(find.byType(UpdateCheckButton)), same(row));
+      if (waitingForPresenter) {
+        reader.closed.complete();
+      } else {
+        response.complete(_manifestBytes(2));
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(requests, 1);
+      await tester.tapAndSettle(check);
+      expect(find.text('发现新版本 next'), findsOneWidget);
+      expect(requests, 2);
+      await tester.tapAndSettle(find.text('暂不更新'));
+      await tester.pumpWidget(const SizedBox.shrink());
     });
   }
 

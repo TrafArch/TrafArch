@@ -2146,6 +2146,7 @@ extension _GalleryPages on _GalleryViewState {
                 resolver: live.app.updateChannel,
                 controller: live.app.appUpdate,
                 presenter: live.presentUpdate,
+                navigationRevision: widget.navigationRevision,
                 canPresent: () =>
                     mounted && c.navigationStack.last.id == _entry.id,
                 onFeedback: (message, isError) => _toast(
