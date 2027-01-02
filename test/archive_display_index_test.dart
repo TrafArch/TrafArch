@@ -253,6 +253,29 @@ void main() {
     await expectReplayedAfterUpgrade(snapshot, 16);
   });
 
+  test('裁剪出站列的字段档案升级后立即重算日期，保留进站原文', () async {
+    const row = {
+      'entry_time': '2026-11-30T23:50:00',
+      'amount': '-3.00',
+      'currency': 'CNY',
+      'source': 'TU 0x1A',
+    };
+    await repo.importDocuments([
+      _document('甲').copyWith(importedRecords: [row]),
+    ]);
+    final input = await source();
+    await index.publish(input.key, _data);
+    await db.customStatement('UPDATE archive_display_index SET format=18');
+    await db.close();
+    connect();
+    expect(await index.header('stored'), 'preview');
+    expect(await index.read('stored'), isNull);
+    expect(await index.pending(), [input.key]);
+    final report = (await index.forReport()).single;
+    expect(report.body, isNull);
+    expect(report.document!.decode().importedRecords.single, row);
+  });
+
   test('旧登记规则升级时补齐单笔记录，保留有效大卡修订，空卡仍直接读取', () async {
     final key = (await source()).key;
     await index.publish(key, _data);

@@ -50,6 +50,19 @@ const _storedEpochBasis = 'stored_epoch_unverified';
 const _applicationDayBasis = '卡内日期，进出时间戳仅作核对';
 const _applicationExitBasis = '出站按卡内时间，进站时间戳仅作核对';
 
+bool _applicationFareLabel(Object? source, Object? type) =>
+    (source == 'TU 0x1A' || source == null) &&
+    (type == '轨道进出站' ||
+        type == '公交上下车' ||
+        (type == archiveFacilityDebitType && source == 'TU 0x1A') ||
+        (type == null && source != null));
+
+/// Only a confirmed standalone 1A fare requires its own debit date. An
+/// independent boarding event may still use the original entry clock.
+bool archiveFieldDebitUsesExitDate(Map<String, dynamic> row) =>
+    _applicationFareLabel(row['source'], row['record_type']) &&
+    archiveFieldDebit(row) != null;
+
 /// A field export's signed amount retains its meaning when source and type
 /// columns are omitted. Explicit process, balance and count evidence still
 /// excludes a row from monetary spending.
@@ -62,11 +75,7 @@ const _applicationExitBasis = '出站按卡内时间，进站时间戳仅作核�
   final source = row['source'];
   final type = row['record_type'];
   final applicationFare =
-      (source == 'TU 0x1A' || source == null) &&
-      (type == '轨道进出站' ||
-          type == '公交上下车' ||
-          (type == archiveFacilityDebitType && source == 'TU 0x1A') ||
-          (type == null && source != null)) &&
+      _applicationFareLabel(source, type) &&
       // A field export can omit either clock. If the exit column was
       // selected, only an actual, consistent exit supports a completed fare.
       (!row.containsKey('exit_time') ||

@@ -1,5 +1,5 @@
 import '../features/archive/application/archive_records_json.dart'
-    show archiveFieldDisplayTime;
+    show archiveFieldDebitUsesExitDate, archiveFieldDisplayTime;
 
 /// Compare the supplied calendar dates without converting the card's civil
 /// time or depending on the length of a day in the device's local time zone.
@@ -20,6 +20,7 @@ String? galleryFieldRecordTime(Map<String, dynamic> row) {
   for (final key in keys) {
     final value = row[key];
     if (value is String && value.trim().isNotEmpty) {
+      if (key == 'entry_time' && archiveFieldDebitUsesExitDate(row)) return null;
       return archiveFieldDisplayTime(value.trim());
     }
   }
