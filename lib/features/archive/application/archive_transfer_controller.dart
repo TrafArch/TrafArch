@@ -329,6 +329,7 @@ class ArchiveTransferController extends OwnedNotifier {
           plan.documents,
           plan.expected,
           unassignedSources: plan.unassignedSources,
+          existingSourceOwners: plan.existingSourceOwners,
         );
         _clearImport();
         return plan.result;

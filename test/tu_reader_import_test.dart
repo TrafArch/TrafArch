@@ -710,6 +710,57 @@ void main() {
     });
   }
 
+  for (final (excluded, label) in [
+    (null, '整批预览'),
+    ('unselected', '仅补导已有来源'),
+    ('card-fixture', '仅新增其他来源'),
+  ]) {
+    test('预览期间撤回同源旧卡，仅在补导目标不再唯一时阻止提交，$label', () async {
+      final original = await linkPhysicalCard();
+      final deletion = (await repository.deleteCardWithUndo(original.card.id))!;
+      await importOne();
+      final local = await singleDocument();
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        zeroFare: true,
+        secondTransaction: true,
+      );
+      final preview = excluded == null
+          ? (await transfer.pickImport())!
+          : await previewOne(excluded);
+      expect(preview.result.addedRecords, excluded == null ? 2 : 1);
+      expect(preview.result.mergedCards, excluded == 'card-fixture' ? 0 : 1);
+      expect(
+        await repository.undoCardDeletion(deletion, keepBothSources: true),
+        isTrue,
+      );
+
+      var ready = preview;
+      if (excluded != 'card-fixture') {
+        await expectLater(
+          transfer.confirmImport(preview),
+          throwsA(
+            isA<StateError>().having((e) => e.message, '原因', contains('重新预览')),
+          ),
+        );
+        final unchanged = await repository.exportDocuments();
+        expect(unchanged, hasLength(2));
+        expectUnchanged(unchanged, original);
+        expectUnchanged(unchanged, local);
+        ready = (await transfer.pickImport())!;
+        expect(ready.tuReaderPlan!.blockedCards, 1);
+        expect(ready.result.mergedCards, 0);
+      }
+      final result = await transfer.confirmImport(ready);
+      expect(result.insertedCards, 1);
+      expect(result.addedRecords, 1);
+      final saved = await repository.exportDocuments();
+      expect(saved, hasLength(3));
+      expectUnchanged(saved, original);
+      expectUnchanged(saved, local);
+    });
+  }
+
   test('行旅录来源已有多个档案时仅跳过该卡，其他来源仍能预览和导入', () async {
     final original = await linkPhysicalCard();
     final deletion = (await repository.deleteCardWithUndo(original.card.id))!;

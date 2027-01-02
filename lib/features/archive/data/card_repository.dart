@@ -1421,11 +1421,20 @@ class CardRepository {
     List<CardArchiveDocument> documents,
     Map<String, String?> expected, {
     Set<String> unassignedSources = const {},
+    Map<String, String> existingSourceOwners = const {},
   }) => db.transaction(() async {
-    if (await _hasTuReaderOwner(unassignedSources)) {
-      throw StateError('行旅录卡片已关联其他档案，请重新预览');
-    }
     final store = ArchiveDocumentStore(db);
+    // Undo can restore a second owner without changing the selected document.
+    final owners = await store.tuReaderOwners({
+      ...unassignedSources,
+      ...existingSourceOwners.keys,
+    }, firstOnly: existingSourceOwners.isEmpty);
+    if (unassignedSources.any(owners.containsKey) ||
+        existingSourceOwners.entries.any(
+          (entry) => owners[entry.key]?.singleOrNull != entry.value,
+        )) {
+      throw StateError('行旅录卡片关联已变化，请重新预览');
+    }
     final originals = await store.readJsons(
       cardIds: {for (final doc in documents) doc.card.id},
     );

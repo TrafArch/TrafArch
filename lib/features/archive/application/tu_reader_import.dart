@@ -21,6 +21,7 @@ class TuReaderImportPlan {
     this.enriched = 0,
     this.blockedCards = 0,
     this.unassignedSources = const {},
+    this.existingSourceOwners = const {},
   });
   final List<CardArchiveDocument> documents;
   final Map<String, String?> expected;
@@ -33,6 +34,9 @@ class TuReaderImportPlan {
   /// A source about to be linked for the first time must still be unassigned
   /// at confirmation, even when the target is a manually selected local card.
   final Set<String> unassignedSources;
+
+  /// Only selected supplements require a unique, unchanged source owner.
+  final Map<String, String> existingSourceOwners;
   int get matchedApplications => documents.fold(
     0,
     (count, document) =>
@@ -132,6 +136,7 @@ class TuReaderImport {
     final output = <CardArchiveDocument>[];
     final expected = <String, String?>{};
     final unassignedSources = <String>{};
+    final existingSourceOwners = <String, String>{};
     final locations = <String, int>{};
     var rawCount = 0;
     var inserted = 0;
@@ -144,7 +149,11 @@ class TuReaderImport {
         continue;
       }
       final existingId = existingTarget(card.id);
-      if (existingId == null) unassignedSources.add(card.id);
+      if (existingId == null) {
+        unassignedSources.add(card.id);
+      } else {
+        existingSourceOwners[card.id] = existingId;
+      }
       final target = targets[card.id];
       if (existingId == null &&
           target != null &&
@@ -328,6 +337,7 @@ class TuReaderImport {
       // Every duplicate selection key is blocked, including its first card.
       blockedCards: blockedReasons.length + (cards.length - sourceCount),
       unassignedSources: Set.unmodifiable(unassignedSources),
+      existingSourceOwners: Map.unmodifiable(existingSourceOwners),
     );
   }
 }
