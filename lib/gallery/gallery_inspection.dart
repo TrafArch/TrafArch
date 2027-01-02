@@ -979,7 +979,12 @@ extension _GalleryInspection on _GalleryViewState {
           app.qrAcquiring
               ? null
               : () async {
-                  final feedback = GalleryFeedbackHost.messengerOf(context);
+                  // The next parse or clear supersedes this failure even if
+                  // the same bytes are scanned again before the banner appears.
+                  final feedback = GalleryFeedbackHost.messengerOf(
+                    context,
+                    owner: app.qr,
+                  );
                   await app.clearQr(
                     onFailure: () => feedback(
                       '清除乘车码失败，请重试。',

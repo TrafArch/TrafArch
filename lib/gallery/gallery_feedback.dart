@@ -30,7 +30,14 @@ class GalleryFeedbackHost extends StatefulWidget {
   static bool debugAnimateCountdown = true;
 
   /// Capture the window host before an async action that may close its route.
-  static GalleryFeedbackMessenger messengerOf(BuildContext context) {
+  /// Once enqueued, a message expires on the next notification from [owner]
+  /// unless [isActive] confirms that it still applies.
+  static GalleryFeedbackMessenger messengerOf(
+    BuildContext context, {
+    Listenable? owner,
+    bool Function()? isActive,
+  }) {
+    assert(owner != null || isActive == null);
     final host = context.findAncestorStateOfType<_GalleryFeedbackHostState>()!;
     return (
       message, {
@@ -41,19 +48,37 @@ class GalleryFeedbackHost extends StatefulWidget {
       prioritizeAction = false,
     }) {
       assert((actionLabel == null) == (onAction == null));
-      if (!host.mounted) return;
-      host._show((
+      if (!host.mounted || message.trim().isEmpty) return;
+      late final _Message item;
+      void check() {
+        if (host.mounted && isActive?.call() == true) return;
+        if (host.mounted && host._current == item) {
+          host._dismiss();
+        } else {
+          host._pending.remove(item);
+          owner?.removeListener(check);
+        }
+      }
+
+      item = (
         type: type,
         title: title,
         message: message,
         actionLabel: actionLabel,
-        onAction: onAction,
+        onAction: owner == null || onAction == null
+            ? onAction
+            : () {
+                owner.removeListener(check);
+                if (isActive?.call() != false) onAction();
+              },
         prioritizeAction: prioritizeAction,
         read: null,
         loading: false,
         lifetime: null,
-        onClosed: null,
-      ));
+        onClosed: owner == null ? null : () => owner.removeListener(check),
+      );
+      owner?.addListener(check);
+      host._show(item);
     };
   }
 
@@ -66,37 +91,11 @@ class GalleryFeedbackHost extends StatefulWidget {
     required bool Function() isActive,
     required String actionLabel,
     required VoidCallback onAction,
-  }) {
-    final host = context.findAncestorStateOfType<_GalleryFeedbackHostState>()!;
-    late final _Message item;
-    void check() {
-      if (host.mounted && isActive()) return;
-      if (host.mounted && host._current == item) {
-        host._dismiss();
-      } else {
-        host._pending.remove(item);
-        owner.removeListener(check);
-      }
-    }
-
-    item = (
-      type: GalleryFeedbackType.info,
-      title: null,
-      message: message,
-      actionLabel: actionLabel,
-      onAction: () {
-        owner.removeListener(check);
-        if (isActive()) onAction();
-      },
-      prioritizeAction: false,
-      read: null,
-      loading: false,
-      lifetime: null,
-      onClosed: () => owner.removeListener(check),
-    );
-    owner.addListener(check);
-    host._show(item);
-  }
+  }) => messengerOf(context, owner: owner, isActive: isActive)(
+    message,
+    actionLabel: actionLabel,
+    onAction: onAction,
+  );
 
   /// Replace the loading indicator in place. The token prevents a late
   /// completion from clearing feedback belonging to a later tap.

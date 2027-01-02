@@ -1923,6 +1923,65 @@ void main() {
     });
   }
 
+  for (final action in ['保留原码', '换新码', '重扫同一码', '同一时刻重扫同一码']) {
+    testWidgets('清除乘车码失败已排队后$action，仅保留仍有效的窗口提示', (tester) async {
+      final memory = _RecoveryMemory();
+      final app = (await _showGallery(tester, memoryPlatform: memory)).app;
+      final captured = DateTime.utc(2025);
+      final original = sampleQr(generated: captured);
+      expect(app.qr.restoreQrBytes(original, captured), isTrue);
+      tester.gallery.navigate(GalleryPage.qr);
+      await tester.pumpAndSettle();
+      final clear = find.text('清除解析结果');
+      await tester.scrollGalleryTo(clear, 240);
+      await tester.reveal(clear);
+      final feedback = GalleryFeedbackHost.messengerOf(tester.element(clear));
+      feedback('已保存卡片', actionLabel: '重命名', onAction: () {});
+      await tester.pumpFromStart(300);
+      memory
+        ..checkpoint = jsonEncode({
+          'qrBytes': original,
+          'qrCapturedAt': captured.toIso8601String(),
+        })
+        ..failedReads = 1;
+      await tester.tap(clear);
+      await tester.pump();
+      await _settleIo(tester);
+      expect(await app.qrCheckpointSaved, isFalse);
+      expect(app.qrRaw, original);
+      feedback('另一条提示');
+      tester.gallery.back();
+      await tester.pumpAndSettle();
+      expect(clear, findsNothing);
+      final replace = action != '保留原码';
+      final time = replace && action != '同一时刻重扫同一码'
+          ? captured.add(const Duration(seconds: 15))
+          : captured;
+      final expected = action == '换新码' ? sampleQr(generated: time) : original;
+      if (replace) {
+        expect(app.parseQrBytes(expected, capturedAt: time), isTrue);
+        await _settleIo(tester);
+        expect(await app.qrCheckpointSaved, isTrue);
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('已保存卡片'), findsOneWidget);
+      expect(find.text('重命名'), findsOneWidget);
+      await _dismissFeedback(tester);
+      expect(
+        find.text('清除乘车码失败，请重试。'),
+        replace ? findsNothing : findsOneWidget,
+      );
+      if (!replace) await _dismissFeedback(tester);
+      expect(find.text('另一条提示'), findsOneWidget);
+      expect(app.qrRaw, expected);
+      expect(app.qr.capturedAt, time);
+      final checkpoint = jsonDecode(memory.checkpoint!);
+      expect(checkpoint['qrBytes'], expected);
+      expect(checkpoint['qrCapturedAt'], time.toIso8601String());
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('恢复现场后获取时的判断与当前过期状态分别显示', (tester) async {
     final fixture = await _showGallery(tester);
     final generated = DateTime(2020, 1, 3, 8, 10);
