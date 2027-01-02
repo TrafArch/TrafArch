@@ -5,6 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/reference_user_store.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
@@ -102,6 +105,119 @@ void main() {
       expect(match.evidence.map((e) => e.rawValueJson), everyElement(raw));
     });
   }
+
+  const terminal = '0000123456789012';
+  const key = '1000$terminal';
+  List<StationMatch> processMatches(TuLookupService lookup) => [
+    lookup.resolveProcess(city: '1000', terminal: terminal),
+    lookup.resolveCycle(
+      city: '1000',
+      terminalId: terminal,
+      field: '08001900300000',
+      appType: 1,
+    ),
+  ];
+
+  for (final (raw, valid) in [
+    ('["轨道","示例线","示例站"]', true),
+    ('["轨道","其他线路",null]', false),
+    ('{"broken":', false),
+  ]) {
+    test('TU 北京过程终端按城市和来源应用用户修正，移除后恢复原名称 $raw', () async {
+      final app = await _readWithTu((data) {
+        data.add(
+          '1000',
+          key,
+          'M0.S.a',
+          valid ? '列线路' : '示例线',
+          valid ? '列站名' : '示例站',
+          rawValueJson: raw,
+        );
+        data.add('2900', '2900$terminal', 'M0.S.a', '异地线', '异地站');
+        addStation(data, '不能替代精确过程终端的站点');
+      });
+      _expectRead(app);
+      final lookup = app.knowledgeBase!.tuLookup!;
+      final repository = app.knowledgeBase!.tuStations!;
+      void edit(String? field, String station, {String? line}) {
+        repository.upsertOverride(
+          regionCode: '1000',
+          sourceKey: key,
+          sourceField: field,
+          stationName: station,
+          lineName: line,
+          transportType: 'metro',
+        );
+      }
+
+      void check(String line, String station, {required bool edited}) {
+        for (final match in processMatches(lookup)) {
+          expect(match.confidence, StationMatchConfidence.exact);
+          expect(match.stationName, station);
+          expect(match.lineName, line);
+          expect(match.entry!.userOverride, edited);
+          expect(match.entry!.rawValueJson, raw);
+          expect(match.evidence, isNotEmpty);
+          for (final item in match.evidence) {
+            expect(item.sourceField, 'M0.S.a');
+            expect(item.sourceKey, key);
+            expect(item.rawValueJson, raw);
+          }
+        }
+      }
+
+      edit('M0.i0.a', '其他来源');
+      check('示例线', '示例站', edited: false);
+      edit(null, '通用修正');
+      check('示例线', '通用修正', edited: true);
+      edit('M0.S.a', '修正站', line: '修正线');
+      check('修正线', '修正站', edited: true);
+      expect(
+        lookup.resolveProcess(city: '2900', terminal: terminal).stationName,
+        '异地站',
+      );
+      await app.scan.scanOnce();
+      _expectRead(app, line: '修正线', station: '修正站');
+
+      // Only the disposable test's user database is edited.
+      final users = await ReferenceUserStore.open();
+      try {
+        users.db.execute(
+          'DELETE FROM tu_user_station_overrides WHERE region_code=? AND source_key=?',
+          ['1000', key],
+        );
+      } finally {
+        users.close();
+      }
+      check('示例线', '示例站', edited: false);
+      await app.scan.scanOnce();
+      _expectRead(app);
+    });
+  }
+
+  test('TU 北京过程终端的原始名称冲突不能因同键用户修正变成唯一命中', () async {
+    final app = await _readWithTu((data) {
+      for (final station in ['甲站', '乙站']) {
+        data.add('1000', key, 'M0.S.a', '同线路', station);
+      }
+      addStation(data, '不可回退');
+    });
+    app.knowledgeBase!.tuStations!.upsertOverride(
+      regionCode: '1000',
+      sourceKey: key,
+      sourceField: 'M0.S.a',
+      stationName: '修正站',
+      transportType: 'metro',
+    );
+    for (final match in processMatches(app.knowledgeBase!.tuLookup!)) {
+      expect(match.confidence, StationMatchConfidence.ambiguous);
+      expect(match.stationName, isNull);
+      expect(
+        match.candidates.map((e) => e.station),
+        unorderedEquals(['甲站', '乙站']),
+      );
+    }
+  });
 
   for (final value in <Object>[
     '缺少规则',
@@ -253,7 +369,11 @@ void main() {
   }
 }
 
-void _expectRead(AppDependencies app) {
+void _expectRead(
+  AppDependencies app, {
+  String line = '示例线',
+  String station = '示例站',
+}) {
   expect(app.knowledgeBase!.packageHashes, contains('TU'));
   expect(app.knowledgeBase!.packageHashes, isNot(contains('CU')));
   expect(app.error, isNull);
@@ -263,8 +383,8 @@ void _expectRead(AppDependencies app) {
   for (final trip in [app.analysis!.trips.single, snapshot.trips.single]) {
     expect(trip.rawHex, _walletRecord);
     expect(trip.amountFen, 200);
-    expect(trip.lineLabel, '示例线');
-    expect(trip.stationLabel, '示例站');
+    expect(trip.lineLabel, line);
+    expect(trip.stationLabel, station);
     expect(trip.matchedProcessTrip!.rawHex, _cycle);
   }
 }

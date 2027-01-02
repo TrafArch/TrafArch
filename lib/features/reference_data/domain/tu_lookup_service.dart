@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'station_codes.dart';
+import 'tu_station_models.dart' show TuStationOverride;
 import 'tunion_bus_caller.dart';
 
 /// Offline inputs with separate namespaces for rail keys and local terminals.
@@ -47,12 +48,14 @@ class TuLookupValue {
   final String sourceKey;
   final Object? rawValue;
   final StationCodeEntry? sourceEntry;
+  final TuStationOverride? processOverride;
 
   const TuLookupValue(
     this.sourceField,
     this.sourceKey,
     this.rawValue, {
     this.sourceEntry,
+    this.processOverride,
   });
 
   /// A rail prefix can have an extra column; process terminals require
@@ -286,9 +289,19 @@ class TuLookupService {
     final rows = source.processTerminalCandidates(city!, q);
     if (source.queryIssue != null) return StationMatch.unavailable;
     if (rows.isEmpty) return _miss;
-    return StationMatch.fromCandidates(
+    final original = StationMatch.fromCandidates(
       [for (final row in rows) _localPresentationRow(row)],
       evidence: [for (final row in rows) row.evidence],
+    );
+    // All rows share one city, terminal and source. A shared edit cannot
+    // disambiguate conflicting originals or replace their raw evidence.
+    final edit = rows.first.processOverride;
+    if (edit == null || original.confidence != StationMatchConfidence.exact) {
+      return original;
+    }
+    return StationMatch.fromCandidates(
+      original.candidates.map((row) => edit.toEntry(original: row)),
+      evidence: rows.map((row) => row.evidence),
     );
   }
 

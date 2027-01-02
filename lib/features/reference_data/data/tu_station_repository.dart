@@ -249,13 +249,18 @@ class TuStationRepository
   /// the full 16-character terminal, unlike basic-terminal maps.
   @override
   List<TuLookupValue> processTerminalCandidates(String city, String terminal) {
+    final key = '$city$terminal';
+    late final edit = _overrideFor(city, key, 'M0.S.a');
     return [
-      for (final row in findByKey(city, '$city$terminal'))
-        if (row.sourceField == 'M0.S.a') _processTerminalValue(row),
+      for (final row in findByKey(city, key))
+        if (row.sourceField == 'M0.S.a') _processTerminalValue(row, edit),
     ];
   }
 
-  static TuLookupValue _processTerminalValue(TuStationRecord row) {
+  static TuLookupValue _processTerminalValue(
+    TuStationRecord row,
+    TuStationOverride? edit,
+  ) {
     Object? value;
     if (row.rawValueJson case final json?) {
       try {
@@ -269,6 +274,7 @@ class TuStationRepository
       row.sourceKey,
       value,
       sourceEntry: row.toEntry(),
+      processOverride: edit,
     );
   }
 
@@ -667,16 +673,17 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
     }
   }
 
+  TuStationOverride? _overrideFor(String city, String key, String? field) =>
+      queryOverride(city, key, sourceField: field) ?? queryOverride(city, key);
+
   /// Apply user edits at the live-query boundary, retaining the source evidence.
   StationCodeEntry entryForRecord(TuStationRecord record) {
     final original = record.toEntry();
-    final edit =
-        queryOverride(
-          record.regionCode,
-          record.sourceKey,
-          sourceField: record.sourceField,
-        ) ??
-        queryOverride(record.regionCode, record.sourceKey);
+    final edit = _overrideFor(
+      record.regionCode,
+      record.sourceKey,
+      record.sourceField,
+    );
     return edit?.toEntry(original: original) ?? original;
   }
 
