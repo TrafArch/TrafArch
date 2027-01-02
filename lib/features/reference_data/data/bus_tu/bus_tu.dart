@@ -397,6 +397,7 @@ final class BusTuDatabase {
     DateTime date, {
     String? routeNumber,
   }) {
+    if (!_cities.contains('5840')) return null;
     final key = terminal.substring(terminal.length - 8);
     final field = switch (key) {
       _ when key.startsWith('20') => 'M0.J.a',
@@ -404,12 +405,28 @@ final class BusTuDatabase {
       _ when key.startsWith('3101') => 'M0.L.a',
       _ => 'M0.M.a',
     };
-    final entry = _find(field, [key], city: '5840', date: date);
-    if (entry == null || routeNumber == null) return entry;
-    // A terminal can be reassigned. Route 2 is compatible with M2 or M02,
-    // but a digit inside M12 or M20 is not evidence for that route.
-    final numbers = _routeDigits.allMatches(entry.routeName ?? '');
-    return numbers.any((match) => match[1] == routeNumber) ? entry : null;
+    final rows = _database.select(
+      '''
+      SELECT * FROM TU_5840
+      WHERE field_id = ? AND lookup_code = ? AND ? < lookup_before_ms
+      ORDER BY entry_index
+      ''',
+      [field, key, date.millisecondsSinceEpoch],
+    );
+    // Reassigned terminals can have overlapping records. Only use the first
+    // source row when all compatible names agree. M02 matches 2, M12 does not.
+    Row? selected;
+    for (final row in rows) {
+      final name = row['route_name'] as String?;
+      if (name == null || name.trim().isEmpty) continue;
+      if (routeNumber != null &&
+          !_routeDigits.allMatches(name).any((m) => m[1] == routeNumber)) {
+        continue;
+      }
+      if (selected != null && selected['route_name'] != name) return null;
+      selected ??= row;
+    }
+    return selected == null ? null : BusReferenceEntry._(selected);
   }
 
   _PrefixMatch _prefix(String field, String key, {String? city}) {
@@ -428,12 +445,7 @@ final class BusTuDatabase {
     return (entry: entry, excluded: masked && entry == null);
   }
 
-  BusReferenceEntry? _find(
-    String field,
-    List<String> keys, {
-    String? city,
-    DateTime? date,
-  }) {
+  BusReferenceEntry? _find(String field, List<String> keys, {String? city}) {
     if (keys.isEmpty) return null;
     if (city != null && !_cities.contains(city)) return null;
     final table = city == null ? 'bus_entries' : 'TU_$city';
@@ -442,11 +454,10 @@ final class BusTuDatabase {
       '''
       SELECT * FROM $table
       WHERE field_id = ? AND lookup_code IN ($placeholders)
-      ${date == null ? '' : 'AND ? < lookup_before_ms'}
       ORDER BY length(lookup_code) DESC, entry_index
       LIMIT 1
     ''',
-      [field, ...keys, if (date != null) date.millisecondsSinceEpoch],
+      [field, ...keys],
     );
     return rows.isEmpty ? null : BusReferenceEntry._(rows.single);
   }

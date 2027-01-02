@@ -188,6 +188,57 @@ void main() {
     );
   });
 
+  final historyTime = DateTime.utc(2024);
+  for (final suffix in ['24F00001', '24F00002']) {
+    final terminal = '00000002$suffix';
+    test('深圳同一终端按卡内完整线路号核对所有有效候选 $suffix', () {
+      for (final (number, field, name) in [
+        ('2', '001500000000', 'M02路'),
+        ('12', '007900000000', 'M12路'),
+      ]) {
+        expect(
+          bus.lookupRouteName(
+            '5840',
+            terminal,
+            historyTime,
+            routeNumber: number,
+          ),
+          name,
+        );
+        final result = tu(5840, field, terminal: terminal, date: historyTime);
+        expect(result?.display, name);
+        expect(result?.historicalEntry?.key, suffix);
+        expect(result?.historicalEntry?.routeName, name);
+      }
+    });
+
+    test('深圳未解出线路号时不从多个历史名称中任选一个 $suffix', () {
+      expect(bus.lookupRouteName('5840', terminal, historyTime), isNull);
+      expect(
+        tu(5840, '000000000000', terminal: terminal, date: historyTime),
+        isNull,
+      );
+    });
+  }
+
+  test('深圳同一线路号有多个有效名称时保留数字，过期后同名重复不冲突', () {
+    const terminal = '0000000224F00003';
+    final before = historyTime.subtract(const Duration(milliseconds: 1));
+    final conflict = tu(5840, '001500000000', terminal: terminal, date: before);
+    expect(conflict?.display, '2');
+    expect(conflict?.historicalEntry, isNull);
+    expect(
+      bus.lookupRouteName('5840', terminal, before, routeNumber: '2'),
+      isNull,
+    );
+    expect(bus.lookupRouteName('5840', terminal, historyTime), '快2路');
+    expect(
+      bus.lookupRouteName('5840', terminal, historyTime, routeNumber: '2'),
+      '快2路',
+    );
+    expect(bus.lookupRouteName('5840', terminal, current), isNull);
+  });
+
   test(
     'CU Shenzhen old terminal is dated and has no TU arithmetic fallback',
     () {
