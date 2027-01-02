@@ -2793,6 +2793,81 @@ void main() {
     });
   }
 
+  for (final (outcome, rollback, takeover) in [
+    ('回滚时补存唯一副本', true, false),
+    ('提交后不再待保存', false, false),
+    ('回滚时已有新实例接管', true, true),
+    ('提交时已有新实例接管', false, true),
+  ]) {
+    test('普通新卡首次保存遇到 KILL 后退出，$outcome', () async {
+      final gate = _BlockedCardInsert();
+      final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+      addTearDown(db.close);
+      final memory = _RecoveryMemory();
+      Future<AppDependencies> launch() async {
+        final app = _Fixture(database: db, memoryPlatform: memory).app;
+        addTearDown(() {
+          if (!app.disposed) app.dispose();
+        });
+        await app.init();
+        return app;
+      }
+
+      final app = await launch();
+      await app.scanOnceForGallery();
+      final item = app.pendingCardSave!;
+      final frames = [for (final frame in app.scan.frames) frame.toJson()];
+      expect(frames, isNotEmpty);
+      expect(memory.checkpoint, isNull);
+      gate.armed = true;
+      final save = app.savePendingCard(item.pendingSaveId);
+      await gate.entered.future;
+      expect(app.pendingCardSave, isNull);
+      final kill = app.handleMemoryPressure(true);
+      app.dispose();
+      String? replacement;
+      try {
+        if (takeover) {
+          final next = await launch();
+          expect(next.parseQrBytes(sampleQr()), isTrue);
+          expect(await next.handleMemoryPressure(true), isTrue);
+          replacement = memory.checkpoint!;
+        }
+      } finally {
+        if (rollback) {
+          gate.release.completeError(StateError('archive insert failed'));
+        } else {
+          gate.release.complete();
+        }
+      }
+      expect(
+        await save,
+        rollback ? ArchiveSaveResult.failed : ArchiveSaveResult.created,
+      );
+      expect(await kill, isFalse);
+      expect(app.pendingCardSave, isNull);
+      if (takeover || !rollback) expect(memory.checkpoint, replacement);
+      final reopened = await launch();
+      final repo = reopened.cardRepository;
+      expect(await repo.getAllCards(), rollback ? isEmpty : hasLength(1));
+      if (takeover || !rollback) {
+        expect(reopened.recoveredCapture, isNull);
+        expect(reopened.qrRaw, takeover ? sampleQr() : isNull);
+        return;
+      }
+      final capture = reopened.recoveredCapture;
+      expect(capture?.canSave, isTrue);
+      expect(capture!.pending?.pendingSaveId, item.pendingSaveId);
+      expect(capture.snapshotJson, item.sessionDataJson);
+      expect(capture.frames, frames);
+      expect(await reopened.saveRecoveredCapture(), ArchiveSaveResult.created);
+      final saved = (await repo.getAllCards()).single;
+      expect(saved.cardFingerprint, item.fingerprint);
+      expect(saved.balanceFen, item.balanceFen);
+      expect(saved.lastReadAt, item.readAt!.millisecondsSinceEpoch);
+    });
+  }
+
   for (final failed in [true, false]) {
     test('普通保存过程中 KILL 保留最终保存状态 failed=$failed', () async {
       final gate = _BlockedCardInsert();

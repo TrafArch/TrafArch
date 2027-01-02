@@ -601,11 +601,12 @@ class AppDependencies extends OwnedNotifier {
       // Only a completed capture can regain a save action. An active radio
       // session must stop immediately even while an older archive write settles.
       final captureId = _completedCapture?.pendingSaveId;
+      var pending = archive.pending;
       if (!interrupted &&
           captureId != null &&
           archive.savingCapture(captureId)) {
-        await archive
-            .finishWrites(captureId: captureId)
+        pending = await archive
+            .finishCaptureForRecovery(captureId)
             .timeout(budget - elapsed.elapsed);
       }
       final capture =
@@ -646,9 +647,9 @@ class AppDependencies extends OwnedNotifier {
                   },
                   frames: [for (final frame in scan.frames) frame.toJson()],
                   snapshotJson: _completedCapture?.sessionDataJson,
-                  pending: archive.pending ?? _completedCapture,
-                  canSave: !interrupted && archive.pending != null,
-                  saveDisposition: archive.pending == null && !interrupted
+                  pending: pending ?? _completedCapture,
+                  canSave: !interrupted && pending != null,
+                  saveDisposition: pending == null && !interrupted
                       ? archive.saveDisposition
                       : null,
                   savedBatchId: archive.committedBatchFor(captureId),
