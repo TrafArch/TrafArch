@@ -600,7 +600,8 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
       city.code,
       line.name,
     );
-    final open = c.knowledgeExpanded.contains(id);
+    final expanded = _entry.knowledge?.expandedLines ?? c.knowledgeExpanded;
+    final open = expanded.contains(id);
     final target =
         identical(city, _entry.knowledge?.city) &&
         line.name == _entry.knowledge?.line;
@@ -628,9 +629,9 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
             // 整张卡片的头部区域都可点击（spec §6.1），不是只有箭头。
             onTap: () => c.update(() {
               if (open) {
-                c.knowledgeExpanded.remove(id);
+                expanded.remove(id);
               } else {
-                c.knowledgeExpanded.add(id);
+                expanded.add(id);
               }
             }),
             child: Padding(
