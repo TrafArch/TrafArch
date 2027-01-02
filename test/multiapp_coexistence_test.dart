@@ -1788,6 +1788,59 @@ void main() {
     return '27027D${'00' * 11}${toHex(raw)}';
   }
 
+  for (final (sfi, p2, first, prefix) in [
+    ('1A', 'D4', railApplication(), busApplication().substring(0, 204)),
+    ('1E', 'F4', cycleRecord('40'), '7030${cycleRecord('41')}'),
+  ]) {
+    test('TU 0x$sfi 逐槽续帧断场仅保留该槽原码，现场和档案均可核对', () async {
+      final link = _ChipLink(cashPresent: true);
+      final scan = await link.intercept((hex) {
+        if (link.selected != 'tu') return null;
+        if (hex == '00B201${p2}00') return okHex(first);
+        if (hex == '00B202${p2}00') {
+          return fromHex(
+            '${prefix.substring(0, 12)}61${hexByte(prefix.length ~/ 2 - 6)}',
+          );
+        }
+        if (hex == '00C0000017') throw _tagLost;
+        if (hex.startsWith('00C00000')) {
+          return fromHex('${prefix.substring(12)}6117');
+        }
+        return null;
+      }).scan();
+      expect(link.sent.last, '00C0000017');
+      expect(scan.applications.singleApp('tuCash').probed, isFalse);
+      final card = scan.result!.parsedCard;
+      expect(card.info.balanceFen, 10000);
+      expect(card.transactions.single.rawHex, _tuFare);
+      final record = card.transitProcessRecords.single;
+      expect(record.recordNumber, 1);
+      expect(record.isDecoded, isTrue);
+      expect(toHex(record.raw), first);
+
+      final saved = snapshotOf(
+        ScanPresentation(
+          TransitReadOutcome(card, applications: scan.applications),
+          KnowledgeBase.empty(),
+        ),
+      );
+      final restored = ApplicationEvidence.parseList(
+        saved.extensions['applicationEvidence'],
+      );
+      for (final tu in [
+        scan.applications.singleApp('tu'),
+        restored.singleApp('tu'),
+      ]) {
+        expect(tu.state, ApplicationProbeState.partial);
+        expect(tu.transportFailure?.kind, TransportFailureKind.tagLost);
+        expect(
+          tu.rawRecords,
+          contains((source: 'SFI 0x$sfi #2（续帧中断）', rawHex: prefix)),
+        );
+      }
+    });
+  }
+
   for (final (name, p2, prefix, amount) in [
     ('完整轨道和公交残片', 'D5', '${railApplication()}27027D01', 300),
     ('合装模板内的公交', 'D5', '70820100${busApplication()}27017D', 200),

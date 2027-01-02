@@ -395,10 +395,24 @@ class CommonUnitTu {
     }
   }
 
+  Future<List<int>?> _readProcessSlot(int sfi, int number) async {
+    try {
+      return _recordData(await _readRecord(sfi, number));
+    } on ApduTransportException catch (error) {
+      // Even a full-looking slot can be the start of a longer reply. Keep
+      // the bytes as evidence only and let the caller stop the session.
+      if (error.interruptedPrefix case final prefix?) {
+        observations['SFI 0x${TUnionCodec.hexByte(sfi)} #$number（续帧中断）'] =
+            TUnionCodec.hexBytes(prefix)!;
+      }
+      rethrow;
+    }
+  }
+
   Future<void> _readVarProcessRecords(List<TUnionProcessRecord> out) async {
     List<int>? firstData;
     for (var i = 1; i <= _maxVarProcessRecords; i++) {
-      final data = _recordData(await _readRecord(_processVarFileSfi, i));
+      final data = await _readProcessSlot(_processVarFileSfi, i);
       if (data == null || data.isEmpty) break;
       if (i > 2 && isPaddingOnly(data)) continue;
       if (firstData != null && bytesEqual(data, firstData)) break;
@@ -542,7 +556,7 @@ class CommonUnitTu {
 
     try {
       for (var i = nextRecord; i <= _maxCycleRecordNumber; i++) {
-        final data = _recordData(await _readRecord(_processCycleFileSfi, i));
+        final data = await _readProcessSlot(_processCycleFileSfi, i);
         if (data == null || data.isEmpty) break;
         final payload = _singleCyclePayload(data);
         if (payload == null || payload.length < _cycleRecordSize) {
