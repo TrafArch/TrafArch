@@ -439,6 +439,8 @@ replies. This does not change the separate debug-only ISO-DEP trace.
 On API 29+, writing the stream alone does not complete the export. Clearing
 `IS_PENDING` must update the inserted item. A failed write or publication
 returns `EXPORT_FAILED` and attempts to discard only that pending item.
+Once published, the optional name lookup waits at most 500 ms. A blocked
+provider leaves the download intact and the channel returns `Download/`.
 Check cancellation before opening the stream and again after closing it,
 before clearing `IS_PENDING`. Disposal or interruption before that final
 check discards the pending item. Publication already in progress remains

@@ -3,9 +3,13 @@ package com.kajolno.TrafArch.storage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class PendingDownloadTest {
     @Test fun interruptedExportDiscardsItsPendingRowWithoutPublishing() {
@@ -49,6 +53,34 @@ class PendingDownloadTest {
         val path = publishedDownloadPath { throw SecurityException("metadata unavailable") }
         assertEquals("Download/", path)
         assertEquals(false, discarded)
+    }
+
+    @Test fun blockedNameQueryAfterPublicationDoesNotBlockTheNextExport() {
+        val worker = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var discarded = false
+        try {
+            val path = worker.submit<String> {
+                commitPendingDownload(publish = { 1 }, discard = { discarded = true })
+                publishedDownloadPath {
+                    entered.countDown()
+                    release.await()
+                    "first.json"
+                }
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            assertEquals("Download/", path.get(3, TimeUnit.SECONDS))
+            assertEquals(false, discarded)
+            val retry = worker.submit {
+                commitPendingDownload(publish = { 1 }, discard = { discarded = true })
+            }
+            retry.get(2, TimeUnit.SECONDS)
+            assertEquals(false, discarded)
+        } finally {
+            release.countDown()
+            worker.shutdownNow()
+        }
     }
 
     @Test fun reportsTheNameAssignedByAndroidAfterAConflict() {

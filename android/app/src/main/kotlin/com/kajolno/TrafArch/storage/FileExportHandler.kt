@@ -123,7 +123,7 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
                 if (fileName.endsWith(".json", ignoreCase = true)) "application/json" else "text/plain")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
-        val resolver = activity.contentResolver
+        val resolver = activity.applicationContext.contentResolver
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("无法在下载目录创建文件")
         commitPendingDownload(
