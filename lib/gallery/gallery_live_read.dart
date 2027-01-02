@@ -4204,17 +4204,7 @@ extension _GalleryLivePages on _GalleryViewState {
               ),
             if (tab == ExpertReadTab.information) ...[
               ApplicationEvidencePanel(applications: live.currentApplications),
-              ..._felicaSystemPanels(
-                live.currentFelicaSystems,
-                live.app.recoveredCapture == null
-                    ? live.app.currentOctopusResult?.idmHex
-                    : switch (live
-                          .recoveredSnapshot
-                          ?.extensions['octopusPurse']) {
-                        {'idm': final String idm} => idm,
-                        _ => null,
-                      },
-              ),
+              ..._felicaSystemPanels(live),
             ],
             _gap(),
             _caption('以上为本次读取保存在内存中的字段，未捕获内容保持未知。'),
@@ -4422,8 +4412,8 @@ extension _GalleryLivePages on _GalleryViewState {
     return _liveTransitSections(live);
   }
 
-  List<Widget> _felicaSystemPanels(Object? systems, String? octopusIdm) => [
-    if (systems is Map)
+  List<Widget> _felicaSystemPanels(_GalleryLiveRead live) => [
+    if (live.currentFelicaSystems case final Map systems)
       for (final entry in systems.entries)
         if (entry.value case final Map fields)
           _expandLazy(
@@ -4451,21 +4441,70 @@ extension _GalleryLivePages on _GalleryViewState {
                           when code.isNotEmpty)
                         code,
                     ].join(' · '),
-                    (entry.key == '8008' &&
-                                octopusIdm != null &&
-                                fields['idm'] == octopusIdm &&
-                                wallet['kind'] == 'octopusHkd' &&
-                                wallet['currency'] == 'HKD'
-                            ? c.balanceFor(c.current)
-                            : wallet['balanceText'] ??
+                    entry.key == '8008' &&
+                            wallet['kind'] == 'octopusHkd' &&
+                            wallet['currency'] == 'HKD'
+                        ? _octopusWalletText(live, fields, wallet)
+                        : (wallet['balanceText'] ??
                                   wallet['errorMessage'] ??
                                   wallet['note'] ??
                                   '余额未知')
-                        .toString(),
+                              .toString(),
                   ),
             ],
           ),
   ];
+
+  String _octopusWalletText(_GalleryLiveRead live, Map system, Map wallet) {
+    const unread = '港币余额未读取';
+    if (wallet['readState'] != 'success') {
+      return tuReaderText(wallet['errorMessage']) ??
+          tuReaderText(wallet['note']) ??
+          unread;
+    }
+    final idm = system['idm'];
+    if (idm is! String || !OctopusBalanceReader.isValidIdm(idm)) return unread;
+    final OctopusPurseValue? purse;
+    final snapshot = live.recoveredSnapshot;
+    if (live.app.recoveredCapture == null) {
+      final result = live.app.currentOctopusResult;
+      purse = result?.idmHex == idm ? result?.purseValue : null;
+    } else if (snapshot?.extensions['octopusPurse'] case final entry?) {
+      purse = entry is Map && entry['idm'] == idm
+          ? capturedOctopusPurse(snapshot)
+          : null;
+    } else {
+      // A Suica capture keeps the secondary purse only in its 8008 group.
+      // Its primary balance and IDm belong to the JPY wallet.
+      if (live.recoveredDecoded
+          case {'systemResults': {'8008': {'idm': final String capturedIdm}}}
+          when capturedIdm != idm) {
+        return unread;
+      }
+      final frozen = wallet['octopusPurse'];
+      if (frozen is! Map) return unread;
+      final raw = frozen['raw'];
+      final type = OctopusIssueType.values
+          .where((type) => type.name == frozen['issueType'])
+          .singleOrNull;
+      if (raw is! int || raw < 0 || raw > 0xFFFFFFFF || type == null) {
+        return unread;
+      }
+      purse = OctopusPurseValue(raw, issueType: type);
+      if (purse.includingReserveMinor != frozen['includingReserveMinor'] ||
+          purse.reserveMinor != frozen['reserveMinor'] ||
+          purse.balanceMinor != wallet['balanceMinorUnits']) {
+        return unread;
+      }
+    }
+    if (purse == null) return unread;
+    final amount = c.includeOctopusOverdraft
+        ? purse.includingReserveMinor
+        : purse.balanceMinor;
+    return amount == null
+        ? '港币净余额未知（卡类未确认）'
+        : GalleryCurrency.hkd.format(amount);
+  }
 
   List<GalleryRecord> _liveTransitSections(_GalleryLiveRead live) {
     final app = live.app;

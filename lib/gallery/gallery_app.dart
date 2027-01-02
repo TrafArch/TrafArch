@@ -112,6 +112,8 @@ import '../protocols/felica/models/amusement_ic_data.dart';
 import '../protocols/felica/models/felica_card_type.dart';
 import '../protocols/felica/models/felica_capture.dart';
 import '../protocols/felica/models/jpy_amount_formatter.dart';
+import '../protocols/octopus/octopus_balance.dart';
+import '../protocols/octopus/octopus_balance_reader.dart';
 import '../protocols/transit/card_parser.dart';
 import '../protocols/transit/city_union/city_union_file_parser.dart'
     show CityUnionFileParser;

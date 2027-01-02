@@ -10399,6 +10399,48 @@ void main() {
       });
     }
 
+    for (final dual in [false, true]) {
+      testWidgets('八达通 8008 专家钱包仅取同一 IDm 的已读金额，含 TU=$dual', (tester) async {
+        final app = await recoverWallet(
+          tester,
+          dual
+              ? (_OctopusTunionReader()..balanceFen = 4205)
+              : _Reader(_CardKind.octopus),
+          '50.00',
+        );
+        final capture = app.recoveredCapture!;
+        await _navigate(tester, 'expert');
+        final header = find.textContaining('FeliCa 8008');
+        await tester.ensureVisibleAndSettle(header);
+        await tester.tapAndSettle(header);
+        _expectLabels(['八达通钱包 · HKD', r'HK$50.00']);
+        await app.setIncludeOctopusOverdraft(true);
+        await _settleIo(tester);
+        expect(find.text(r'HK$85.00'), findsOneWidget);
+
+        for (final missing in [false, true]) {
+          final snapshot = jsonDecode(capture.snapshotJson!) as Map;
+          final system = snapshot['felicaSystems']['8008'] as Map;
+          if (missing) {
+            system.remove('idm');
+          } else {
+            system['idm'] = '0101090909090909';
+          }
+          app.recoveredCapture = RecoveryCapture(
+            readAt: capture.readAt,
+            summary: capture.summary,
+            frames: capture.frames,
+            snapshotJson: jsonEncode(snapshot),
+          );
+          await app.setIncludeOctopusOverdraft(missing);
+          await _settleIo(tester);
+          expect(find.text('港币余额未读取'), findsOneWidget);
+          _expectLabels([r'HK$50.00', r'HK$85.00', '¥42.05'], findsNothing);
+        }
+        await _unmount(tester);
+      });
+    }
+
     testWidgets('八达通全国版重启恢复后保留同次港币余额与人民币 TU 侧金额', (tester) async {
       final app = await recoverWallet(
         tester,

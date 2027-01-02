@@ -66,8 +66,11 @@ class _Reader implements NfcChannel, FelicaChannel {
 }
 
 class _SuicaReader extends _Reader {
-  _SuicaReader({required bool withAic})
+  _SuicaReader({bool withAic = false, this.octopusIc, this.denyPurse = false})
     : super(0x78, withAic ? amusementIcSamples.first.encrypted : null);
+
+  final int? octopusIc;
+  final bool denyPurse;
 
   @override
   String get system => '0003';
@@ -75,10 +78,24 @@ class _SuicaReader extends _Reader {
   @override
   Future<List<int>> transceive(List<int> command) async {
     const idm = [1, 2, 3, 4, 5, 6, 7, 8];
+    const octopus = [1, 1, 3, 4, 5, 6, 7, 8];
     return switch (command[1]) {
       0 when command[2] == 0 => pollReply(idm),
-      12 => systemsReply(idm, [3, if (block != null) 0x88B4]),
+      0 when command[2] == 0x80 => pollReply(
+        octopus,
+        ic: octopusIc!,
+        system: 0x8008,
+      ),
+      12 => systemsReply(idm, [
+        3,
+        if (octopusIc != null) 0x8008,
+        if (block != null) 0x88B4,
+      ]),
       2 => serviceReply(idm),
+      6 when command[11] == 0x17 =>
+        denyPurse
+            ? felicaFrame([7, ...octopus, 1, 0xA1])
+            : blocksReply(octopus, [octopusBlock(350)]),
       6 when command[11] == 0x0F => blocksReply(idm, [
         for (var i = 0; i < command[13]; i++)
           command[15 + 2 * i] == 0
@@ -130,6 +147,14 @@ Future<void> _close(WidgetTester tester, AppDependencies app) async {
   await tester.pumpWidget(const SizedBox.shrink());
   await tester.pump();
   app.dispose();
+}
+
+Future<void> _openOctopusSystem(WidgetTester tester) async {
+  await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+  final header = find.textContaining('FeliCa 8008');
+  await tester.ensureVisibleAndSettle(header);
+  await tester.tapAndSettle(header);
+  expect(find.text('八达通钱包 · HKD'), findsOneWidget);
 }
 
 void main() {
@@ -464,6 +489,111 @@ void main() {
     expect(find.text('保存卡片'), findsNothing);
     expect(reader.commands, hasLength(3));
     await _close(tester, restored);
+  });
+
+  for (final restored in [false, true]) {
+    testWidgets('Suica 主卡和 8008 钱包独立显示，透支设置仅切换港币，恢复=$restored', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final db = testDatabase();
+      final memory = ArchiveRecovery();
+      var app = await _launch(
+        tester,
+        db,
+        reader: _SuicaReader(octopusIc: 0x043B),
+        memory: memory,
+      );
+      await _read(tester);
+      expect(app.pendingCardSave?.balanceFen, 500);
+      expect(app.currentOctopusResult?.balanceMinor, 0);
+      if (restored) {
+        expect(
+          await tester.runAsync(() => app.handleMemoryPressure(true)),
+          isTrue,
+        );
+        await _close(tester, app);
+        app = await _launch(tester, db, memory: memory);
+        expect(app.recoveredCapture, isNotNull);
+      }
+      await _openOctopusSystem(tester);
+      expect(find.text('0101030405060708'), findsWidgets);
+      expect(find.text('JP￥500'), findsNothing);
+      expect(find.text(r'HK$0.00'), findsOneWidget);
+      await app.setIncludeOctopusOverdraft(true);
+      await tester.pumpAndSettle();
+      expect(find.text(r'HK$35.00'), findsOneWidget);
+      expect(find.text(r'HK$0.00'), findsNothing);
+      final suica = find.textContaining('FeliCa 0003');
+      await tester.ensureVisibleAndSettle(suica);
+      await tester.tapAndSettle(suica);
+      expect(find.text('JP￥500'), findsOneWidget);
+      expect(find.text('Suica 电子货币 · JPY'), findsOneWidget);
+      expect(find.text(r'HK$35.00'), findsOneWidget);
+      await _close(tester, app);
+    });
+  }
+
+  for (final denied in [false, true]) {
+    testWidgets('Suica 附属 8008 卡类未知或钱包拒读仍保留港币状态，拒读=$denied', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final app = await _launch(
+        tester,
+        testDatabase(),
+        reader: _SuicaReader(octopusIc: 0, denyPurse: denied),
+      );
+      await _read(tester);
+      await _openOctopusSystem(tester);
+      final status = denied ? '余额块拒绝读取' : '卡类未确认';
+      expect(find.textContaining(status), findsWidgets);
+      expect(find.text('JP￥500'), findsNothing);
+      await app.setIncludeOctopusOverdraft(true);
+      await tester.pumpAndSettle();
+      expect(find.text(r'HK$35.00'), denied ? findsNothing : findsOneWidget);
+      if (denied) expect(find.textContaining(status), findsWidgets);
+      await _close(tester, app);
+    });
+  }
+
+  testWidgets('Suica 恢复时附属 8008 的 IDm 冲突或缺少钱包时不借用金额', (tester) async {
+    tester.useGallerySize(const Size(412, 892));
+    final db = testDatabase();
+    final memory = ArchiveRecovery();
+    final first = await _launch(
+      tester,
+      db,
+      reader: _SuicaReader(octopusIc: 0x043B),
+      memory: memory,
+    );
+    await _read(tester);
+    expect(
+      await tester.runAsync(() => first.handleMemoryPressure(true)),
+      isTrue,
+    );
+    await _close(tester, first);
+    final original = (await memory.readRecovery())!;
+    for (final missing in [false, true]) {
+      final stored = jsonDecode(original) as Map;
+      final capture = stored['capture'] as Map;
+      final snapshot = jsonDecode(capture['snapshotJson'] as String) as Map;
+      final system = snapshot['felicaSystems']['8008'] as Map;
+      if (missing) {
+        system.remove('wallets');
+      } else {
+        system['idm'] = '0101090909090909';
+      }
+      capture['snapshotJson'] = jsonEncode(snapshot);
+      await memory.writeRecovery(jsonEncode(stored));
+      final app = await _launch(tester, db, memory: memory);
+      await app.setIncludeOctopusOverdraft(true);
+      await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+      final header = find.textContaining('FeliCa 8008');
+      await tester.ensureVisibleAndSettle(header);
+      await tester.tapAndSettle(header);
+      expect(find.text('八达通钱包 · HKD'), missing ? findsNothing : findsOneWidget);
+      if (!missing) expect(find.text('港币余额未读取'), findsOneWidget);
+      expect(find.text('JP￥500'), findsNothing);
+      expect(find.textContaining(r'HK$'), findsNothing);
+      await _close(tester, app);
+    }
   });
 
   for (final withAic in [false, true]) {
