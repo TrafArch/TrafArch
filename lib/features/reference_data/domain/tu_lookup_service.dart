@@ -58,8 +58,18 @@ class TuLookupValue {
     this.processOverride,
   });
 
-  /// A rail prefix can have an extra column; process terminals require
-  /// exactly three labels or preserve their original row.
+  /// Rail prefixes allow trailing columns. Keep the complete value for
+  /// evidence, and do not apply this rule to process-terminal triples.
+  (String, String, String)? get railLabels => switch (rawValue) {
+    [String type, String line, String station, ...] => (type, line, station),
+    _ => null,
+  };
+
+  String? get railPrefixLine => switch (railLabels) {
+    (_, final line, '') when line.trim().isNotEmpty => line,
+    _ => null,
+  };
+
   StationCodeEntry asEntry(String? type, String? line, String? station) =>
       StationCodeEntry(
         code: sourceKey,
@@ -75,7 +85,7 @@ class TuLookupValue {
       );
 
   String? get intercityLine {
-    if (rawValue case [_, String line, '']
+    if (railPrefixLine case final line?
         when line.contains('城际') &&
             RegExp(r'^\d{4}[0-9A-F]{2}(?:[0-9A-F]{2})?$').hasMatch(sourceKey)) {
       return line;

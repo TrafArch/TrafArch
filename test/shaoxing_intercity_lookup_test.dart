@@ -93,6 +93,27 @@ void main() {
     expect(resolve(service: service).isUnmatched, isTrue);
   }
 
+  for (final (value, expected) in [
+    (['轨道', '甲城际', '', '附加列'], '起点站'),
+    ([false, '甲城际', ''], null),
+  ]) {
+    test('城际线路前缀与普通轨道共用前三项文本校验 $value', () {
+      final db = tuScenario((data) {
+        data.add('3370', '33700121', 'M0.W.a', '甲城际', '起点站');
+        data.prefixes.add({
+          'source_field': 'M0.W.a',
+          'source_key': '337001',
+          'raw_value': value,
+        });
+      });
+      addTearDown(db.close);
+      final service = TuLookupService(TuStationRepository(db));
+      final match = resolve(service: service);
+      expect(match.stationName, expected);
+      expect(match.isUnmatched, expected == null);
+    });
+  }
+
   test('short native prefixes do not establish an intercity station', () {
     expectUnmatched(_row(key: '337001', station: '短前缀碰撞'));
   });

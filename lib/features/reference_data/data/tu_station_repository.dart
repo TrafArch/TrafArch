@@ -120,7 +120,7 @@ class TuStationRepository
         in _lookup['rail_prefixes|$city'] ?? const <TuLookupValue>[]) {
       // This optional prefix list is scanned city-wide, even for an
       // unrelated terminal. Only complete labels are lookup candidates.
-      if (value.rawValue case [String type, String line, String station, ...]) {
+      if (value.railLabels case (final type, final line, final station)) {
         yield value.asEntry(type, line, station);
       }
     }
