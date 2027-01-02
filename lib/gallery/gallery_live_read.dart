@@ -824,6 +824,7 @@ class _GalleryLiveRead extends ChangeNotifier
         app.cardRepository.displayIndex,
         id,
         app.includeShanghaiOverdraft,
+        pressed: true,
       );
     }
   }
@@ -831,7 +832,7 @@ class _GalleryLiveRead extends ChangeNotifier
   void _endArchivePress([int? pointer]) {
     if (_press == null || pointer != null && _press?.pointer != pointer) return;
     _press = null;
-    _pressedCard?.cancelled = true;
+    _pressedCard?.cancel();
     _pressedCard = null;
     if (_annual.cancelPress()) _indexer.schedule();
   }
@@ -875,10 +876,14 @@ class _GalleryLiveRead extends ChangeNotifier
       final ready = prepared is Future<_WalletDetailCache?>
           ? await prepared
           : prepared;
-      if (_disposed || request != _detailRequest) return;
+      if (_disposed || request != _detailRequest) {
+        pressed?.cancel();
+        return;
+      }
       _lastDetail = ready ?? _WalletDetailCache(id, includeOverdraft);
     }
     final cache = _lastDetail;
+    if (cache?._result != null) pressed?.cancel();
     final views = _watchCardViews(
       id,
       includeOverdraft,
@@ -936,7 +941,7 @@ class _GalleryLiveRead extends ChangeNotifier
     if (cache?._result == null) {
       final opening =
           pressed ?? _WalletOpen(repository.displayIndex, id, overdraft);
-      final entry = await opening.entry;
+      final entry = await opening.confirm();
       if (_disposed || request != _detailRequest) return;
       if (entry != null) {
         allowSectionChoice();

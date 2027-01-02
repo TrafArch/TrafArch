@@ -30,12 +30,20 @@ _WalletCardView? _indexedDetail((ArchiveDisplayEntry, bool, int) request) {
 /// One physical press only. The tap owns this read if it is confirmed.
 /// The same revision check is still required even if the finger was held.
 class _WalletOpen {
-  _WalletOpen(ArchiveDisplayIndex index, this.id, this.overdraft) {
-    entry = index.readWithFormat(id).then((stored) {
+  _WalletOpen(
+    ArchiveDisplayIndex index,
+    this.id,
+    this.overdraft, {
+    bool pressed = false,
+  }) {
+    if (pressed) _gesture = Completer<bool>();
+    _entry = index.readWithFormat(id, confirmLegacy: _gesture?.future).then((
+      stored,
+    ) {
       if (stored == null) return null;
       final (:entry, :format) = stored;
       rebuilding = format < ArchiveDisplayIndex.format;
-      if (!cancelled) {
+      if (!_cancelled) {
         view = compute(
           _indexedDetail,
           (entry, overdraft, format),
@@ -46,15 +54,28 @@ class _WalletOpen {
     });
     // A cancelled gesture has no consumer. A confirmed tap awaits the
     // original future and receives any database error normally.
-    entry.ignore();
+    _entry.ignore();
   }
 
   final String id;
   final bool overdraft;
-  late final Future<ArchiveDisplayEntry?> entry;
+  late final Future<ArchiveDisplayEntry?> _entry;
   Future<_WalletCardView?>? view;
   bool rebuilding = false;
-  bool cancelled = false;
+  bool _cancelled = false;
+  Completer<bool>? _gesture;
+
+  Future<ArchiveDisplayEntry?> confirm() {
+    _gesture?.complete(true);
+    _gesture = null;
+    return _entry;
+  }
+
+  void cancel() {
+    _cancelled = true;
+    _gesture?.complete(false);
+    _gesture = null;
+  }
 }
 
 /// Observe the pointer without entering the gesture arena. InkWell still

@@ -96,6 +96,8 @@ import 'support/jt_t1179_sample.dart';
 class _WalletDetailReads extends QueryInterceptor {
   final selected = <String>[];
   int largeTransfers = 0;
+  int detailQueries = 0;
+  int detailSourceChecks = 0;
 
   @override
   Future<List<Map<String, Object?>>> runSelect(
@@ -104,6 +106,13 @@ class _WalletDetailReads extends QueryInterceptor {
     List<Object?> args,
   ) async {
     final rows = await executor.runSelect(statement, args);
+    if (statement.contains('FROM archive_display_index v') &&
+        statement.contains('WHERE v.card_id=?') &&
+        statement.contains('v.body') &&
+        statement.contains('v.format')) {
+      detailQueries++;
+      if (statement.contains('d.payload_json')) detailSourceChecks++;
+    }
     for (final row in rows) {
       if (row.values.whereType<String>().any((s) => s.length > 256 * 1024)) {
         largeTransfers++;
@@ -11659,6 +11668,44 @@ void main() {
     }
     expect(find.text('22 次'), findsOneWidget);
     expect(find.byTooltip('导出本卡记录'), findsOneWidget);
+    await _unmount(tester);
+  });
+
+  testWidgets('卡包按下旧卡后取消不扫描档案正文，确认进入时仍核对旧详情', (tester) async {
+    const id = 'legacy-press';
+    final reads = _WalletDetailReads();
+    final db = _interceptedArchive(reads);
+    final repo = CardRepository(db);
+    await _showGallery(tester, database: db);
+    await tester.runAsync(
+      () => repo.importDocuments([_journeyCard(id, 22, numberSuffix: 498)]),
+    );
+    await _awaitStoredView(tester, db, id);
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    // Exercise the press itself without a prepared in-memory detail.
+    tester.binding.handleMemoryPressure();
+    await tester.runAsync(
+      () => db.customStatement(
+        'UPDATE archive_display_index SET format=9 WHERE card_id=?',
+        [id],
+      ),
+    );
+    reads.detailQueries = 0;
+    reads.detailSourceChecks = 0;
+    const key = ValueKey('wallet-card-$id');
+    final gesture = await tester.startGesture(tester.getCenter(find.byKey(key)));
+    try {
+      await tester.waitUntil(() => reads.detailQueries > 0, '按下即核对本卡索引');
+    } finally {
+      await gesture.cancel();
+    }
+    await _settleIo(tester);
+    expect(reads.detailSourceChecks, 0);
+    expect(tester.gallery.liveLedgers, isEmpty);
+    await tester.tapKeyAndLoad(key);
+    expect(tester.gallery.liveLedgers[id], hasLength(22));
+    expect(reads.detailSourceChecks, 1);
     await _unmount(tester);
   });
 

@@ -344,9 +344,11 @@ class ArchiveDisplayIndex {
 
   /// Return the format with the exact bytes it describes. Background
   /// repacking may change it while keeping the same document revision.
+  /// A speculative read must be confirmed before checking a legacy source.
   Future<({ArchiveDisplayEntry entry, int format})?> readWithFormat(
-    String id,
-  ) async {
+    String id, {
+    Future<bool>? confirmLegacy,
+  }) async {
     const columns = 'v.card_id, v.revision, v.body, v.format';
     final known = _verifiedDetails[db]?[id];
     QueryRow? row;
@@ -357,6 +359,21 @@ class ArchiveDisplayIndex {
       if (row?.read<int>('format') != known.format) {
         _verifiedDetails[db]?.remove(id);
         if (row?.read<int>('format') != format) row = null;
+      }
+    }
+    if (row == null && confirmLegacy != null) {
+      // A pointer down can turn into a scroll. Never load the document (or
+      // an unverified body) while the gesture is still undecided.
+      row = await _eligibleRow(
+        'v.card_id, v.revision, v.format, '
+        'CASE WHEN v.format=$format THEN v.body END AS body',
+        id,
+      );
+      if (row == null) return null;
+      if (row.read<int>('format') != format) {
+        if (!await confirmLegacy) return null;
+        // The read below checks ownership again after confirmation.
+        row = null;
       }
     }
     row ??= await _eligibleRow(columns, id, detail: true);
