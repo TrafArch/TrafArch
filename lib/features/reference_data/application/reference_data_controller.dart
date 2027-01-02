@@ -301,20 +301,11 @@ class ReferenceDataController extends OwnedNotifier {
     if (city == null) return StationMatch.unmatched;
     final code = rawCode.replaceAll(RegExp(r'[^0-9A-Za-z]'), '');
     if (code.isEmpty) return StationMatch.unmatched;
-    final tu = kb.stationCodes.matchTuStationByCardId(
+    return kb.stationCodes.resolveTuRailStation(
       rawStationId: code,
       cityCode: city,
       lineValue: lineValue,
     );
-    if (!tu.isUnmatched) return tu;
-    final fallback = kb.stationCodes.lookupStation(
-      rawCode: code,
-      cityCode: city,
-    );
-    if (fallback != null) {
-      return StationMatch(fallback, StationMatchConfidence.exact);
-    }
-    return StationMatch.unmatched;
   }
 
   /// 0x1E「线路和站点代码」匹配置信版：先按原 m756j / m762p / m761o
@@ -363,13 +354,10 @@ class ReferenceDataController extends OwnedNotifier {
     if (city == null) return null;
     final code = rawLineCode.replaceAll(RegExp(r'[^0-9A-Za-z]'), '');
     if (code.isEmpty) return null;
-    final tu = kb.stationCodes.matchTuLineByCardValue(
+    return kb.stationCodes.resolveTuRailLineName(
       rawLineCode: code,
       cityCode: city,
     );
-    if (tu.confidence == StationMatchConfidence.ambiguous) return null;
-    if (tu.entry?.line != null) return tu.entry!.line;
-    return kb.stationCodes.lookupLineName(rawLineCode: code, cityCode: city);
   }
 
   /// 城市一卡通（CU）交易终端编号 → 站点名：经 CU 站点数据库 terminal_index

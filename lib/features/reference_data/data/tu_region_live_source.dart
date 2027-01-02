@@ -3,7 +3,8 @@ import 'tu_station_repository.dart';
 
 /// 把原始地区表直查包装成 [LiveStationSource]：
 /// 替换旧的 TU 派生索引，供 `StationCodeTable` 的 0x1A / 0x1E 通道使用。
-class TuRegionLiveSource implements LiveStationSource, TuBusKeySource {
+class TuRegionLiveSource
+    implements LiveStationSource, TuBusKeySource, TuRailKeySource {
   TuRegionLiveSource(this.repository);
 
   final TuStationRepository repository;
@@ -59,6 +60,20 @@ class TuRegionLiveSource implements LiveStationSource, TuBusKeySource {
   @override
   String? lookupLineNameDigits(String cityKey, String digits) =>
       repository.lookupLineName(cityKey, digits);
+
+  @override
+  Iterable<StationCodeEntry> railKeyEntries(String city, String key) {
+    final rows = repository.findByKey(city, key);
+    final direct = repository.queryOverride(city, key);
+    if (direct == null) return _rail(rows);
+    return [
+      direct.toEntry(original: rows.length == 1 ? rows.single.toEntry() : null),
+    ];
+  }
+
+  @override
+  Iterable<String> railLineNames(String city, String digits) =>
+      repository.railLineNames(city, digits);
 
   Iterable<StationCodeEntry> _rail(List<TuStationRecord> records) =>
       records.where(repository.allowsRailLookup).map(repository.entryForRecord);

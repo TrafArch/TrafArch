@@ -111,6 +111,12 @@ abstract interface class TuBusKeySource {
   });
 }
 
+/// A single-entry lookup loses same-key conflicts and transport types.
+abstract interface class TuRailKeySource {
+  Iterable<StationCodeEntry> railKeyEntries(String city, String key);
+  Iterable<String> railLineNames(String city, String digits);
+}
+
 /// 站点和线路代码数据集。
 class StationDataset {
   /// 数据集相对路径（如 Fujian/Fuzhou/metro-tu.csv，溯源用）。
@@ -140,10 +146,10 @@ class StationDataset {
 /// 站点/线路代码表：按 (城市代码, 编码) 精确查询线路/站点名称。
 /// 未收录的编码返回 null（不做模糊或跨城匹配，保持未知）。
 class StationCodeTable {
+  bool get _queryFailed =>
+      _liveSources.any((source) => source.queryIssue != null);
   StationMatch get _miss =>
-      _liveSources.any((source) => source.queryIssue != null)
-      ? StationMatch.unavailable
-      : StationMatch.unmatched;
+      _queryFailed ? StationMatch.unavailable : StationMatch.unmatched;
 
   /// "规范化城市代码|编码" → 条目。
   final Map<String, StationCodeEntry> _entries;
@@ -151,6 +157,7 @@ class StationCodeTable {
 
   /// "规范化城市代码|线路号数字" → 线路名（line_name）。
   final Map<String, String> _lineNames;
+  final Map<String, Set<String>> _railLineNames;
 
   /// "city|lineNum|stationNum" → TU source_field 片段候选（1E / 1A 线路+站点组合）。
   final Map<String, List<StationCodeEntry>> _tuByLineStation;
@@ -168,6 +175,7 @@ class StationCodeTable {
     this._entries,
     this._tuByFullKey,
     this._lineNames,
+    this._railLineNames,
     this._tuByLineStation,
     this._tuByStation,
     this._tuByLine,
@@ -175,7 +183,7 @@ class StationCodeTable {
   );
 
   /// 空表（无站点数据时的降级值）。
-  static const empty = StationCodeTable._({}, {}, {}, {}, {}, {}, []);
+  static const empty = StationCodeTable._({}, {}, {}, {}, {}, {}, {}, []);
 
   /// 首个 live 源（兼容旧字段语义）。
   LiveStationSource? get live =>
@@ -196,6 +204,7 @@ class StationCodeTable {
       _entries,
       _tuByFullKey,
       _lineNames,
+      _railLineNames,
       _tuByLineStation,
       _tuByStation,
       _tuByLine,
@@ -221,6 +230,7 @@ class StationCodeTable {
     final entries = <String, StationCodeEntry>{};
     final byFullKey = <String, List<StationCodeEntry>>{};
     final lineNames = <String, String>{};
+    final railLineNames = <String, Set<String>>{};
     final byLineStation = <String, List<StationCodeEntry>>{};
     final byStation = <String, List<StationCodeEntry>>{};
     final byLine = <String, List<StationCodeEntry>>{};
@@ -245,6 +255,8 @@ class StationCodeTable {
           sourceKey: source.sourceKey,
           rawValueJson: source.rawValueJson,
           lineKey: source.lineKey,
+          userOverride: source.userOverride,
+          overrideUpdatedAt: source.overrideUpdatedAt,
         );
         final indexKey = '$cityKey|$code';
         (byFullKey[indexKey] ??= []).add(entry);
@@ -258,6 +270,9 @@ class StationCodeTable {
         final lineDigits = lineNameDigitsOf(entry.line);
         if (lineDigits != null) {
           lineNames.putIfAbsent('$cityKey|$lineDigits', () => entry.line!);
+          if (isRailFallback(entry)) {
+            (railLineNames['$cityKey|$lineDigits'] ??= {}).add(entry.line!);
+          }
         }
         // TU source_field 十六进制片段索引（1E / 1A 匹配主通道）：
         // 卡片线路 / 站点为 1~2 字节有效值，而库片段可能是 2 位（8 / 10 位
@@ -287,6 +302,7 @@ class StationCodeTable {
       entries,
       byFullKey,
       lineNames,
+      railLineNames,
       byLineStation,
       byStation,
       byLine,
@@ -443,8 +459,99 @@ class StationCodeTable {
   }
 
   static const railKinds = {'metro', 'tram', 'light_rail', 'intercity_rail'};
+  static const _nonRailTypes = {'公交', 'BRT', '自行车'};
+
+  // Older city tables and mixed datasets can lack a transport classification.
+  // Preserve those legacy keys while excluding explicitly non-rail records.
+  static bool allowsRailFallback(String? kind, String? sourceField) =>
+      railKinds.contains(kind) ||
+      (const {null, '', 'mixed', 'other'}.contains(kind) &&
+          !const {'M0.S.c', 'M0.I.a'}.contains(sourceField));
+
+  static bool isRailFallback(StationCodeEntry entry) =>
+      (entry.system == null || entry.system == 'tu') &&
+      !_nonRailTypes.contains(entry.type) &&
+      allowsRailFallback(entry.kind, entry.sourceField);
+
+  /// Exact point lookup for a rail endpoint, including old city-relative keys.
+  StationMatch matchTuRailKeyExact({
+    required String cityCode,
+    required String key,
+  }) {
+    final city = _normalizeCity(cityCode);
+    if (city.isEmpty || key.isEmpty) return _miss;
+    final entries = <StationCodeEntry>[
+      ...?_tuByFullKey['$city|$key'],
+      for (final source in _liveSources)
+        if (source is TuRailKeySource)
+          ...(source as TuRailKeySource).railKeyEntries(city, key)
+        else
+          ?source.lookupEntry(city, key),
+    ];
+    if (_queryFailed) return StationMatch.unavailable;
+    final rail = entries.where(isRailFallback);
+    final edits = rail.where((e) => e.userOverride);
+    return StationMatch.fromCandidates(edits.isEmpty ? rail : edits);
+  }
+
+  /// 1A uses the full station id and its historical four-digit spellings only
+  /// after a real miss. Never relax an ambiguous or unavailable result.
+  StationMatch resolveTuRailStation({
+    required String cityCode,
+    required String rawStationId,
+    int? lineValue,
+  }) {
+    final match = matchTuStationByCardId(
+      cityCode: cityCode,
+      rawStationId: rawStationId,
+      lineValue: lineValue,
+    );
+    if (!match.isUnmatched) return match;
+    for (final key in {rawStationId, ...tailMatchKeys(rawStationId)}) {
+      final exact = matchTuRailKeyExact(cityCode: cityCode, key: key);
+      if (!exact.isUnmatched) return exact;
+    }
+    return _miss;
+  }
+
+  /// Rail-only fragments and digit aliases must agree within each tier.
+  String? resolveTuRailLineName({
+    required String cityCode,
+    required String rawLineCode,
+    String? alternateCode,
+  }) {
+    final city = _normalizeCity(cityCode);
+    if (city.isEmpty) return null;
+    for (final code in {rawLineCode, ?alternateCode}) {
+      final fragment = _normalizeHexSegment(code);
+      if (fragment != null) {
+        final names = <String>{
+          for (final row in [
+            ...?_tuByLine['$city|$fragment'],
+            for (final source in _liveSources)
+              ...source.fragLine(city, fragment),
+          ])
+            if (isRailFallback(row) && (row.line ?? '').isNotEmpty) row.line!,
+        };
+        if (_queryFailed || names.length > 1) return null;
+        if (names.isNotEmpty) return names.single;
+      }
+      if (RegExp(r'[A-Fa-f]').hasMatch(code)) continue;
+      final digits = lineNameDigitsOf(code);
+      if (digits == null) continue;
+      final names = <String>{
+        ...?_railLineNames['$city|$digits'],
+        for (final source in _liveSources.whereType<TuRailKeySource>())
+          ...source.railLineNames(city, digits),
+      };
+      if (_queryFailed || names.length > 1) return null;
+      if (names.isNotEmpty) return names.single;
+    }
+    return null;
+  }
 
   static bool _railEntry(StationCodeEntry entry, String city) {
+    if (_nonRailTypes.contains(entry.type)) return false;
     if (entry.system != null && entry.system != 'tu') return false;
     if (entry.sourceField != null && entry.sourceField!.isNotEmpty) {
       if (!isTuRailSourceField(city, entry.sourceField)) return false;

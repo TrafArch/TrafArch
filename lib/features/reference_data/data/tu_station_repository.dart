@@ -39,6 +39,7 @@ class TuStationRepository
   final Map<String, Set<String>> _columns = {};
   final Map<String, List<TuStationRecord>> _cache = {};
   final Map<String, String> _lineNames = {};
+  final Map<String, Set<String>> _railLineNames = {};
   final Set<String> _lineNameScanned = {};
   List<RegionOverview>? _overviews;
   Map<String, List<TuLookupValue>>? _lookupValues;
@@ -535,18 +536,62 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
 
   /// 线路号数字 → 线路名（`line_name` 首个数字段精确相等）。
   String? lookupLineName(String regionCode, String digits) {
-    final key = '$regionCode|$digits';
-    final cached = _lineNames[key];
-    if (cached != null) return cached;
-    if (_lineNameScanned.contains(regionCode)) return null;
-    _lineNameScanned.add(regionCode);
+    _indexLineNames(regionCode);
+    return _lineNames['$regionCode|$digits'];
+  }
+
+  Iterable<String> railLineNames(String regionCode, String digits) {
+    _indexLineNames(regionCode);
+    return _railLineNames['$regionCode|$digits'] ?? const [];
+  }
+
+  void _indexLineNames(String regionCode) {
+    if (!_lineNameScanned.add(regionCode)) return;
+    // Use one city-scoped read for edits, not one override query per station.
+    final edits = <(String, String), ({String kind, String? line})>{};
+    final users = _userDb;
+    if (users != null) {
+      try {
+        for (final row in users.select(
+          'SELECT source_key,source_field,line_name,transport_type '
+          'FROM tu_user_station_overrides WHERE region_code=?',
+          [regionCode],
+        )) {
+          if (row case {
+            'source_key': String key,
+            'source_field': String field,
+            'transport_type': String kind,
+            'line_name': String? line,
+          }) {
+            edits[(key, field)] = (kind: kind, line: _nullable(line ?? ''));
+          }
+        }
+      } on SqliteException {
+        // Like queryOverride, retain the original data if edits are unavailable.
+      }
+    }
     for (final r in entriesOfRegion(regionCode)) {
       final d = StationCodeTable.lineNameDigitsOf(r.lineName);
       final name = r.lineName;
-      if (d == null || name == null || name.isEmpty) continue;
-      _lineNames.putIfAbsent('$regionCode|$d', () => name);
+      if (d != null && name != null && name.isNotEmpty) {
+        _lineNames.putIfAbsent('$regionCode|$d', () => name);
+      }
+      if (!allowsRailLookup(r)) continue;
+      final edit = edits.isEmpty
+          ? null
+          : edits[(
+                  _normalizeKey(r.sourceKey),
+                  _normalizeField(r.sourceField),
+                )] ??
+                edits[(_normalizeKey(r.sourceKey), '')];
+      final kind = edit?.kind ?? r.transportType;
+      if (!StationCodeTable.allowsRailFallback(kind, r.sourceField)) continue;
+      final line = edit?.line ?? name;
+      final digits = edit == null ? d : StationCodeTable.lineNameDigitsOf(line);
+      if (digits != null && line != null) {
+        (_railLineNames['$regionCode|$digits'] ??= {}).add(line);
+      }
     }
-    return _lineNames[key];
   }
 
   // ---------------------------------------------------------------- 统计
@@ -768,6 +813,7 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
     queryIssue = null;
     _cache.clear();
     _lineNames.clear();
+    _railLineNames.clear();
     _lineNameScanned.clear();
     _overviews = null;
     _regions = null;
