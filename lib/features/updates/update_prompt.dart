@@ -623,9 +623,10 @@ Future<bool> _showRelease(
       shown = true;
       controller.setDialogVisible(true);
       try {
+        // The dialog's PopScope blocks dismissal only while the user still
+        // has to choose. Once a task starts, a barrier tap can put it away.
         await showGalleryDialog<void>(
           context: context,
-          barrierDismissible: false,
           builder: (_) => UpdateDialog(controller: controller),
         );
       } finally {

@@ -682,6 +682,31 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
   }
 
+  testWidgets('更新遮罩只收起已开始的任务，下载不中断且可重新查看进度', (tester) async {
+    await tester.mountAndSettle(app());
+    const outside = Offset(4, 4);
+    await tester.tapAt(outside);
+    await tester.pumpAndSettle();
+    expect(find.text('发现新版本'), findsOneWidget);
+    await tester.tap(find.text('下载更新'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(inDialog(find.textContaining('50%')), findsOneWidget);
+    await tester.tapAt(outside);
+    await tester.pumpAndSettle();
+    expect(find.text('取消下载'), findsNothing);
+    expect(transfer.done.isCompleted, isFalse);
+    await tester.tapAndSettle(find.text('查看进度'));
+    expect(inDialog(find.textContaining('50%')), findsOneWidget);
+    await tester.tapAndSettle(find.text('取消下载'));
+    expect(transfer.done.isCompleted, isTrue);
+    await tester.tapAt(outside);
+    await tester.pumpAndSettle();
+    expect(find.text('下载更新'), findsOneWidget);
+    await tester.tapAndSettle(find.text('暂不更新'));
+    expect(requests, 1);
+  });
+
   for (final cancel in [true, false]) {
     testWidgets('检查新发布期间仍能查看和取消下载，关闭后迟到的检查不重开弹窗 cancel=$cancel', (
       tester,
