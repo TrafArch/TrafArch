@@ -51,6 +51,13 @@ StationMatch resolveTuCycleStation({
     return source;
   }
 
+  // The padded input matched only the line. The compact station key can
+  // have its own dated labels, without a second search for station rows.
+  final dated = time == null || lookup == null
+      ? station
+      : lookup.datedRailStation(entry, city: cityCode, time: time);
+  if (dated.confidence != StationMatchConfidence.exact) return dated;
+
   // Fragment matches from older sources may not carry an evidence list. Keep
   // both the original line prefix and the exact station's untouched source.
   final evidence = <StationMatchEvidence>[];
@@ -59,15 +66,16 @@ StationMatch resolveTuCycleStation({
     ...source.evidence,
     ...station.evidence,
     entry.evidence,
+    ...dated.evidence,
   ]) {
     if (seen.add((item.sourceField, item.sourceKey, item.rawValueJson))) {
       evidence.add(item);
     }
   }
   return StationMatch(
-    entry,
-    StationMatchConfidence.exact,
-    candidates: station.candidates.isEmpty ? [entry] : station.candidates,
+    dated.entry,
+    dated.confidence,
+    candidates: dated.candidates.isEmpty ? [entry] : dated.candidates,
     evidence: evidence,
   );
 }

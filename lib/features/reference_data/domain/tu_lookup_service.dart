@@ -139,6 +139,22 @@ class TuLookupService {
     required String city,
     required DateTime time,
     required bool wallClockUsesUtcCarrier,
+  }) =>
+      datedRailStation(
+        row,
+        city: city,
+        time: time,
+        wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
+      ).entry ??
+      row;
+
+  /// Apply the indexed history of an already confirmed source row. A cycle
+  /// completion also needs the history evidence and any lookup failure.
+  StationMatch datedRailStation(
+    StationCodeEntry row, {
+    required String city,
+    required DateTime time,
+    bool wallClockUsesUtcCarrier = false,
   }) {
     final key = row.sourceKey;
     if (row.userOverride ||
@@ -147,15 +163,14 @@ class TuLookupService {
         row.sourceField == null ||
         row.sourceField!.isEmpty ||
         StationCodeTable.longestTuRailCandidates(city, key, [row]).isEmpty) {
-      return row;
+      return StationMatch.fromCandidates([row]);
     }
     return _datedRailMatch(
-          [row],
-          key,
-          time,
-          wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
-        ).entry ??
-        row;
+      [row],
+      key,
+      time,
+      wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
+    );
   }
 
   StationMatch _datedRailMatch(

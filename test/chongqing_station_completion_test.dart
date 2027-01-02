@@ -5,6 +5,7 @@ import 'package:transit_card_analyzer/features/reference_data/data/tu_region_liv
 import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/tu_cycle_station_resolver.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_engine.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
@@ -25,6 +26,18 @@ void main() {
       () => stationScenario((data) {
         data.add('6900', '69001801', 'M0.e0.a', '18号线', '甲站', prefix: '690018');
         data.add('6900', '69001810', 'M0.e0.a', '18号线', '乙站');
+        data.history.add({
+          'source_field': 'test.history',
+          'source_key': '69001801',
+          'raw_value': [
+            [
+              {r'$date_literal': '2020-01-01T00:00:00Z'},
+              '*',
+              '旧18号线',
+              '旧甲站',
+            ],
+          ],
+        });
       }),
     );
     knowledge = controller.knowledge!;
@@ -78,6 +91,65 @@ void main() {
       expect(record.lineStationCode, field);
     });
   }
+
+  for (final (time, line, station) in [
+    (DateTime.utc(2019), '旧18号线', '旧甲站'),
+    (DateTime.utc(2020), '18号线', '甲站'),
+    (DateTime(2019, 12, 31, 23), '18号线', '甲站'),
+    (null, '18号线', '甲站'),
+  ]) {
+    test('compact and padded keys use the same station history at $time', () {
+      for (final field in ['18010000000000', '18000100000000']) {
+        final match = controller.resolveCycleStationMatch(
+          '6900',
+          field,
+          appType: 1,
+          time: time,
+        );
+        expect(match.confidence, StationMatchConfidence.exact);
+        expect(match.lineName, line, reason: field);
+        expect(match.stationName, station, reason: field);
+        expect(match.candidates.single.station, station);
+        expect(match.entry?.sourceKey, '69001801');
+        expect(match.entry?.rawValueJson, '["","18号线","甲站"]');
+        expect(
+          match.evidence.map((e) => (e.sourceField, e.sourceKey)),
+          unorderedEquals([
+            if (field == '18000100000000') ('M0.e0.a', '690018'),
+            ('M0.e0.a', '69001801'),
+            if (station == '旧甲站') ('test.history', '69001801'),
+          ]),
+        );
+        if (time == null) continue;
+        final record = _record(field, time: time);
+        final trip = AnalysisEngine(knowledge)
+            .analyze(_card(record))
+            .trips
+            .single;
+        expect(trip.lineLabel, line);
+        expect(trip.stationLabel, station);
+        final captured = captureProcessDisplay(knowledge, record);
+        expect(captured['line'], line);
+        expect(captured['station'], station);
+        expect(record.lineStationCode, field);
+        expect(record.time, time);
+      }
+    });
+  }
+
+  test('a failed compact history lookup cannot confirm a padded station', () {
+    final repository = _FailedHistoryRepository(knowledge.tuStations!);
+    final match = resolveTuCycleStation(
+      stations: StationCodeTable.empty.withLive(TuRegionLiveSource(repository)),
+      lookup: TuLookupService(repository),
+      cityCode: '6900',
+      field: '18000100000000',
+      appType: 1,
+      time: DateTime.utc(2019),
+    );
+    expect(match.confidence, StationMatchConfidence.unavailable);
+    expect(match.stationName, isNull);
+  });
 
   test('unknown and absent stations retain only the proven line prefix', () {
     for (final field in ['1800FF00000000', '18000000000000']) {
@@ -138,16 +210,17 @@ void main() {
   );
 }
 
-TUnionTripRecord _record(String field, {int appType = 1}) => TUnionTripRecord(
-  typeCode: 6,
-  terminalId: '0000000000000001',
-  appTypeCode: appType,
-  lineStationCode: field,
-  amountFen: 300,
-  balanceFen: 9700,
-  time: DateTime(2026, 10, 27, 12),
-  cityCode: '6900',
-);
+TUnionTripRecord _record(String field, {int appType = 1, DateTime? time}) =>
+    TUnionTripRecord(
+      typeCode: 6,
+      terminalId: '0000000000000001',
+      appTypeCode: appType,
+      lineStationCode: field,
+      amountFen: 300,
+      balanceFen: 9700,
+      time: time ?? DateTime(2026, 10, 27, 12),
+      cityCode: '6900',
+    );
 
 ParsedCard _card(TUnionTripRecord record) => ParsedCard(
   parserName: 'synthetic Chongqing station completion regression',
@@ -173,6 +246,17 @@ ParsedCard _card(TUnionTripRecord record) => ParsedCard(
     ),
   ],
 );
+
+class _FailedHistoryRepository extends TuStationRepository {
+  _FailedHistoryRepository(TuStationRepository original) : super(original.db);
+
+  @override
+  List<TuLookupValue> railHistory(String key) {
+    if (key != '69001801') return super.railHistory(key);
+    queryIssue = 'synthetic station history failure';
+    return const [];
+  }
+}
 
 // Controlled competing reference evidence for an ambiguity test; the backing
 // published database remains read-only and all production lookup code runs.
