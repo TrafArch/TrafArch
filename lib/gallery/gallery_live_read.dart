@@ -3269,6 +3269,7 @@ List<GalleryRecord> _galleryRecords(
         infos: infos,
         journey: journey,
         citySystem: 'tu',
+        includeWalletKeys: history.importedRecords.isNotEmpty,
       ),
       if (repeated.isNotEmpty) 'repeatedTransactionSources': repeated,
       if (adjustedRide.isNotEmpty) 'adjustedRideSources': adjustedRide,
@@ -3332,6 +3333,7 @@ List<GalleryRecord> _galleryRecords(
       journey: journey.state == JourneyState.completed ? journey : null,
       event: entry.journeyEvent,
       citySystem: 'cu',
+      includeWalletKeys: history.importedRecords.isNotEmpty,
       repeatedWalletInfos: repeatedInfos,
     );
     records.add(row);
@@ -3522,10 +3524,10 @@ void _appendImportedRecords(
   }
   final native = <(TuReaderWalletKey, String?, int)>[];
   for (final (index, row) in records.indexed) {
-    final keys = row['walletRecordKeys'] as Set<TuReaderWalletKey>?;
+    final keys = row['walletRecordKeys'] as Set<(TuReaderWalletKey, String?)>?;
     if (keys == null) continue;
-    for (final key in keys) {
-      native.add((key, row['isoDate'] as String?, index));
+    for (final (key, day) in keys) {
+      native.add((key, day, index));
       if (mirrorDays.containsKey(key)) {
         native.add(((_cuWalletAid, 0x18, key.$3), mirrorDays[key], index));
       }
@@ -3578,7 +3580,14 @@ void _appendImportedRecords(
   }
 }
 
-(String, int, String)? _walletRecordKey(TripEntryInfo info, String? system) {
+// A completed ticket is filed under its arrival day. Its wallet entries
+// retain their own civil days, including a fare adjustment before midnight.
+String? _tuWalletDay(DateTime? time, String dateText) {
+  if (time != null) return _tripIsoDay(time);
+  return galleryRecordedDate({'isoDate': dateText}) == null ? null : dateText;
+}
+
+TuReaderWalletKey? _walletRecordKey(TripEntryInfo info, String? system) {
   final raw = tuReaderHex(info.rawHex);
   if (raw == null) return null;
   if (system == 'tu') {
@@ -3690,6 +3699,7 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   JourneyPresentation<TripCardPresentation<T>>? journey,
   JourneyEvent<TripEntryInfo>? event,
   String? citySystem,
+  bool includeWalletKeys = false,
   Set<TripEntryInfo> repeatedWalletInfos = const {},
 }) {
   final info = entry.info;
@@ -3912,11 +3922,18 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       'city': city,
     'foreign': info.remoteCityText != null,
     'rawHex': info.rawHex,
-    if (citySystem != null)
+    if (includeWalletKeys && citySystem == 'tu')
+      'walletRecordKeys': {
+        for (final item in storedEvents)
+          if (_walletRecordKey(item.payload.info, citySystem) case final key?)
+            (key, _tuWalletDay(item.endpoint.time, item.payload.dateText)),
+      }
+    else if (includeWalletKeys && citySystem == 'cu')
       'walletRecordKeys': {
         for (final item in infos)
           if (!repeatedWalletInfos.contains(item))
-            ?_walletRecordKey(item, citySystem),
+            if (_walletRecordKey(item, citySystem) case final key?)
+              (key, clock.isoDate),
       },
     if (terminals.isNotEmpty)
       'terminalNumbers': List<_GalleryTripTerminal>.unmodifiable(terminals),
