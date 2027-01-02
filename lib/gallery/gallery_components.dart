@@ -469,20 +469,25 @@ extension _GalleryComponents on _GalleryViewState {
     bool primary = false,
     bool dangerFilled = false,
   }) {
+    final enabled = action != null;
     final style = ButtonStyle(
       minimumSize: const WidgetStatePropertyAll(Size(0, 48)),
       padding: const WidgetStatePropertyAll(
         EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       ),
       backgroundColor: WidgetStatePropertyAll(
-        dangerFilled
+        !enabled
+            ? t.surfaceContainer
+            : dangerFilled
             ? t.dangerFill
             : primary
             ? t.action
             : t.surface,
       ),
       foregroundColor: WidgetStatePropertyAll(
-        dangerFilled
+        !enabled
+            ? t.muted
+            : dangerFilled
             ? t.onDangerFill
             : primary
             ? t.onAction
@@ -490,14 +495,18 @@ extension _GalleryComponents on _GalleryViewState {
       ),
       side: WidgetStatePropertyAll(
         BorderSide(
-          color: primary || dangerFilled ? Colors.transparent : t.outline,
+          color: !enabled
+              ? t.outlineSoft
+              : primary || dangerFilled
+              ? Colors.transparent
+              : t.outline,
         ),
       ),
       shape: const WidgetStatePropertyAll(GalleryGeometry.buttonShape),
       textStyle: const WidgetStatePropertyAll(GalleryTypography.button),
     );
     return GalleryPressFeedback(
-      enabled: action != null,
+      enabled: enabled,
       child: TextButton(
         onPressed: action,
         style: style,

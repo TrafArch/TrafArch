@@ -132,6 +132,44 @@ void main() {
     });
   }
 
+  testWidgets('选图时扫码、导入和清除均显示禁用态，取消后恢复原操作', (tester) async {
+    final app = _App(channel: _Nfc());
+    final picker = Completer<String?>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      qrImagePickerChannel,
+      (_) => picker.future,
+    );
+    addTearDown(() {
+      if (!picker.isCompleted) picker.complete(null);
+      messenger.setMockMethodCallHandler(qrImagePickerChannel, null);
+    });
+    await _show(tester, app);
+    app.parseQrBytes([0x91, 0xfe]);
+    await tester.tapAndSettle(find.byTooltip('扫码'));
+    const actions = ['扫描二维码', '从相册导入', '清除解析结果'];
+    Color? labelColor(String label) =>
+        DefaultTextStyle.of(tester.element(find.text(label))).style.color;
+    final enabled = {for (final label in actions) label: labelColor(label)};
+    await tester.tapAndPump(find.text('从相册导入'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(app.qrAcquiring, isTrue);
+    for (final label in actions) {
+      final button = find.widgetWithText(TextButton, label);
+      expect(tester.widget<TextButton>(button).enabled, isFalse);
+      expect(labelColor(label), isNot(enabled[label]), reason: label);
+    }
+    picker.complete(null);
+    await tester.pumpAndSettle();
+    for (final label in actions) {
+      final button = find.widgetWithText(TextButton, label);
+      expect(tester.widget<TextButton>(button).enabled, isTrue);
+      expect(labelColor(label), enabled[label], reason: label);
+    }
+    expect(app.qrRaw, [0x91, 0xfe]);
+    await _unmount(tester);
+  });
+
   testWidgets('2.x blocks QR on NFC failure and keeps one local picker owner', (
     tester,
   ) async {
