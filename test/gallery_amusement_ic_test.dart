@@ -100,17 +100,31 @@ class _ProbeReader extends _Reader {
 }
 
 class _SuicaReader extends _Reader {
-  _SuicaReader({bool withAic = false, this.octopusIc, this.denyPurse = false})
-    : super(0x78, withAic ? amusementIcSamples.first.encrypted : null);
+  _SuicaReader({
+    bool withAic = false,
+    this.octopusIc,
+    this.denyPurse = false,
+    this.denyHistory = false,
+  }) : super(0x78, withAic ? amusementIcSamples.first.encrypted : null);
 
   final int? octopusIc;
   final bool denyPurse;
+  final bool denyHistory;
+  int scans = 0;
+  int exchanges = 0;
+
+  @override
+  Future<NfcScanResult> scanOnce() {
+    scans++;
+    return super.scanOnce();
+  }
 
   @override
   String get system => '0003';
 
   @override
   Future<List<int>> transceive(List<int> command) async {
+    exchanges++;
     const idm = [1, 2, 3, 4, 5, 6, 7, 8];
     const octopus = [1, 1, 3, 4, 5, 6, 7, 8];
     return switch (command[1]) {
@@ -130,6 +144,8 @@ class _SuicaReader extends _Reader {
         denyPurse
             ? felicaFrame([7, ...octopus, 1, 0xA1])
             : blocksReply(octopus, [octopusBlock(350)]),
+      6 when command[11] == 0x0F && denyHistory && command[15] > 0 =>
+        felicaFrame([7, ...idm, 1, 0xA1]),
       6 when command[11] == 0x0F => blocksReply(idm, [
         for (var i = 0; i < command[13]; i++)
           command[15 + 2 * i] == 0
@@ -628,6 +644,100 @@ void main() {
     final restored = await _launch(tester, db, memory: memory);
     await _checkProbeDisplay(tester, _Probe.mismatched8008);
     await _close(tester, restored);
+  });
+
+  for (final partial in [false, true]) {
+    testWidgets('单系统 Suica 恢复后专家信息保持当次 IDm、系统码和状态，部分读取=$partial', (
+      tester,
+    ) async {
+      tester.useGallerySize(const Size(412, 892));
+      final db = testDatabase();
+      final memory = ArchiveRecovery();
+      final reader = _SuicaReader(denyHistory: partial);
+      final app = await _launch(tester, db, reader: reader, memory: memory);
+      await _read(tester);
+      expect(app.felicaResult!.systemResults, isEmpty);
+      final before = (reader.scans, reader.exchanges);
+      Future<void> checkExpert() async {
+        await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+        expect(find.text('FeliCa'), findsOneWidget);
+        expect(find.text('0102030405060708'), findsOneWidget);
+        expect(find.text('0x0003'), findsOneWidget);
+        expect(find.text(partial ? '部分成功' : '成功'), findsOneWidget);
+        expect(find.textContaining('FeliCa 88B4'), findsNothing);
+      }
+
+      await checkExpert();
+      await tester.tapAndSettle(find.byKey(const ValueKey('nav-home')));
+      expect(
+        await tester.runAsync(() => app.handleMemoryPressure(true)),
+        isTrue,
+      );
+      await _close(tester, app);
+      final stored = jsonDecode((await memory.readRecovery())!) as Map;
+      final capture = stored['capture'] as Map;
+      if (partial) {
+        // A later complete read of the same Suica includes a second system.
+        final later = _SuicaReader(withAic: true)
+          ..readAt = reader.readAt.add(const Duration(days: 1));
+        final next = await _launch(tester, db, reader: later);
+        await _read(tester);
+        await tester.tap(find.text('保存到卡包'));
+        await tester.waitForText('已保存', '保存同卡较新批次');
+        await _close(tester, next);
+      }
+      final restored = await _launch(
+        tester,
+        db,
+        reader: reader,
+        memory: memory,
+      );
+      expect(restored.felicaResult, isNull);
+      await checkExpert();
+      expect((reader.scans, reader.exchanges), before);
+      expect(restored.recoveredCapture!.frames, capture['frames']);
+      expect(restored.recoveredCapture!.snapshotJson, capture['snapshotJson']);
+      await _close(tester, restored);
+    });
+  }
+
+  testWidgets('单系统 Suica 恢复时校对摘要身份，保留快照原文和缺失状态', (tester) async {
+    tester.useGallerySize(const Size(412, 892));
+    final db = testDatabase();
+    final memory = ArchiveRecovery();
+    final reader = _SuicaReader();
+    final first = await _launch(tester, db, reader: reader, memory: memory);
+    await _read(tester);
+    expect(
+      await tester.runAsync(() => first.handleMemoryPressure(true)),
+      isTrue,
+    );
+    await _close(tester, first);
+    final original = (await memory.readRecovery())!;
+    final before = (reader.scans, reader.exchanges);
+    for (final decodedOnly in [false, true]) {
+      final state = jsonDecode(original) as Map;
+      final capture = state['capture'] as Map;
+      if (decodedOnly) {
+        capture.remove('pending');
+        capture.remove('snapshotJson');
+        capture['canSave'] = false;
+      } else {
+        final decoded = capture['summary']['decoded'] as Map;
+        decoded['idm'] = '0909090909090909';
+        decoded['stateText'] = '读取失败';
+      }
+      await memory.writeRecovery(jsonEncode(state));
+      final app = await _launch(tester, db, reader: reader, memory: memory);
+      await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+      expect(find.text('0102030405060708'), findsOneWidget);
+      expect(find.text('0x0003'), findsOneWidget);
+      expect(find.text('0909090909090909'), findsNothing);
+      expect(find.text('读取失败'), findsNothing);
+      expect(find.text('成功'), decodedOnly ? findsOneWidget : findsNothing);
+      expect((reader.scans, reader.exchanges), before);
+      await _close(tester, app);
+    }
   });
 
   for (final restored in [false, true]) {

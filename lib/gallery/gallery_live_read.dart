@@ -4382,19 +4382,8 @@ extension _GalleryLivePages on _GalleryViewState {
               ['IC卡提供机构', app.cardProviders?.icCard.displayText ?? '未提供'],
             ],
           },
-        if (felica != null)
-          {
-            'title': 'FeliCa',
-            'open': true,
-            'rows': <List<String>>[
-              ['产品', felica.displayName],
-              ['IDm', felica.idm ?? '未知'],
-              ['系统码', felica.systemCodeText],
-              ['识别状态', felica.stateText],
-              if (felica.transitCapability case final capability?)
-                ['交通功能', capability],
-            ],
-          },
+        if (_expertFelicaRows(live) case final rows?)
+          {'title': 'FeliCa', 'open': true, 'rows': rows},
         if (local != null && app.applications.isEmpty)
           {
             'title': '本地卡应用',
@@ -4417,6 +4406,53 @@ extension _GalleryLivePages on _GalleryViewState {
       ];
     }
     return _liveTransitSections(live);
+  }
+
+  _ExpertRows? _expertFelicaRows(_GalleryLiveRead live) {
+    if (live.app.felicaResult case final card?) {
+      return [
+        ['产品', card.displayName],
+        ['IDm', card.idm ?? '未知'],
+        ['系统码', card.systemCodeText],
+        ['识别状态', card.stateText],
+        if (card.transitCapability case final capability?) ['交通功能', capability],
+      ];
+    }
+    // A single-system Suica has no per-system panel. Its identity is frozen
+    // in the capture, while the human-readable status lives in its summary.
+    final snapshot = live.recoveredSnapshot;
+    final decoded = live.recoveredDecoded;
+    final isSuica = decoded?['productType'] == FelicaCardType.suica.name;
+    if (snapshot?.extensions['felicaSystems'] != null ||
+        decoded?['systemResults'] != null) {
+      return null;
+    }
+    final fields = switch (snapshot?.extensions['suica']) {
+      final Map section
+          when section['version'] == 1 &&
+              snapshot?.context.systemId == 'felica_suica' =>
+        section,
+      null when snapshot == null && isSuica => decoded,
+      _ => null,
+    };
+    final codes = fields?['systemCodes'];
+    if (codes is! List ||
+        codes.isEmpty ||
+        !codes.every((code) => code is int && code == 0x0003)) {
+      return null;
+    }
+    final idm = SuicaArchiveIdentity.normalizeIdm(tuReaderText(fields?['idm']));
+    final matches =
+        isSuica &&
+        idm != null &&
+        SuicaArchiveIdentity.normalizeIdm(tuReaderText(decoded?['idm'])) == idm;
+    final summary = matches ? decoded : null;
+    return [
+      ['产品', tuReaderText(summary?['displayName']) ?? '未知'],
+      ['IDm', idm ?? '未知'],
+      ['系统码', FelicaHex.systemCodeText(codes.cast<int>())],
+      ['识别状态', tuReaderText(summary?['stateText']) ?? '未知'],
+    ];
   }
 
   List<Widget> _felicaSystemPanels(_GalleryLiveRead live) => [
