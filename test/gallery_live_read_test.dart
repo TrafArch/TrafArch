@@ -2699,7 +2699,15 @@ void main() {
     }
   });
 
-  for (final outcome in ['提交', '恢复提交', '回滚', '新现场', '核对期间接管', '另一笔读取']) {
+  for (final outcome in [
+    '提交',
+    '恢复提交',
+    '回滚',
+    '新现场',
+    '核对期间接管',
+    '另一笔读取',
+    '指纹冲突',
+  ]) {
     test('保存已开始写档案时退出，事务结束后核对原现场 $outcome', () async {
       final gate = _BlockedCardInsert();
       final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
@@ -2736,6 +2744,26 @@ void main() {
 
       var app = launch();
       await app.init();
+      String? other;
+      if (outcome == '另一笔读取') {
+        final alternate = _Reader(_CardKind.tu)
+          ..tuPublic = (_Reader._tuPublic.toList()..[19] = 1)
+          ..balanceFen = 8000;
+        final separate = _RecoveryMemory();
+        final second = _Fixture(
+          database: db,
+          reader: alternate,
+          memoryPlatform: separate,
+        ).app;
+        try {
+          await second.init();
+          await second.scanOnceForGallery();
+          expect(await second.handleMemoryPressure(true), isTrue);
+          other = separate.checkpoint!;
+        } finally {
+          second.dispose();
+        }
+      }
       await app.scanOnceForGallery();
       final item = app.pendingCardSave!;
       expect(await app.handleMemoryPressure(true), isTrue);
@@ -2765,6 +2793,8 @@ void main() {
       } else if (outcome == '核对期间接管') {
         memory.delayRead = Completer<void>();
       } else if (outcome == '另一笔读取') {
+        memory.checkpoint = other!;
+      } else if (outcome == '指纹冲突') {
         final replacement = jsonDecode(previous);
         replacement['capture']['pending']['fingerprint'] = 'test-previous';
         memory.checkpoint = jsonEncode(replacement);
@@ -2797,11 +2827,17 @@ void main() {
         expect(restarted.recoveredCapture?.canSave, isTrue);
       } else if (outcome == '新现场' || outcome == '核对期间接管') {
         expect(restarted.qrRaw, sampleQr());
+      } else if (outcome == '指纹冲突') {
+        expect(restarted.recoveredCapture?.canSave, isFalse);
+        expect(restarted.recoveredCapture?.pending, isNull);
+        expect(restarted.recoveredCapture?.snapshotJson, item.sessionDataJson);
+        expect(restarted.unreadRecoveryNotice, contains('重新贴卡'));
       } else {
-        expect(
-          restarted.recoveredCapture?.pending?.fingerprint,
-          'test-previous',
-        );
+        final replacement = RecoveryState.decode(other!).capture!;
+        expect(replacement.pending!.fingerprint, isNot(item.fingerprint));
+        expect(restarted.recoveredCapture?.toJson(), replacement.toJson());
+        expect(restarted.recoveredCapture?.canSave, isTrue);
+        expect(restarted.recoveredCapture?.pending?.balanceFen, 8000);
       }
     });
   }

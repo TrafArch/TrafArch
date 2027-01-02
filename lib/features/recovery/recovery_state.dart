@@ -313,6 +313,7 @@ class RecoveryState {
     this.route,
     this.capture,
     this.captureRejected = false,
+    this.pendingRejected = false,
     this.qrBytes,
     this.qrCapturedAt,
     this.filters = const {},
@@ -325,6 +326,7 @@ class RecoveryState {
   final RecoveryCapture? capture;
   // Describes this decode only. Do not carry a stale warning into a new file.
   final bool captureRejected;
+  final bool pendingRejected;
   final List<int>? qrBytes;
   final DateTime? qrCapturedAt;
   final Map<String, List<String>> filters;
@@ -401,6 +403,13 @@ class RecoveryState {
       route: _restoreRoute(data['route']),
       capture: capture,
       captureRejected: rawCapture != null && capture == null,
+      pendingRejected:
+          capture != null &&
+          !capture.interrupted &&
+          capture.saveDisposition == null &&
+          capture.pending == null &&
+          rawCapture is Map &&
+          rawCapture['canSave'] == true,
       qrBytes: qr,
       qrCapturedAt: qr == null
           ? null

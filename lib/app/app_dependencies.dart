@@ -534,9 +534,11 @@ class AppDependencies extends OwnedNotifier {
       }
       scan.autoScanConsumed = true;
       final capture = state.capture;
-      _rejectedRecovery = state.captureRejected;
+      _rejectedRecovery = state.captureRejected || state.pendingRejected;
       recoveryNotice = state.captureRejected
           ? '上次读卡结果无法恢复，请重新贴卡读取。'
+          : state.pendingRejected
+          ? '上次读卡信息无法核对，结果只能查看。请重新贴卡后保存。'
           : capture != null && capture.interrupted
           ? capture.frames.isEmpty
                 ? '上次读取已中断，请重新贴卡读取。'

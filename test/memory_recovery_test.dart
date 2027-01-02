@@ -963,6 +963,28 @@ void main() {
     expect(memory.text, isNull);
   });
 
+  testWidgets('首页说明待保存身份冲突的结果只能查看，读到新卡后撤下提示', (tester) async {
+    final wire = jsonDecode(_state().encode()) as Map;
+    wire['tab'] = 0;
+    wire['capture']['pending']['readAt'] = '2026-11-05T09:10:00Z';
+    final nfc = _Nfc();
+    final app = appFor(_Memory()..text = jsonEncode(wire), nfc: nfc);
+    await restoreGallery(tester, app);
+    expect(app.recoveredCapture?.canSave, isFalse);
+    expect(app.recoveredCapture?.frames, isNotEmpty);
+    expect(find.text('保存到卡包'), findsNothing);
+    expect(find.textContaining('只能查看'), findsOneWidget);
+    expect(find.textContaining('重新贴卡'), findsOneWidget);
+    await tester.runAsync(() async {
+      final scan = app.scanOnce();
+      nfc.discover('new-tag');
+      await scan;
+    });
+    await tester.pumpAndSettle();
+    expect(find.textContaining('只能查看'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('首页在贴卡替换未读现场前提示重试，读到实卡后撤下提示', (tester) async {
     final previous = _state().encode();
     final memory = _Memory()
