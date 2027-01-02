@@ -114,8 +114,7 @@ class _GalleryLiveRead extends ChangeNotifier
   StreamSubscription<List<_WalletCardView>>? _detailSubscription;
   List<_WalletIndexCard> _walletCards = const [];
   late final Future<void> _walletOrderReady;
-  Future<void> _walletOrderWrites = Future.value();
-  List<String>? _pendingWalletOrder;
+  int _walletOrderRevision = 0;
   List<GalleryCard>? _syncedWallet;
   Map<String, _WalletCardView> _detail = const {};
   Map<String, _WalletCardView>? _syncedDetail;
@@ -713,32 +712,28 @@ class _GalleryLiveRead extends ChangeNotifier
     }
   }
 
-  void _saveWalletOrder(List<String> ids) {
+  Future<void> _saveWalletOrder(List<String> ids) async {
     if (_disposed) return;
-    _pendingWalletOrder = ids;
-    _walletOrderWrites = _walletOrderWrites.then((_) async {
-      try {
-        await app.settings.store.write(
-          SettingsKeys.galleryWalletOrder,
-          jsonEncode(ids),
-        );
-      } catch (_) {
-        if (_disposed || !identical(_pendingWalletOrder, ids)) return;
-        final context = _host;
-        if (context == null || !context.mounted) return;
-        GalleryFeedbackHost.show(
-          context,
-          '卡包顺序未保存。',
-          type: GalleryFeedbackType.error,
-          actionLabel: '重试保存',
-          onAction: () {
-            if (identical(_pendingWalletOrder, ids)) _saveWalletOrder(ids);
-          },
-        );
-        return;
-      }
-      if (identical(_pendingWalletOrder, ids)) _pendingWalletOrder = null;
-    });
+    final revision = ++_walletOrderRevision;
+    final settings = app.settings;
+    await settings.setWalletOrder(ids);
+    bool current() =>
+        !_disposed &&
+        revision == _walletOrderRevision &&
+        settings.walletOrderUnsaved;
+    final context = _host;
+    if (!current() || context == null || !context.mounted) return;
+    final feedback = GalleryFeedbackHost.messengerOf(
+      context,
+      owner: settings,
+      isActive: current,
+    );
+    feedback(
+      '卡包顺序未保存。',
+      type: GalleryFeedbackType.error,
+      actionLabel: '重试保存',
+      onAction: () => _saveWalletOrder(ids),
+    );
   }
 
   void _watchWallet(bool enabled) {

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart' show ThemeMode;
 import 'package:url_launcher/url_launcher.dart';
 
@@ -246,7 +248,14 @@ class SettingsController extends OwnedNotifier {
   Future<void> setDockedNavigation(bool value) =>
       _set(SettingsKeys.dockedNavigation, value.toString());
 
-  Future<void> _set(String key, String value) {
+  bool get walletOrderUnsaved =>
+      _unsaved.contains(SettingsKeys.galleryWalletOrder);
+
+  // Keep the previous completed move as a fallback if a later drag fails.
+  Future<void> setWalletOrder(List<String> ids) =>
+      _set(SettingsKeys.galleryWalletOrder, jsonEncode(ids), coalesce: false);
+
+  Future<void> _set(String key, String value, {bool coalesce = true}) {
     if (disposed) return Future.value();
     final revision = _revisions[key] = (_revisions[key] ?? 0) + 1;
     _values[key] = value;
@@ -258,7 +267,7 @@ class SettingsController extends OwnedNotifier {
       // Coalesce stale pending values for this key; the latest intent wins.
       // Disposal stops new input and notifications, but must not drop a
       // setting the user has already selected, e.g. disabling local logs.
-      if (_revisions[key] != revision) return;
+      if (coalesce && _revisions[key] != revision) return;
       try {
         await store.write(key, value);
         if (disposed || _revisions[key] != revision) return;

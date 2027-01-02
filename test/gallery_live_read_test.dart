@@ -10295,6 +10295,87 @@ void main() {
       await expectLater(app.appUpdate!.beforeInstall(), completes);
     });
 
+    Future<AppDependencies> sortedWallet(
+      WidgetTester tester,
+      _PendingSettingsStore store,
+    ) async {
+      _size(tester);
+      final app = _Fixture(
+        memoryPlatform: _RecoveryMemory(),
+        settingsStore: store,
+        updateService: latestUpdate(),
+      ).app;
+      await tester.runAsync(() async {
+        await app.init();
+        await app.cardRepository.importDocuments([
+          for (final id in ['a', 'b', 'c']) walletCard(id),
+        ]);
+      });
+      await tester.mountAndSettle(appWithoutUpdates(app));
+      await _navigate(tester, 'cards');
+      tester.gallery.reorderSavedCards(0, 2);
+      await tester.pump();
+      expect(store._pending.single.$1, SettingsKeys.galleryWalletOrder);
+      return app;
+    }
+
+    for (final install in [true, false]) {
+      testWidgets('${install ? "安装" : "回收"}前等待卡包连续两次调序的最后一次写入', (tester) async {
+        final store = _PendingSettingsStore({});
+        final app = await sortedWallet(tester, store);
+        var finished = false;
+        final handoff = (install
+                ? app.appUpdate!.beforeInstall().then((_) => true)
+                : app.handleMemoryPressure(true))
+            .whenComplete(() => finished = true);
+        await tester.pump();
+        final beforeFirst = finished;
+        tester.gallery.reorderSavedCards(1, 0);
+        store.releaseAll();
+        await tester.pump();
+        final beforeLast = finished;
+        expect(store._pending.single.$1, SettingsKeys.galleryWalletOrder);
+        store.releaseAll();
+        await tester.waitUntil(() => finished, '等待最后一次排序交接完成');
+        expect(await handoff, isTrue);
+        expect(beforeFirst, isFalse);
+        expect(beforeLast, isFalse);
+        expect(store.values[SettingsKeys.galleryWalletOrder], '["c","b","a"]');
+        await _unmount(tester);
+      });
+    }
+
+    testWidgets('卡包排序写入失败时交接受阻，关闭顶部提示仍能从设置重试', (tester) async {
+      final store = _PendingSettingsStore({});
+      final app = await sortedWallet(tester, store);
+      final pending = store._pending.removeAt(0);
+      pending.$3.completeError(StateError('disk full'));
+      await tester.pumpAndSettle();
+      expect(find.text('卡包顺序未保存。'), findsOneWidget);
+      await _dismissFeedback(tester);
+      expect(app.settings.hasUnsavedSettings, isTrue);
+      await expectLater(
+        app.appUpdate!.beforeInstall(),
+        throwsA(isA<UpdateFailure>().having(
+          (failure) => failure.message, '提示', contains('重试保存'),
+        )),
+      );
+      bool? saved;
+      unawaited(app.handleMemoryPressure(true).then((value) => saved = value));
+      await tester.waitUntil(() => saved != null, '回收请求已结束');
+      expect(saved, isFalse);
+      await _openSettingsControl(tester, find.text('重试保存'));
+      await tester.tap(find.text('重试保存'));
+      await tester.pump();
+      expect(store._pending.single.$1, SettingsKeys.galleryWalletOrder);
+      store.releaseAll();
+      await tester.pumpAndSettle();
+      expect(find.text('重试保存'), findsNothing);
+      expect(store.values[SettingsKeys.galleryWalletOrder], '["b","c","a"]');
+      await expectLater(app.appUpdate!.beforeInstall(), completes);
+      await _unmount(tester);
+    });
+
     for (final glance in [true, false]) {
       testWidgets('安装与内存回收前识别${glance ? "速览" : "手势"}保存失败，重试只写未落盘的偏好', (
         tester,
