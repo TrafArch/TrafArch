@@ -2793,6 +2793,101 @@ void main() {
     });
   }
 
+  for (final (label, reader) in [
+    ('交通联合', () => _Reader(_CardKind.tu)),
+    ('城市一卡通', () => _Reader(_CardKind.cu)),
+    ('上海双应用', () => _ShanghaiWalletReader()),
+    ('深圳通双应用', () => _ShenzhenReader(withTu: true)),
+    ('八达通全国版', () => _OctopusTunionReader()),
+  ]) {
+    test('$label 恢复时拒绝指向另一张卡的待保存项，保留原始证据与独立乘车码', () async {
+      final db = testDatabase();
+      addTearDown(db.close);
+      final channel = reader();
+      final app = _Fixture(
+        database: db,
+        reader: channel,
+        kind: channel.kind,
+      ).app;
+      addTearDown(app.dispose);
+      await app.init();
+      await app.scanOnceForGallery();
+      final item = app.pendingCardSave!;
+      final repo = app.cardRepository;
+      final frames = [for (final frame in app.scan.frames) frame.toJson()];
+      expect(frames, isNotEmpty);
+      final wire = jsonDecode(
+        RecoveryState(
+          savedAt: DateTime.now(),
+          tab: 0,
+          capture: RecoveryCapture(
+            readAt: item.readAt!,
+            summary: const {},
+            frames: frames,
+            pending: item,
+            snapshotJson: item.sessionDataJson,
+            canSave: true,
+          ),
+          qrBytes: sampleQr(),
+        ).encode(),
+      ) as Map;
+      final original = RecoveryState.decode(jsonEncode(wire));
+      expect(original.capture?.canSave, isTrue);
+      final parts = item.fingerprint.split(':');
+      expect(parts, hasLength(3));
+      final pending = wire['capture']['pending'] as Map;
+      final partial = jsonDecode(item.sessionDataJson!) as Map;
+      if (parts.first == CardParserIds.cityUnion) {
+        final public = (partial['rawEvidence'] as List).where(
+          (row) => row['kind'] == 'cu_file' && row['sfi'] == '0x15',
+        ).single;
+        public.remove('issuerCode');
+        public['parserId'] = CardParserIds.shanghaiTunion;
+        partial['context']['systemId'] = CardParserIds.shanghaiTunion;
+      } else {
+        partial['recordProvenance'].remove('rawApplicationSerial');
+      }
+      wire['capture']['snapshotJson'] = jsonEncode(partial);
+      expect(RecoveryState.decode(jsonEncode(wire)).capture?.canSave, isTrue);
+      pending['fingerprint'] = '${parts[0]}:${parts[1]}:987654321';
+      expect(RecoveryState.decode(jsonEncode(wire)).capture?.canSave, isFalse);
+      wire['capture']['snapshotJson'] = item.sessionDataJson;
+      app.archive.clearSession();
+      for (final field in [2, 1]) {
+        final different = [...parts];
+        different[field] = parts[field].replaceRange(0, 1, '9');
+        final other = different.join(':');
+        expect(other, isNot(item.fingerprint));
+        await repo.saveIdentity(
+          fingerprint: other,
+          identity: item.identity,
+          balanceFen: 123,
+          readAt: item.readAt!.subtract(const Duration(days: 1)),
+        );
+        final existing = await repo.getAllCards();
+        pending['fingerprint'] = other;
+        final restored = RecoveryState.decode(jsonEncode(wire));
+        app.recoveredCapture = restored.capture;
+        expect(
+          await app.saveRecoveredCapture(
+            conflictPolicy: ArchiveConflictPolicy.overwrite,
+          ),
+          ArchiveSaveResult.stale,
+          reason: '不应更新指纹为 $other 的档案',
+        );
+        expect(restored.capture?.pending, isNull);
+        expect(restored.capture?.canSave, isFalse);
+        expect(restored.capture?.snapshotJson, item.sessionDataJson);
+        expect(restored.capture?.frames, frames);
+        expect(restored.qrBytes, sampleQr());
+        expect(await repo.getAllCards(), existing);
+      }
+      app.recoveredCapture = original.capture;
+      expect(await app.saveRecoveredCapture(), ArchiveSaveResult.created);
+      expect(await repo.getAllCards(), hasLength(3));
+    });
+  }
+
   for (final (outcome, rollback, takeover) in [
     ('回滚时补存唯一副本', true, false),
     ('提交后不再待保存', false, false),

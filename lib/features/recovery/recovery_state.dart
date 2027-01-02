@@ -1,12 +1,15 @@
 import 'dart:convert';
 
+import '../../protocols/transit/card_parser.dart';
+import '../../protocols/transit/multiapp/application_evidence.dart';
+import '../../protocols/transit/tunion/tunion_models.dart';
+import '../archive/application/archive_card_expiry.dart';
 import '../archive/domain/captured_archive_time.dart';
 import '../archive/domain/card_archive_identity.dart';
 import '../archive/domain/card_fingerprint.dart';
 import '../archive/domain/card_session_snapshot.dart';
 import '../archive/domain/card_types.dart';
 import '../archive/domain/pending_card_save.dart';
-import '../../protocols/transit/multiapp/application_evidence.dart';
 
 /// Temporary continuation data. Captured JSON is never reparsed by a protocol
 /// reader, migrated, imported, or silently committed to the card archive.
@@ -195,6 +198,76 @@ class RecoveryCapture {
   static bool hasConflictingOctopusIds(CardSessionSnapshot? snapshot) =>
       snapshot != null && _octopusIdms(snapshot).length > 1;
 
+  static bool _matchesTransitFingerprint(
+    String fingerprint,
+    CardSessionSnapshot snapshot,
+  ) {
+    final system = snapshot.context.systemId;
+    final aid = snapshot.context.applicationId
+        ?.replaceAll(' ', '')
+        .toUpperCase();
+    final legacyDual =
+        system == CardParserIds.shanghaiTunion ||
+        system == CardParserIds.harbinTunion;
+    // If the issuer was not captured we can only check the namespace and
+    // serial. An explicitly empty issuer, however, must match the empty key.
+    bool matches(String family, String? number, String? issuer, bool known) {
+      final parts = fingerprint.split(':');
+      return parts.length == 3 &&
+          fingerprint ==
+              CardFingerprint.build(
+                system: family,
+                issuerId: known ? issuer : parts[1],
+                cardNumber: number,
+              );
+    }
+
+    if (system == CardParserIds.cityUnion ||
+        (legacyDual && aid == 'A00000000386980701')) {
+      // CU display numbers can differ from the original serial bytes.
+      for (final file in snapshot.rawEvidence) {
+        if (file['kind'] != 'cu_file' ||
+            file['parserId'] != system ||
+            file['sfi'] != '0x15') {
+          continue;
+        }
+        final fields = file['fields'];
+        if (fields is! List) continue;
+        final serial = fields
+            .whereType<Map>()
+            .where((f) => f['key'] == 'applicationSerialNumber')
+            .singleOrNull?['rawHex'];
+        if (serial is! String) continue;
+        final issuer = file['issuerCode'];
+        if (issuer != null && issuer is! String) return false;
+        return matches(
+          CardParserIds.cityUnion,
+          serial,
+          issuer as String?,
+          file.containsKey('issuerCode'),
+        );
+      }
+    } else if (CardParserIds.isTUnionFamily(system)) {
+      final raw = snapshot.recordProvenance['rawApplicationSerial'];
+      final info = capturedTUnionPublicInfo(snapshot);
+      final serial = raw is String && raw.isNotEmpty
+          ? raw
+          : info?.applicationSerial;
+      if (serial == null) return true;
+      if (info?.applicationSerial case final String observed
+          when observed != serial) {
+        return false;
+      }
+      return matches(
+        CardParserIds.tunion,
+        TUnionCardInfo(applicationSerial: serial).displayCardNumber,
+        info?.issuerId,
+        info?.applicationSerial != null,
+      );
+    }
+    return true;
+  }
+
   // Only compare a primary wallet's own frozen identity. A dual application
   // TU capture may include the Octopus purse without using its IDm as a key.
   static bool _matchesCapturedIdentity(
@@ -229,7 +302,7 @@ class RecoveryCapture {
         }
     }
     // Older checkpoints may have no application identity section.
-    return true;
+    return _matchesTransitFingerprint(item.fingerprint, snapshot);
   }
 }
 

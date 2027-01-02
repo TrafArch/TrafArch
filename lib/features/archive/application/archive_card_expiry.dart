@@ -1,5 +1,6 @@
 import '../../../protocols/transit/card_parser.dart';
 import '../../../protocols/transit/local/local_hex.dart';
+import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../../protocols/transit/tunion/tunion_reader.dart';
 import '../domain/card_session_snapshot.dart';
 
@@ -18,26 +19,17 @@ DateTime? capturedCardExpiryDate(CardSessionSnapshot? snapshot) {
     );
   }
 
+  final serial = snapshot.recordProvenance['rawApplicationSerial'];
+  if (CardParserIds.isTUnionFamily(system)) {
+    final info = capturedTUnionPublicInfo(snapshot);
+    if (serial != null && serial != info?.applicationSerial) return null;
+    return info?.expireDate;
+  }
   final evidence = snapshot.extensions['applicationEvidence'];
   if (evidence is! List) return null;
   final confirmed = evidence.whereType<Map>().where(
     (a) => a['confirmed'] == true,
   );
-  final serial = snapshot.recordProvenance['rawApplicationSerial'];
-  if (CardParserIds.isTUnionFamily(system)) {
-    final tu = confirmed.where((a) => a['appId'] == 'tu').singleOrNull;
-    final observations = tu?['observations'];
-    if (observations is! Map) return null;
-    var public = _bytes(observations['SFI 0x15']);
-    if (public == null || public.every((b) => b == 0 || b == 0xFF)) {
-      final fci = _bytes(observations['SELECT FCI']);
-      if (fci == null) return null;
-      public = CommonUnitTu.extractFciDiscretionary(fci);
-    }
-    final info = CommonUnitTu.decodeCardInfo(public, null, null);
-    if (serial != null && serial != info.applicationSerial) return null;
-    return info.expireDate;
-  }
 
   // Generic local-card archives stored the primary wallet's raw serial even
   // when several local applications supplied their own, different dates.
@@ -57,6 +49,25 @@ DateTime? capturedCardExpiryDate(CardSessionSnapshot? snapshot) {
       .where((p) => p['kind'] == 'read_result' && p['cardNumber'] == serial)
       .singleOrNull;
   return parseCardExpiryDate(primary?['expiryDate']);
+}
+
+/// Only the confirmed TU application's own public file can identify its issuer.
+TUnionCardInfo? capturedTUnionPublicInfo(CardSessionSnapshot snapshot) {
+  final evidence = snapshot.extensions['applicationEvidence'];
+  if (evidence is! List) return null;
+  final tu = evidence
+      .whereType<Map>()
+      .where((a) => a['confirmed'] == true && a['appId'] == 'tu')
+      .singleOrNull;
+  final observations = tu?['observations'];
+  if (observations is! Map) return null;
+  var public = _bytes(observations['SFI 0x15']);
+  if (public == null || public.every((b) => b == 0 || b == 0xFF)) {
+    final fci = _bytes(observations['SELECT FCI']);
+    if (fci == null) return null;
+    public = CommonUnitTu.extractFciDiscretionary(fci);
+  }
+  return CommonUnitTu.decodeCardInfo(public, null, null);
 }
 
 List<int>? _bytes(Object? hex) =>
