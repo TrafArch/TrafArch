@@ -24,10 +24,14 @@ extension _GalleryPages on _GalleryViewState {
         !incompleteAic &&
         (live == null ||
             (recovery?.canSave ?? (live.app.pendingCardSave != null)));
-    // A failed wait can leave the previous completed capture intact. A
-    // summary retained after a new tag was acquired has no such save action.
+    // Closing a later wait can fail without replacing the completed capture.
+    // Only that capture may be saved, never a retained summary after a new tap.
     late final canSavePrevious =
-        recovery?.canSave ?? (live?.hasFreshCurrent == true && canSave);
+        recovery?.canSave ??
+        (live != null &&
+            live._liveResult &&
+            live._hasCompletedCurrentRead &&
+            canSave);
     late final saveBadge = switch (disposition) {
       CaptureSaveDisposition.skipped => '已跳过',
       CaptureSaveDisposition.discarded => '已放弃',

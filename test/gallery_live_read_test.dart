@@ -1321,6 +1321,36 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('新一次等卡关闭失败，仍能直接保存上次读完的卡片', (tester) async {
+      final reader = _ForegroundReader();
+      final fixture = await startForegroundRead(tester, reader);
+      final app = fixture.app;
+      expect(reader.tap(), isTrue);
+      await tester.waitForSuccess(tester.gallery, '首次读卡成功');
+      await tester.pumpAndSettle();
+      final pending = app.pendingCardSave!;
+      await tester.tap(find.text('再次读取'));
+      await tester.waitUntil(() => reader.armed, '再次等卡');
+      reader.closeFails = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.waitUntil(() => app.nfcReleaseFailed, '后台关闭失败');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(app.pendingCardSave, same(pending));
+      expect(find.text('重新读取'), findsOneWidget);
+      expect(find.text('保存到卡包'), findsOneWidget);
+      await tester.tapAndLoad(find.text('保存到卡包'));
+      final saved = (await tester.savedCards(fixture.repository))!.single;
+      expect(saved.cardFingerprint, pending.fingerprint);
+      expect(saved.lastReadAt, pending.readAt!.millisecondsSinceEpoch);
+      expect(saved.balanceFen, 10000);
+      expect(app.nfcReleaseFailed, isTrue);
+      expect(reader.armed, isFalse);
+      expect(find.text('保存到卡包'), findsNothing);
+      reader.closeFails = false;
+      await _unmount(tester);
+    });
+
     testWidgets('等卡关闭失败后重试，未贴新卡就切页仍能保存上一张卡', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final reader = _ForegroundReader();
