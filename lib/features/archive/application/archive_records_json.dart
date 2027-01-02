@@ -46,7 +46,9 @@ class ArchiveRecordsDocument {
 
 const archiveEntryTypes = {'进站', '进闸', '上车', '进场'};
 const archiveFacilityDebitType = '一票制设施 · 消费';
+const _storedEpochBasis = 'stored_epoch_unverified';
 const _applicationDayBasis = '卡内日期，进出时间戳仅作核对';
+const _applicationExitBasis = '出站按卡内时间，进站时间戳仅作核对';
 
 /// A field export's signed amount retains its meaning when source and type
 /// columns are omitted. Explicit process, balance and count evidence still
@@ -164,11 +166,14 @@ String encodeArchiveRecords(
   // exit in an otherwise verified fare.
   final omitBasis = !fields.contains(ArchiveExportField.timeBasis);
   final omitTime = !fields.contains(ArchiveExportField.time);
+  final omitExit = !fields.contains(ArchiveExportField.exitTime);
   bool verificationOnly(ArchiveExportField field, Object? basis) =>
       switch (field) {
-        ArchiveExportField.time => basis == 'stored_epoch_unverified',
+        ArchiveExportField.time => basis == _storedEpochBasis,
+        ArchiveExportField.entryTime when basis == _applicationExitBasis =>
+          true,
         ArchiveExportField.entryTime || ArchiveExportField.exitTime =>
-          basis == 'stored_epoch_unverified' || basis == _applicationDayBasis,
+          basis == _storedEpochBasis || basis == _applicationDayBasis,
         _ => false,
       };
   final selected = [
@@ -180,10 +185,11 @@ String encodeArchiveRecords(
             field.key: switch (field) {
               ArchiveExportField.amount => _selectedAmount(record, fields),
               // The remaining 1A timestamps prove ordering only.
-              ArchiveExportField.timeBasis
-                  when omitTime &&
-                      record['time_basis'] == _applicationDayBasis =>
-                'stored_epoch_unverified',
+              ArchiveExportField.timeBasis => switch (record['time_basis']) {
+                _applicationDayBasis when omitTime => _storedEpochBasis,
+                _applicationExitBasis when omitExit => _storedEpochBasis,
+                final basis => basis,
+              },
               _ => record[field.key],
             },
       },
@@ -444,6 +450,12 @@ List<Map<String, dynamic>> _projectArchiveRecords(
           for (final key in _sideColumns(side)) {
             original[key] = null;
           }
+        }
+        if (sides.length == 2 && remaining.length == 1) {
+          // A linked side no longer determines the other side's calendar.
+          final key = '${remaining.single}Time';
+          final clock = _time(record.fields, key, record.context);
+          original['time_basis'] = clock?.basis ?? 'unknown';
         }
         if (sides.contains('exit') && !remaining.contains('exit')) {
           // The linked exit already belongs to a transaction row. Its completed
@@ -887,7 +899,13 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
         ? 'TU 0x1E'
         : 'TU 0x1A',
     'time': time?.text,
-    'time_basis': bases.singleOrNull ?? 'unknown',
+    // A 1A debit belongs to its exit. Keep a legacy endpoint for checking
+    // the order, but never take the entry's calendar as the debit date.
+    'time_basis': switch ((entryTime?.basis, exitTime?.basis)) {
+      (_, _storedEpochBasis) when application => _storedEpochBasis,
+      (_storedEpochBasis, String()) when application => _applicationExitBasis,
+      _ => bases.singleOrNull ?? 'unknown',
+    },
     if (!isRecharge) ...{
       'entry_time': entryTime?.text,
       'exit_time': exitTime?.text,
@@ -1068,7 +1086,7 @@ CapturedArchiveTime? _time(
   final utc = DateTime.fromMillisecondsSinceEpoch(stored, isUtc: true);
   final offset = context.timeZoneOffsetMinutes;
   if (offset == null) {
-    return (text: utc.toIso8601String(), basis: 'stored_epoch_unverified');
+    return (text: utc.toIso8601String(), basis: _storedEpochBasis);
   }
   if (offset < -1440 || offset > 1440) return null;
   final shifted = stored + offset * 60000;
