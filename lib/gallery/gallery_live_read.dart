@@ -3301,10 +3301,8 @@ List<GalleryRecord> _galleryRecords(
     history.batches,
     mirrored: cuPartition.mirrored.toSet(),
   );
-  final cuEntries = describeCuTrips(
-    independent,
-    amountsInFen: cu.transactionsInCnyFen(history.batches),
-  );
+  final cnyCu = cu.transactionsInCnyFen(history.batches);
+  final cuEntries = describeCuTrips(independent, amountsInFen: cnyCu);
   final cuJourneys = projectJourneys(
     cuEntries.map((entry) => entry.journeyEvent!.withPayload(entry)),
   );
@@ -3394,7 +3392,15 @@ List<GalleryRecord> _galleryRecords(
       );
     }
   }
-  _appendImportedRecords(records, suicaRecords, history, annual: annual);
+  if (history.importedRecords.isNotEmpty) {
+    _appendImportedRecords(
+      records,
+      suicaRecords,
+      history,
+      mirroredCu: cuPartition.mirrored.where(cnyCu.contains),
+      annual: annual,
+    );
+  }
 
   // Extract each clock once. Equal or absent clocks keep the existing
   // order from the card history, including at a Suica day boundary.
@@ -3470,25 +3476,47 @@ GalleryRecord _fieldJsonGalleryRecord(Map<String, dynamic> fields) {
   };
 }
 
+const _tuWalletAid = 'A000000632010105';
+const _cuWalletAid = 'A00000000386980701';
+
 void _appendImportedRecords(
   List<GalleryRecord> records,
   List<GalleryRecord> suicaRecords,
   ArchiveHistoryResult history, {
+  required Iterable<CuTransactionView> mirroredCu,
   _AnnualLedgerCapture? annual,
 }) {
-  final matches = pairTuReaderWalletRows([
-    for (final (index, row) in records.indexed)
-      for (final key
-          in (row['walletRecordKeys'] as Set<TuReaderWalletKey>?) ??
-              const <TuReaderWalletKey>{})
-        (key, row['isoDate'] as String?, index),
-  ], history.importedRecords);
+  // A hidden CU debit still owns its wallet key. Use its own day even
+  // when the visible TU ticket crosses midnight. Multiple mirrors of the
+  // same bytes cannot establish a unique slot for an imported record.
+  final mirrorDays = <TuReaderWalletKey, String?>{};
+  for (final view in mirroredCu) {
+    if (view.record.sfi != 0x18 || (view.interpretedAmountFen ?? 0) >= 0) {
+      continue;
+    }
+    final raw = tuReaderHex(view.record.rawHex);
+    if (raw == null) continue;
+    mirrorDays.update(
+      (_tuWalletAid, 0x18, raw),
+      (_) => null,
+      ifAbsent: () => view.recordedDay,
+    );
+  }
+  final native = <(TuReaderWalletKey, String?, int)>[];
+  for (final (index, row) in records.indexed) {
+    final keys = row['walletRecordKeys'] as Set<TuReaderWalletKey>?;
+    if (keys == null) continue;
+    for (final key in keys) {
+      native.add((key, row['isoDate'] as String?, index));
+      if (mirrorDays.containsKey(key)) {
+        native.add(((_cuWalletAid, 0x18, key.$3), mirrorDays[key], index));
+      }
+    }
+  }
+  final matches = pairTuReaderWalletRows(native, history.importedRecords);
   final nativeKeys = annual == null
       ? const <TuReaderWalletKey>{}
-      : <TuReaderWalletKey>{
-          for (final row in records)
-            ...?(row['walletRecordKeys'] as Set<TuReaderWalletKey>?),
-        };
+      : {for (final (key, _, _) in native) key};
   for (final (sourceIndex, imported) in history.importedRecords.indexed) {
     if (tuReaderOriginals(imported).isEmpty) {
       if (history.isFieldRecord(sourceIndex)) {
@@ -3541,13 +3569,13 @@ void _appendImportedRecords(
       '0x1E 过程记录' when raw.length == 96 => 0x1e,
       _ => null,
     };
-    return sfi == null ? null : ('A000000632010105', sfi, raw);
+    return sfi == null ? null : (_tuWalletAid, sfi, raw);
   }
   if (system == 'cu' && raw.length == 46) {
     final label = RegExp(r'^CU 0x([0-9A-F]{2})(?: #\d+)?$')
         .firstMatch(info.sourceLabel);
     if (label != null) {
-      return ('A00000000386980701', int.parse(label[1]!, radix: 16), raw);
+      return (_cuWalletAid, int.parse(label[1]!, radix: 16), raw);
     }
   }
   return null;

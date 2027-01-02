@@ -16,8 +16,6 @@ Future<ArchiveHistoryResult> reimportArchiveFields(
 }) async {
   final db = AppDatabase(NativeDatabase.memory());
   final repository = CardRepository(db);
-  final documents = _MemoryDocuments();
-  final controller = ArchiveTransferController(repository, documents);
   const card = SavedCard(
     id: 'capture',
     cardFingerprint: 'synthetic-capture',
@@ -44,16 +42,33 @@ Future<ArchiveHistoryResult> reimportArchiveFields(
         ],
       ),
     ]);
+    return await reimportSavedArchiveFields(
+      repository,
+      card.id,
+      fields: fields,
+    );
+  } finally {
+    await db.close();
+  }
+}
+
+/// Export an already populated wallet, including its linked TU-Reader rows.
+Future<ArchiveHistoryResult> reimportSavedArchiveFields(
+  CardRepository repository,
+  String cardId, {
+  Set<ArchiveExportField> fields = ArchiveExportOptions.defaultFields,
+}) async {
+  final controller = ArchiveTransferController(repository, _MemoryDocuments());
+  try {
     await controller.export(options: ArchiveExportOptions(fields: fields));
     await controller.confirmImport((await controller.pickImport())!);
     final imported = (await repository.getAllCards()).singleWhere(
-      (item) => item.id != card.id,
+      (item) => item.id != cardId,
     );
     return await ArchiveHistory(repository).load(imported.id);
   } finally {
     controller.dispose();
     await controller.finishWrites();
-    await db.close();
   }
 }
 
