@@ -9,6 +9,10 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.FutureTask
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 internal class ArchiveDocumentTooLarge : IOException("文件合计不得大于 32 MiB，请分次操作。")
 
@@ -16,8 +20,39 @@ internal class ArchiveDocumentTooLarge : IOException("文件合计不得大于 3
 internal object ArchiveDocumentIo {
     const val MAX_BYTES = 32 * 1024 * 1024
 
-    fun displayName(query: () -> String?): String =
-        runCatching(query).getOrNull()?.takeIf(String::isNotBlank) ?: "所选文件（系统未提供文件名）"
+    private const val UNKNOWN_NAME = "所选文件（系统未提供文件名）"
+    // A provider can ignore interruption, even across Activity replacements.
+    // Share one worker process-wide. The single queue slot permits handoff as a
+    // completed worker returns to idle, not a backlog behind a blocked query.
+    private val names = ThreadPoolExecutor(
+        0, 1, 30, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(1),
+        { Thread(it, "TrafArch-archive-name").apply { isDaemon = true } },
+    )
+    @Volatile private var queryingName = false
+
+    /** Called on the document worker only after the transfer has succeeded. */
+    fun displayName(query: () -> String?): String {
+        if (queryingName || Thread.currentThread().isInterrupted) return UNKNOWN_NAME
+        val task = FutureTask<String?> {
+            queryingName = true
+            try {
+                query()
+            } finally {
+                queryingName = false
+            }
+        }
+        return try {
+            names.execute(task)
+            task.get(500, TimeUnit.MILLISECONDS)?.takeIf(String::isNotBlank) ?: UNKNOWN_NAME
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            UNKNOWN_NAME
+        } catch (_: Exception) {
+            UNKNOWN_NAME
+        } finally {
+            if (task.cancel(true)) names.remove(task)
+        }
+    }
 
     fun validateFileName(name: String) = validateName(name, "JSON")
 

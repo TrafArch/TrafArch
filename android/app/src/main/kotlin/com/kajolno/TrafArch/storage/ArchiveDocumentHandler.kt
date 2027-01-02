@@ -163,10 +163,14 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
         }
     }
 
-    private fun displayName(uri: Uri): String = ArchiveDocumentIo.displayName {
-        activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            val column = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (column >= 0 && it.moveToFirst()) it.getString(column) else null
+    private fun displayName(uri: Uri): String {
+        // A timed-out query must not retain the handler or its Activity.
+        val context = activity.applicationContext
+        return ArchiveDocumentIo.displayName {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                val column = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (column >= 0 && it.moveToFirst()) it.getString(column) else null
+            }
         }
     }
 

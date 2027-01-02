@@ -8,8 +8,12 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.io.OutputStream
 import java.nio.charset.CharacterCodingException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ArchiveDocumentIoTest {
@@ -21,6 +25,61 @@ class ArchiveDocumentIoTest {
         assertEquals(unknown, ArchiveDocumentIo.displayName { null })
         assertEquals(unknown, ArchiveDocumentIo.displayName { " \t " })
         assertEquals(unknown, ArchiveDocumentIo.displayName { throw IOException("unavailable") })
+    }
+
+    @Test fun blockedNameQueryCannotHoldTheDocumentWorkerOrQueueRetries() {
+        val documents = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val exited = CountDownLatch(1)
+        val unknown = "所选文件（系统未提供文件名）"
+        try {
+            val first = documents.submit<String> {
+                ArchiveDocumentIo.displayName {
+                    entered.countDown()
+                    // A provider may stay blocked even after cancellation.
+                    while (release.count > 0) {
+                        try {
+                            release.await()
+                        } catch (_: InterruptedException) {
+                            continue
+                        }
+                    }
+                    exited.countDown()
+                    "旧备份.json"
+                }
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            assertEquals(unknown, first.get(3, TimeUnit.SECONDS))
+            val retry = documents.submit {
+                repeat(8) {
+                    assertEquals(unknown, ArchiveDocumentIo.displayName { "不应并发查询.json" })
+                }
+            }
+            retry.get(2, TimeUnit.SECONDS)
+            assertEquals(1L, exited.count)
+        } finally {
+            release.countDown()
+            documents.shutdownNow()
+            assertTrue(exited.await(3, TimeUnit.SECONDS))
+        }
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        var next = ArchiveDocumentIo.displayName { "新备份.json" }
+        while (next == unknown && System.nanoTime() < deadline) {
+            Thread.yield()
+            next = ArchiveDocumentIo.displayName { "新备份.json" }
+        }
+        assertEquals("新备份.json", next)
+    }
+
+    @Test fun disposedWorkerSkipsMetadataAndPreservesItsInterrupt() {
+        try {
+            Thread.currentThread().interrupt()
+            assertEquals("所选文件（系统未提供文件名）", ArchiveDocumentIo.displayName { "迟到.json" })
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
     }
 
     @Test fun readsUtf8WithoutChangingLeadingZerosOrChinese() {
