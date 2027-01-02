@@ -92,7 +92,7 @@ void main() {
     _expectField('交易类别', '便利店');
     _expectField('交易时段', '夜间');
     _expectField('终端编号', pos);
-    expect(_sheetText('识别依据'), findsOneWidget);
+    expect(_sheetText('识别依据'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
@@ -165,6 +165,33 @@ void main() {
       await tester.pump();
     });
   }
+
+  testWidgets('外地 TU 在福州公交转地铁再转公交，按出闸滚动两次', (tester) async {
+    String cycle(String type, String industry, String clock, String balance) =>
+        '${type}1234567812345678${industry}90020031000000000000C8${balance}20240501${clock}003910${'00' * 14}';
+    await _readCard(
+      tester,
+      _TerminalReader(
+        _walletReplay(
+          cu: false,
+          terminals: [],
+          cycles: [
+            cycle('06', '02', '1100', '00002710'),
+            cycle('04', '01', '0930', '000027D8'),
+            cycle('06', '02', '0800', '000028A0'),
+          ],
+        ),
+      ),
+    );
+    await tester.tap(find.byValueKey('nav-trips'));
+    await tester.pumpAndSettle();
+    expect(find.text('换乘'), findsNWidgets(2));
+    expect(find.text('推测优惠'), findsNWidgets(2));
+    expect(find.textContaining('再减'), findsNothing);
+    expect(find.textContaining(RegExp(r'-¥\s*2\.00')), findsNWidgets(3));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
 
   testWidgets('苏州 CU 地铁转公交显示换乘及推测优惠，原金额不变', (tester) async {
     await _readCard(
@@ -439,6 +466,7 @@ Future<List<int>> Function(List<int>) _walletReplay({
   required List<String> terminals,
   String hour = '08',
   bool shanghai = false,
+  List<String> cycles = const [],
 }) {
   final aid = cu ? 'A00000000386980701' : 'A000000632010105';
   var selected = false;
@@ -476,6 +504,8 @@ Future<List<int>> Function(List<int>) _walletReplay({
             : '0000305000000000010103105060012345678900202401012029123100009000',
       0xB0 when !cu && slot & 0x1F == 0x16 => '${'00' * 55}9000',
       0xB0 when !cu && slot & 0x1F == 0x17 => '${'00' * 60}9000',
+      0xB2 when sfi == 0xF5 && slot == 1 && cycles.isNotEmpty =>
+        '${cycles.join()}9000',
       0xB2 when sfi == 0xC4 && slot >= 1 && slot <= terminals.length =>
         '000${4 - slot}000000000003E806${terminals[slot - 1]}'
             '20240501${hour}3${4 - slot}009000',

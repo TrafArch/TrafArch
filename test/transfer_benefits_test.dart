@@ -46,6 +46,81 @@ BenefitRide ride(
 
 BenefitFlags? flags(BenefitRide a, BenefitRide b) => analyzeBenefits([b, a])[b];
 void main() {
+  test('福州按公交交易、地铁出闸精确到秒，3 和 90 分钟均计入', () {
+    for (final cu in [false, true]) {
+      final city = cu ? '3500' : '3910';
+      BenefitRide bus(int minute) =>
+          ride(minute, city: city, cu: cu, issuer: '1000', cardType: null);
+      BenefitRide metro(
+        int minute, {
+        int seconds = 0,
+        int? boarding,
+        bool exit = true,
+      }) => ride(
+        minute,
+        city: city,
+        cu: cu,
+        issuer: '1000',
+        cardType: null,
+        scene: TransactionScene.metro,
+        boarding: boarding,
+        exit: exit,
+        seconds: seconds,
+      );
+      final a = bus(0);
+      expect(flags(a, metro(2, seconds: 59)), isNull);
+      expect(flags(a, metro(3, boarding: 1))?.discount, contains('福州'));
+      expect(flags(a, metro(90, boarding: 60))?.transfer, contains('福州'));
+      expect(flags(a, metro(90, seconds: 1, boarding: 60)), isNull);
+      expect(flags(a, metro(20, exit: false)), isNull);
+      expect(flags(metro(0), metro(10)), isNull);
+      expect(flags(metro(0), bus(90))?.discount, contains('福州'));
+      expect(flags(a, bus(3))?.discount, contains('福州'));
+      expect(flags(a, bus(91)), isNull);
+      expect(
+        flags(
+          a,
+          ride(
+            5,
+            cu: cu,
+            city: city,
+            issuer: '1000',
+            scene: TransactionScene.ferry,
+          ),
+        ),
+        isNull,
+      );
+    }
+  });
+  test('福州按每笔有效交易滚动，超时、过短或地铁转地铁也开启新窗口', () {
+    BenefitRide f(int minute, {bool metro = false}) => ride(
+      minute,
+      city: '3910',
+      scene: metro ? TransactionScene.metro : TransactionScene.bus,
+      exit: metro,
+    );
+    final series = [
+      f(0),
+      f(80, metro: true),
+      f(160),
+      f(161),
+      f(252, metro: true),
+      f(270, metro: true),
+      f(360),
+    ];
+    final result = analyzeBenefits(series.reversed.toList());
+    expect(result.keys, [series[1], series[2], series[6]]);
+    for (final item in result.values) {
+      expect(item.transfer, isNotNull);
+      expect(item.discount, isNotNull);
+    }
+    expect(flags(f(0), ride(10, city: '3910', batches: {'other'})), isNull);
+    expect(flags(f(0), ride(10, city: '3910', finished: false)), isNull);
+    expect(
+      flags(ride(0, city: '3500'), ride(10, city: '3500'))?.discount,
+      isNull,
+    );
+  });
   test('same scope and shared capture only; incomplete or overlapping rides cannot transfer', () {
     final first = ride(0);
     for (final next in [

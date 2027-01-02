@@ -1163,7 +1163,7 @@ extension _GalleryPages on _GalleryViewState {
     );
   }
 
-  Iterable<(String, String)> _benefitEvidence(GalleryRecord trip) sync* {
+  Iterable<String> _benefitLabels(GalleryRecord trip) sync* {
     for (final (key, label) in const [
       ('transferEvidence', '换乘'),
       ('discountEvidence', '推测优惠'),
@@ -1172,7 +1172,7 @@ extension _GalleryPages on _GalleryViewState {
     ]) {
       final value = trip[key];
       if (value is String && _recordedTripValue(value) != null) {
-        yield (label, value.trim());
+        yield label;
       }
     }
   }
@@ -1180,7 +1180,7 @@ extension _GalleryPages on _GalleryViewState {
   Widget? _benefitBadges(GalleryRecord trip) {
     final business = _isBusinessTicket(trip);
     final badges = [
-      for (final (label, _) in _benefitEvidence(trip))
+      for (final label in _benefitLabels(trip))
         if (business)
           _caption(label, color: _BusinessInk.gold)
         else

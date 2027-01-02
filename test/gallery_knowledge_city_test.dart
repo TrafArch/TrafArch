@@ -92,6 +92,30 @@ void main() {
     (widget) => widget is SvgPicture && widget.bytesLoader is SvgBytesLoader,
   );
 
+  testWidgets('福州城市页在线路之前展示换乘依据，按体系区分同码城市', (tester) async {
+    await openCity(
+      tester,
+      city(name: '福州市', code: '3910', lines: [line('1号线')]),
+    );
+    expect(find.text('换乘依据'), findsOneWidget);
+    expect(find.textContaining('3–90 分钟'), findsOneWidget);
+    expect(find.textContaining('公交、地铁刷卡均享 9 折'), findsOneWidget);
+    expect(find.textContaining('公交转地铁：地铁再减 1 元'), findsOneWidget);
+    expect(find.textContaining('地铁转公交、公交转公交：后程公交再减 0.5 元'), findsOneWidget);
+    expect(find.textContaining('地铁按出闸时间'), findsOneWidget);
+    expect(find.textContaining('重新计时'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('换乘依据')).dy,
+      lessThan(tester.getTopLeft(card(0)).dy),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('非福州 TU 城市不套用同码 CU 换乘规则', (tester) async {
+    await openCity(tester, city(code: '3500', lines: []));
+    expect(find.textContaining('地铁按出闸时间'), findsNothing);
+  });
+
   testWidgets('a line icon replaces the name and keeps the line accessible', (
     tester,
   ) async {

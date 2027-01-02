@@ -575,6 +575,16 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
           ],
         ),
       ),
+      if (cityTransferRule(city.system, city.code) case final rule?) ...[
+        _sectionTitle('换乘依据'),
+        _panel(
+          _leadingColumn([
+            _text(rule, role: GalleryTypography.body),
+            _gap(8),
+            _caption('仅用于行程推测，实际优惠以扣款为准。'),
+          ]),
+        ),
+      ],
       _sectionTitle(
         '线路',
         trailing: city.lineCount == null

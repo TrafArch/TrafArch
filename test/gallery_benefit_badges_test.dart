@@ -17,6 +17,7 @@ void main() {
       final trip = {
         ...controller.trips.first,
         'kind': kind,
+        'sceneEvidence': '测试交易识别说明',
         'transferEvidence': '两次乘车间隔 40 分钟',
         'discountEvidence': '符合本地换乘规则，非实扣凭证',
         'discountStartEvidence': '   ',
@@ -34,15 +35,20 @@ void main() {
       controller.showOverlay(GalleryOverlay.trip, trip: trip);
       await tester.pumpAndSettle();
       final surface = find.byValueKey('gallery-modal-surface');
+      for (final label in ['换乘', '推测优惠', '月累计']) {
+        expect(surface.descendant(find.text(label)), findsOneWidget);
+      }
       for (final label in [
-        '换乘',
-        '推测优惠',
+        '识别依据',
+        '换乘依据',
+        '推测优惠依据',
+        '月累计依据',
+        '测试交易识别说明',
         '两次乘车间隔 40 分钟',
         '符合本地换乘规则，非实扣凭证',
-        '月累计',
         '卡内累计次数达到门槛',
       ]) {
-        expect(surface.descendant(find.text(label)), findsOneWidget);
+        expect(surface.descendant(find.text(label)), findsNothing);
       }
       expect(tester.takeException(), isNull);
     });

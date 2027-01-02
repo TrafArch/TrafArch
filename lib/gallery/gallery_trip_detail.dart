@@ -78,8 +78,6 @@ extension _GalleryTripDetail on _GalleryViewState {
         if (kind == 'recharge' || kind == 'other')
           ('交易时间', _recordedTripValue(trip['time'])),
         if (trip['timePeriod'] case final String period) ('交易时段', period),
-        for (final (label, evidence) in _benefitEvidence(trip))
-          ('$label依据', evidence),
         if (trip['foreign'] == true && kind != 'bus' && kind != 'rail')
           ('用卡范围', '异地用卡'),
         (
@@ -105,8 +103,6 @@ extension _GalleryTripDetail on _GalleryViewState {
       // Keep terminal evidence selectable without expanding expert fields.
       SelectionArea(
         child: _tripDetailFields([
-          if (trip['sceneEvidence'] case final String evidence)
-            ('识别依据', evidence),
           if (visibleTerminals.isEmpty && expectsTerminal)
             ('终端编号', '未记录')
           else if (visibleTerminals.isNotEmpty && !attributeTerminals)

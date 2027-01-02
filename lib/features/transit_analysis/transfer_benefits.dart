@@ -115,6 +115,36 @@ int? _changzhouStart(String raw) {
 }
 
 const _minute = Duration.microsecondsPerMinute;
+const _fzMin = 3;
+const _fzMax = 90;
+const _fzTu = '3910';
+const _fzCu = '3500';
+
+/// City pages describe the app's inference, never an individual card's data.
+String? cityTransferRule(String system, String code) => switch ((
+  system.toUpperCase(),
+  code,
+)) {
+  ('TU', _fzTu) || ('CU', _fzCu) =>
+    '公交、地铁刷卡均享 9 折。两程间隔 $_fzMin–$_fzMax 分钟（含两端）时，后程先打 9 折，再享换乘优惠：\n'
+        '公交转地铁：地铁再减 1 元。\n'
+        '地铁转公交、公交转公交：后程公交再减 0.5 元。\n'
+        '公交按交易时间，地铁按出闸时间。每笔交易重新计时，地铁转地铁无额外减免。',
+  ('TU', '2900') || ('CU', '2000') => '本地卡两程须有可匹配的附加记录，至少一程为公交、无轨电车、有轨电车或 BRT。间隔不超过 120 分钟，后程为公交时须确认下车。部分交易也可单独按卡内优惠标记识别。',
+  ('TU', '3010') =>
+    '本地卡按卡内起算时间判断，90 分钟内换乘，不含地铁转地铁。公交或有轨电车符合扣款和卡型条件时可延长至 105 分钟，中途换乘不重新计时。',
+  ('TU', '5840') || ('CU', '5180') => '本地卡乘坐公交、地铁或有轨电车后，90 分钟内转公交，结合卡型和交易记录判断。',
+  ('TU', '3050') ||
+  ('CU', '2150') ||
+  ('TU', '3020') ||
+  ('CU', '2140') => '公交、地铁和有轨电车之间换乘，间隔不超过 90 分钟，不含地铁转地铁。还需核对卡片和线路条件。',
+  ('TU', '3140') => '本地普通卡在不同公交终端换乘，通常限 30 分钟，后程零元时放宽至 40 分钟。',
+  ('TU', '3120') => '本地普通卡在 90 分钟内换乘公交，后程零元结算时提示推测优惠。',
+  ('TU', '3040') => '按卡内过程记录的起算时间匹配同批次乘车记录，同一程的上车和下车不视为换乘。',
+  ('TU', '1121') => '按卡内过程记录中的优惠字段识别，不能仅凭两程间隔确认优惠。',
+  ('TU', '4510') => '本地普通卡公交交易按零元、0.60 元或 1.20 元的扣款特征推测优惠，不单凭时间判定。',
+  _ => null,
+};
 const _road = {1, 7, 8, 13};
 const _urban = {1, 2, 7};
 
@@ -129,6 +159,7 @@ class _Ride {
   late final String? line = r.line?.toUpperCase() ?? raw?.substring(20, 32);
   bool get local => r.city == r.issuer;
   bool get ordinaryTu => !r.isCu && r.cardType == 1;
+  bool get fuzhou => r.city == (r.isCu ? _fzCu : _fzTu);
   bool get finished => r.finished && (r.amountFen == null || r.amountFen! >= 0);
   late final int? start = r.city == '3040' && raw != null
       ? _changzhouStart(raw!)
@@ -173,6 +204,12 @@ class _Ride {
   String? _policy() {
     if (!finished) return null;
     final city = r.city;
+    if (fuzhou) {
+      return r.scene == TransactionScene.bus ||
+              r.scene == TransactionScene.metro && r.isExit
+          ? '福州'
+          : null;
+    }
     if (local &&
         city == (r.isCu ? '2000' : '2900') &&
         const {1, 2, 4, 7, 8, 13}.contains(code) &&
@@ -208,6 +245,15 @@ class _Ride {
     if (name == null || name != prev.policy) return null;
     var window = 90;
     switch (name) {
+      case '福州':
+        // Compare settlements, not the entry of a paired metro journey.
+        final elapsed = time - prev.time;
+        if (code == 2 && prev.code == 2 ||
+            elapsed < _fzMin * _minute ||
+            elapsed > _fzMax * _minute) {
+          return null;
+        }
+        return '福州 · ${prev.r.scene.label}转${r.scene.label}，公交交易或地铁出闸间隔 $_fzMin–$_fzMax 分钟';
       case '上海':
         if (!_road.contains(code) && !_road.contains(prev.code)) return null;
         if (code == 1 && !r.isExit) return null;
@@ -332,7 +378,9 @@ Map<BenefitRide, BenefitFlags> analyzeBenefits(List<BenefitRide> rides) {
           // Time spent on the second ride is not part of the transfer gap.
           final boarding = r.isExit ? cur.boarding : null;
           final startTime = boarding ?? cur.time;
-          if (last != null && startTime - last.time <= 90 * _minute) {
+          if (!cur.fuzhou &&
+              last != null &&
+              startTime - last.time <= 90 * _minute) {
             final seconds =
                 (startTime - last.time) ~/ Duration.microsecondsPerSecond;
             final interval = seconds < 60
@@ -349,6 +397,7 @@ Map<BenefitRide, BenefitFlags> analyzeBenefits(List<BenefitRide> rides) {
             }
           }
           if (eligible != null) discount ??= cur.crossDiscount(eligible);
+          if (cur.fuzhou && discount != null) transfer = discount;
           if (cur.start != null &&
               cur.start == origin &&
               cur.start! < cur.time &&
