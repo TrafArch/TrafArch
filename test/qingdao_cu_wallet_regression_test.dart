@@ -8,6 +8,7 @@ import 'package:transit_card_analyzer/features/transit_analysis/cu_transaction_a
 import 'package:transit_card_analyzer/features/trips/cu_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
@@ -195,6 +196,55 @@ void main() {
       expect(scan.applications.last.probed, isFalse);
     }
   });
+
+  for (final (command, source, prefix) in [
+    ('00B202C417', 'SFI 0x18 #2', _anotherDebit.substring(0, 44)),
+    ('00B202C417', 'SFI 0x18 #2', _anotherDebit),
+    ('00B203CC20', 'SFI 0x19 #3', '${'00' * 9}20261114164713${'00' * 16}'),
+  ]) {
+    test('CU $source 续帧断场只保留 ${prefix.length ~/ 2} 字节原文', () async {
+      final chip = _Chip(metroPair: true, interruptAt: '00C0000001');
+      final length = hexByte(prefix.length ~/ 2 - 6);
+      final first = fromHex('${prefix.substring(0, 12)}61$length');
+      final next = fromHex('${prefix.substring(12)}6101');
+      final scan = await LocalCardReader((apdu) async {
+        final response = await chip.call(apdu);
+        if (chip._selected != 'cu') return response;
+        if (chip.commands.last == command) return first;
+        if (chip.commands.last == '00C00000$length') return next;
+        return response;
+      }).scan();
+
+      final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+      final frames = (cu.readError as ApduTransportException).result.frames;
+      expect(frames.map((frame) => frame.response), [first, next, null]);
+      expect(frames.last.failure?.kind, TransportFailureKind.tagLost);
+      expect(chip.commands.last, '00C0000001');
+      expect(
+        scan.applications.singleWhere((a) => a.appId == 'tu').probed,
+        isFalse,
+      );
+
+      final card = scan.result!.parsedCard;
+      expect(card.info.balanceFen, 520);
+      final files = card.cityUnionFiles;
+      final rows = files.whereType<CityUnionWalletTransaction>();
+      expect(
+        rows.map((row) => row.interpretedAmountFen),
+        command == '00B203CC20' ? [-180, 0, 1000] : [-180],
+      );
+      expect(files.where((file) => file.sfi == 0x19), isEmpty);
+      for (final wallet in [cu, ApplicationEvidence.tryParse(cu.toJson())!]) {
+        expect(wallet.state, ApplicationProbeState.partial);
+        expect(wallet.recordCount, rows.length);
+        expect(wallet.transportFailure?.kind, TransportFailureKind.tagLost);
+        expect(
+          wallet.rawRecords,
+          contains((source: '$source（续帧中断）', rawHex: prefix)),
+        );
+      }
+    });
+  }
 
   test('Qingdao CU journey survives a later TU process disconnect', () async {
     final chip = _Chip(
