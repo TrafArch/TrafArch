@@ -11,8 +11,13 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.lang.ref.WeakReference
 import java.nio.charset.CharacterCodingException
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** System document picker owns file access; no broad storage permission is used. */
@@ -25,6 +30,12 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
 
     private val channel = MethodChannel(messenger, "transit_card_analyzer/archive_documents")
     private val io = Executors.newSingleThreadExecutor { Thread(it, "TrafArch-archive-documents") }
+    // Let one retry proceed even if a cancelled provider is still blocked.
+    // Never queue PNGs or hold up ordinary document transfers behind it.
+    private val shares = ThreadPoolExecutor(
+        0, 2, 30, TimeUnit.SECONDS, SynchronousQueue<Runnable>(),
+        { Thread(it, "TrafArch-image-share") },
+    )
     private var pending: Request? = null
     private var transferring = false
     private var disposed = false
@@ -33,7 +44,10 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
         io.execute { ImageShareProvider.prune(activity) }
         channel.setMethodCallHandler { call, rawResult ->
             val result = OnceResult(rawResult)
-            if (call.method !in setOf("openImport", "openJson", "saveJson", "savePng", "sharePng")) {
+            if (call.method == "cancelSharePng") {
+                val id = (call.arguments as? Map<*, *>)?.get("shareId") as? String
+                result.success(cancelShare(id))
+            } else if (call.method !in setOf("openImport", "openJson", "saveJson", "savePng", "sharePng")) {
                 result.notImplemented()
             } else if (disposed) {
                 result.success(null)
@@ -61,9 +75,11 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
                                 throw ArchiveDocumentTooLarge()
                             }
                             ArchiveDocumentIo.validatePngFileName(name)
-                            val request = Request(result, bytes)
-                            if (call.method == "sharePng") share(request, name, bytes)
-                            else launch(request, name, mime = "image/png")
+                            if (call.method == "sharePng") {
+                                share(Request(result), name, bytes, arguments["shareId"] as? String)
+                            } else {
+                                launch(Request(result, bytes), name, mime = "image/png")
+                            }
                         }
                         else -> launch(Request(result, binary = call.method == "openImport"), null)
                     }
@@ -79,23 +95,44 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
         }
     }
 
-    private fun share(request: Request, name: String, bytes: ByteArray) {
-        val share = PendingImageShare()
+    private fun cancelShare(id: String?): Boolean {
+        val request = pending ?: return false
+        if (request.imageShare?.cancelIfPending(id) != true) return false
+        finish(request)
+        request.result.success(null)
+        return true
+    }
+
+    private fun share(request: Request, name: String, bytes: ByteArray, id: String?) {
+        val share = PendingImageShare(id, bytes)
         request.imageShare = share
         pending = request
-        io.execute {
-            val chooser = runCatching { ImageShareProvider.chooser(activity, name, bytes, share) }
-            activity.runOnUiThread {
-                if (request.cancelled) return@runOnUiThread
-                finish(request)
-                try {
-                    val intent = chooser.getOrThrow()
-                    share.launch { activity.startActivity(intent) }
-                    request.result.success(null)
-                } catch (_: Exception) {
-                    request.result.error("IMAGE_SHARE_FAILED", "无法打开分享，请稍后重试", null)
-                }
+        val context = activity.applicationContext
+        val owner = WeakReference(this)
+        try {
+            shares.execute {
+                // The receiver form of runCatching would capture this handler.
+                val chooser = kotlin.runCatching { ImageShareProvider.chooser(context, name, share) }
+                owner.get()?.activity?.runOnUiThread {
+                    owner.get()?.openShare(share, chooser) ?: share.cancel()
+                } ?: share.cancel()
             }
+        } catch (error: RejectedExecutionException) {
+            openShare(share, Result.failure(error))
+        }
+    }
+
+    private fun openShare(share: PendingImageShare, chooser: Result<Intent>) {
+        val request = pending ?: return
+        if (request.imageShare !== share) return
+        finish(request)
+        try {
+            val intent = chooser.getOrThrow()
+            share.launch { activity.startActivity(intent) }
+            request.result.success(null)
+        } catch (_: Exception) {
+            share.cancel()
+            request.result.error("IMAGE_SHARE_FAILED", "无法打开分享，请稍后重试", null)
         }
     }
 
@@ -214,6 +251,7 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
         }
         pending = null
         transferring = false
+        shares.shutdownNow()
         io.shutdownNow()
     }
 

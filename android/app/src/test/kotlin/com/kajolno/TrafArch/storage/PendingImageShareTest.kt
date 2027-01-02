@@ -1,11 +1,13 @@
 package com.kajolno.TrafArch.storage
 
 import java.io.File
+import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
@@ -59,5 +61,53 @@ class PendingImageShareTest {
         share.cancel()
         assertEquals(1, launches)
         assertEquals("sent.png", file.readText())
+    }
+
+    @Test fun startingTheChooserAlreadyClaimsTheShareBeforeTheSystemCallReturns() {
+        val share = PendingImageShare("owner")
+        var launches = 0
+        share.launch {
+            launches++
+            assertFalse(share.cancelIfPending("owner"))
+            share.launch { launches++ }
+        }
+        assertEquals(1, launches)
+        assertFalse(share.cancelIfPending("owner"))
+    }
+
+    @Test fun exactCancellationReleasesQueuedBytesAndCannotClaimAnotherAttempt() {
+        val old = PendingImageShare("A", byteArrayOf(1))
+        val retry = PendingImageShare("B", byteArrayOf(2))
+        for (invalid in listOf(null, "", " ", "a", " A", "A ", "B")) {
+            assertFalse(old.cancelIfPending(invalid))
+        }
+        assertTrue(old.cancelIfPending("A"))
+        assertFalse(old.cancelIfPending("A"))
+        assertThrows(InterruptedIOException::class.java) { old.takeBytes() }
+        old.launch { fail("A late worker cannot open a cancelled chooser") }
+        assertFalse(retry.cancelIfPending("A"))
+        assertEquals(listOf<Byte>(2), retry.takeBytes().toList())
+        assertThrows(InterruptedIOException::class.java) { retry.takeBytes() }
+    }
+
+    @Test fun legacyAndBlankIdsCannotCancelAnyShare() {
+        for (id in listOf(null, "", "  ")) {
+            val share = PendingImageShare(id)
+            assertFalse(share.cancelIfPending(id))
+            assertFalse(share.cancelIfPending("x"))
+            var opened = false
+            share.launch { opened = true }
+            assertTrue(opened)
+        }
+    }
+
+    @Test fun returningAfterTheWorkerTookBytesStillDiscardsItsLateCopy() {
+        val share = PendingImageShare("old", byteArrayOf(1))
+        val bytes = share.takeBytes()
+        assertTrue(share.cancelIfPending("old"))
+        val file = folder.newFile("late.png").apply { writeBytes(bytes) }
+        share.prepared(file)
+        awaitRemoval(file)
+        share.launch { fail("Late delivery after close") }
     }
 }

@@ -18,15 +18,18 @@ class ImageShareProvider : FileProvider() {
         }
 
         fun chooser(context: Context, name: String, bytes: ByteArray): Intent =
-            chooser(context, name, bytes, null)
+            chooser(context, name, null) { bytes }
 
-        internal fun chooser(context: Context, name: String, bytes: ByteArray, share: PendingImageShare?): Intent {
+        internal fun chooser(context: Context, name: String, share: PendingImageShare): Intent =
+            chooser(context, name, share, share::takeBytes)
+
+        private fun chooser(context: Context, name: String, share: PendingImageShare?, bytes: () -> ByteArray): Intent {
             prune(context)
             val directory = File(context.cacheDir, "shared-images").apply { mkdirs() }
             // Never replace a file for which another app still has a URI grant.
             val file = File.createTempFile("card-", ".png", directory)
             try {
-                file.writeBytes(bytes)
+                file.writeBytes(bytes())
             } catch (error: Exception) {
                 file.delete()
                 throw error
@@ -42,7 +45,8 @@ class ImageShareProvider : FileProvider() {
                 }
                 return Intent.createChooser(send, "分享年度总结卡片")
             } catch (error: Exception) {
-                if (share == null) file.delete() else share.cancel()
+                // A tracked share stays cancellable until its UI reply.
+                if (share == null) file.delete()
                 throw error
             }
         }

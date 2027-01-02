@@ -844,6 +844,8 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
   Object? _artError;
   bool _artLoading = false;
   _CardExport? _exporting;
+  Completer<void>? _pendingShare;
+  late final GalleryController _owner;
   String? _nicknameError;
 
   GalleryController get _c =>
@@ -859,6 +861,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     );
     if (!widget.reduceMotion) _train.forward();
     final controller = _c;
+    _owner = controller..addListener(_checkShare);
     _nickname.text = controller.annualLetterNickname;
     _nicknameError = annualLetterNicknameError(_nickname.text);
     _nicknameFocus.addListener(() {
@@ -892,6 +895,8 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
 
   @override
   void dispose() {
+    _owner.removeListener(_checkShare);
+    _cancelShare();
     _train.dispose();
     _letterScroll.dispose();
     _cardScroll.dispose();
@@ -899,6 +904,24 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     _nicknameFocus.dispose();
     _art?.dispose();
     super.dispose();
+  }
+
+  void _checkShare() {
+    if (_owner.overlay != GalleryOverlay.annualLetter ||
+        !_owner.annualLetterCardMode ||
+        !identical(_owner.annualLetterSnapshot, widget.snapshot)) {
+      _cancelShare();
+    }
+  }
+
+  void _cancelShare() {
+    final request = _pendingShare;
+    if (request == null) return;
+    // The same sheet can immediately switch back to the card. The old
+    // encoder and document callback must not affect that new request.
+    _pendingShare = null;
+    _exporting = null;
+    request.complete();
   }
 
   Future<void> _ensureArt() async {
@@ -941,6 +964,8 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     if (_art == null || _exporting != null) return;
     final nickname = normalizeAnnualLetterNickname(_nickname.text);
     final night = _night;
+    final share = action == _CardExport.share ? Completer<void>() : null;
+    _pendingShare = share;
     setState(() => _exporting = action);
     var failure = '图片生成失败，请重试';
     try {
@@ -950,14 +975,20 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
         night: night,
         art: _art!,
       );
-      if (!mounted || !_c.annualLetterCardMode) return;
+      if (!mounted || share?.isCompleted == true || !_c.annualLetterCardMode) {
+        return;
+      }
       final store =
           _GalleryLiveScope.of(context)?.app.images ??
           const MethodChannelImageDocumentStore();
       final name = annualLetterFileName(widget.snapshot.year, night: night);
-      if (action == _CardExport.share) {
+      if (share != null) {
         failure = '无法打开分享，请稍后重试';
-        await store.sharePng(name, bytes);
+        if (store is CancellableImageDocumentStore) {
+          await store.sharePng(name, bytes, cancelled: share.future);
+        } else {
+          await store.sharePng(name, bytes);
+        }
         return;
       }
       failure = '保存失败，请重新选择位置';
@@ -969,13 +1000,16 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
         );
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || share?.isCompleted == true) return;
       context.findAncestorStateOfType<_GalleryViewState>()!._toast(
         failure,
         type: GalleryFeedbackType.error,
       );
     } finally {
-      if (mounted) setState(() => _exporting = null);
+      if (mounted && share?.isCompleted != true) {
+        _pendingShare = null;
+        setState(() => _exporting = null);
+      }
     }
   }
 

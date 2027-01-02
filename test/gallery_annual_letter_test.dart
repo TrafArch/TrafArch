@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -436,6 +438,102 @@ void main() {
     await tester.tapAndSettle(find.byTooltip('关闭'));
     expect(find.text('再读一次'), findsOneWidget);
     expect(find.text('年度足迹'), findsOneWidget);
+  });
+
+  for (final exit in ['返回来信', '关闭']) {
+    testWidgets('制卡分享仍在写入时$exit，只取消当前请求且可再次分享', (tester) async {
+      await openCard(tester, 'letter-cancel-$exit');
+      const channel = MethodChannel('transit_card_analyzer/archive_documents');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final pending = Completer<void>();
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'sharePng' && calls.length == 1) {
+          await pending.future;
+          throw PlatformException(code: 'IMAGE_SHARE_FAILED');
+        }
+        return null;
+      });
+      addTearDown(() {
+        if (!pending.isCompleted) pending.complete();
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      final share = find.byValueKey('annual-letter-share');
+      await tester.tapAndPump(share);
+      await tester.waitUntil(() => calls.isNotEmpty, '分享请求已交给后台');
+      expect(calls.single.method, 'sharePng');
+      await tester.tapAndSettle(find.byTooltip(exit));
+      expect(calls.map((e) => e.method), ['sharePng', 'cancelSharePng']);
+      final id = calls.first.arguments['shareId'];
+      expect(id, isA<String>().having((value) => value.isNotEmpty, '非空', true));
+      expect(calls.last.arguments, {'shareId': id});
+      if (exit == '关闭') {
+        await openSettledLetter(tester);
+      }
+      final make = find.byValueKey('annual-letter-make-card');
+      await tester.scrollGalleryTo(
+        make,
+        300,
+        within: find.byValueKey('annual-letter-scroll'),
+      );
+      await tester.tapAndSettle(make);
+      await tester.waitUntil(
+        () => tester.widget<FilledButton>(share).onPressed != null,
+        '重新制卡不等待旧请求',
+      );
+      await tester.tapAndPump(share);
+      await tester.waitUntil(() => calls.length == 3, '新分享可独立启动');
+      expect(calls.last.method, 'sharePng');
+      expect(calls.last.arguments['shareId'], isNot(id));
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('无法打开分享，请稍后重试'), findsNothing);
+      await tester.tapAndSettle(find.byTooltip('关闭'));
+      expect(calls, hasLength(3), reason: '已打开的分享不回收');
+    });
+  }
+
+  testWidgets('制卡编码中返回并立即重开，不弹出上次的分享', (tester) async {
+    await openCard(tester, 'letter-share-encode');
+    const channel = MethodChannel('transit_card_analyzer/archive_documents');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.tapAndSettle(find.byTooltip('返回来信'));
+    final button = find.byValueKey('annual-letter-make-card');
+    await tester.scrollGalleryTo(
+      button,
+      300,
+      within: find.byValueKey('annual-letter-scroll'),
+    );
+    final make = tester.widget<FilledButton>(button).onPressed!;
+    make();
+    await tester.pumpAndSettle();
+    final share = find.byValueKey('annual-letter-share');
+    final back = tester
+        .widget<IconButton>(
+          find.byWidgetPredicate((w) => w is IconButton && w.tooltip == '返回来信'),
+        )
+        .onPressed!;
+    tester.widget<FilledButton>(share).onPressed!();
+    back();
+    make();
+    await tester.pumpAndSettle();
+    await tester.waitUntil(
+      () => tester.widget<FilledButton>(share).onPressed != null,
+      '新卡片可以分享',
+    );
+    await tester.tapAndPump(share);
+    await tester.waitUntil(
+      () => tester.widget<FilledButton>(share).onPressed != null,
+      '新卡片分享完成',
+    );
+    expect(calls.map((e) => e.method), ['sharePng']);
   });
 
   testWidgets('没有对应信稿的年份不显示来信入口', (tester) async {
