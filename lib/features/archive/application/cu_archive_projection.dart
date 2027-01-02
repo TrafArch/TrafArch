@@ -91,26 +91,33 @@ class CuArchiveProjection {
       );
       (groups[key] ??= []).add(view);
     }
-    final repeated = <CuTransactionView>{};
-    for (final views in groups.values) {
-      if (views.length == 1) continue;
+    int mostInOneRead(Iterable<CuTransactionView> views) {
       final counts = <String, int>{};
-      var keep = 0;
+      var maximum = 0;
       for (final view in views) {
         for (final source in sources[view]!) {
           final count = (counts[source.batchId] ?? 0) + 1;
           counts[source.batchId] = count;
-          if (count > keep) keep = count;
+          if (count > maximum) maximum = count;
         }
       }
-      // An already mirrored debit has a paying TU wallet. Prefer a resolved
-      // station among the other observations without changing their evidence.
+      return maximum;
+    }
+
+    final repeated = <CuTransactionView>{};
+    for (final views in groups.values) {
+      if (views.length == 1) continue;
+      // Two readings of one TU mirror can carry different locations.
+      // Only mirrors seen together can cover multiple CU wallet slots.
+      final mirrors = views.where(mirrored.contains);
+      final covered = mirrored.isEmpty ? 0 : mostInOneRead(mirrors);
+      repeated.addAll(mirrors.skip(covered));
+      final independent = views.where((view) => !mirrored.contains(view));
       final preferred = <CuTransactionView>{
-        ...views.where(mirrored.contains),
-        ...views.where((view) => view.location.value != null),
-        ...views,
+        ...independent.where((view) => view.location.value != null),
+        ...independent,
       };
-      repeated.addAll(preferred.skip(keep));
+      repeated.addAll(preferred.skip(mostInOneRead(views) - covered));
     }
     return repeated;
   }

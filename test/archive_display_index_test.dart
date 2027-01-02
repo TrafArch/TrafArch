@@ -218,6 +218,7 @@ void main() {
     ).encode();
     await expectReplayedAfterUpgrade(snapshot, 13);
     await expectReplayedAfterUpgrade(snapshot, 15);
+    await expectReplayedAfterUpgrade(snapshot, 19);
   });
 
   test('含 TU 过程记录的旧详情重建前重新核对扣款日', () async {

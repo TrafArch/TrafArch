@@ -329,6 +329,45 @@ void main() {
     });
   }
 
+  for (final (older, latest, tuSlots, count) in [
+    ([false, false], [true], 1, 2),
+    ([true], [false, false], 1, 2),
+    ([false], [true, true], 1, 2),
+    ([true, true], [false], 1, 2),
+    ([false, false], [true, true], 1, 2),
+    ([false, false, false], [true], 1, 3),
+    ([false, false, false], [true, true, true], 2, 3),
+    ([false], [true], 1, 1),
+    ([true], [false], 1, 1),
+  ]) {
+    test('TU 镜像补站名保留同批独立 CU 扣款，TU $tuSlots 槽，$older → $latest', () async {
+      final doc = _cuWallet(
+        older,
+        latest,
+        tuReads: 2,
+        tuSlots: tuSlots,
+        linkReader: false,
+      );
+      final (_, repo) = memoryArchive();
+      await repo.importDocuments([doc]);
+      final history = await ArchiveHistory(repo).load(doc.card.id);
+      expect(history.importedRecords, isEmpty);
+      final spending = projectGalleryArchiveSpending(history);
+      final fields = await reimportSavedArchiveFields(repo, doc.card.id);
+      final reimported = projectGalleryArchiveSpending(fields);
+      expect([spending.total, reimported.total], [count * 400, count * 400]);
+      expect(spending.entries, hasLength(count));
+      expect(reimported.entries, hasLength(count));
+      final cu = fields.importedRecords.where((r) => r['source'] == 'CU 0x18');
+      expect(cu, hasLength(older.length + latest.length));
+      expect(cu.map((r) => r['amount_raw']), everyElement('400'));
+      expect(
+        cu.where((r) => r['amount'] == '-4.00'),
+        hasLength(count - tuSlots),
+      );
+    });
+  }
+
   for (final (name, older, latest, tuReads, total, rides) in [
     ('离线后补站名', [false], [true], 0, 400, 1),
     ('已匹配后离线', [true], [false], 0, 400, 1),
@@ -337,8 +376,10 @@ void main() {
     ('同批两种地点证据', [true, false], [true], 0, 1200, 2),
     ('两批均有 TU 镜像', [false], [true], 2, 400, 1),
     ('仅首批有 TU 镜像', [false], [true], 1, 400, 1),
+    ('TU 镜像补站名前有独立 CU 槽位', [false, false], [true], 2, 1200, 2),
+    ('TU 镜像补站名后有独立 CU 槽位', [false], [true, true], 2, 1200, 2),
   ]) {
-    final doc = _linkedCuWallet(older, latest, tuReads: tuReads);
+    final doc = _cuWallet(older, latest, tuReads: tuReads);
     test('CU 补站名关联行旅录的字段导回和已保存条数，$name', () async {
       final (_, repo) = memoryArchive();
       await repo.importDocuments([doc]);
@@ -408,10 +449,18 @@ void main() {
         // Both physical slots remain eligible. Neither uniquely identifies
         // the imported debit, which must retain its own source and amount.
         expect(reader['mergedTuReaderIndexes'], isNull);
-        expect(
-          ledger,
-          hasLength(projectCuArchive(history).transactions.length + 1),
-        );
+        if (tuReads == 0) {
+          expect(
+            ledger,
+            hasLength(projectCuArchive(history).transactions.length + 1),
+          );
+        } else {
+          expect(ledger, hasLength(3));
+          expect(
+            ledger.map((row) => row['source']),
+            containsAll(['0x18 交易明细', startsWith('CU 0x18'), tuReaderLabel]),
+          );
+        }
       } else {
         expect(reader['mergedTuReaderIndexes'], [0]);
         expect(ledger, hasLength(tuReads == 2 ? 1 : 2));
@@ -498,10 +547,12 @@ void main() {
 const _cuFare = '000E001FA4000001900651801001020320261024230404';
 const _cuAid = 'A00000000386980701';
 
-CardArchiveDocument _linkedCuWallet(
+CardArchiveDocument _cuWallet(
   List<bool> older,
   List<bool> latest, {
   required int tuReads,
+  int tuSlots = 1,
+  bool linkReader = true,
 }) {
   String snapshot(List<bool> matches, int batch) {
     final cu = [
@@ -536,17 +587,18 @@ CardArchiveDocument _linkedCuWallet(
       ),
       trips: [
         if (batch < tuReads)
-          TransitTrip(
-            time: DateTime(2026, 10, 24, 23, 4, 4),
-            amountFen: 400,
-            overdraftLimitFen: 8100,
-            isConsume: true,
-            typeName: '消费',
-            sequence: 14,
-            terminalId: '518010010203',
-            appTypeName: '公共汽电车',
-            rawHex: _cuFare,
-          ),
+          for (var i = 0; i < tuSlots; i++)
+            TransitTrip(
+              time: DateTime(2026, 10, 24, 23, 4, 4),
+              amountFen: 400,
+              overdraftLimitFen: 8100,
+              isConsume: true,
+              typeName: '消费',
+              sequence: 14,
+              terminalId: '518010010203',
+              appTypeName: '公共汽电车',
+              rawHex: _cuFare,
+            ),
       ],
       extensions: {'cuProjection': captureCuProjection(cu)},
     ).encode();
@@ -574,6 +626,7 @@ CardArchiveDocument _linkedCuWallet(
         ),
     ],
   );
+  if (!linkReader) return doc;
   final reader = TuReaderCard(
     'reader',
     '公交测试卡',
