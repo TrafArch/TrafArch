@@ -129,10 +129,12 @@ import '../shared/domain/archive_conflict_policy.dart';
 import '../shared/domain/tft_balance_source.dart';
 import 'annual_letter.dart';
 import 'annual_letter_export.dart';
+import 'gallery_appearance.dart';
 import 'gallery_controller.dart';
 import 'gallery_balance_presentation.dart';
 import 'gallery_chart_palette.dart';
 import 'gallery_color_engine.dart';
+import 'gallery_color_space.dart';
 import 'gallery_contributors.dart';
 import 'gallery_data.dart';
 import 'gallery_theme.dart';
@@ -152,6 +154,8 @@ import 'gallery_system_gesture.dart';
 import 'gallery_archive_spending.dart';
 
 part 'gallery_components.dart';
+part 'gallery_surfaces.dart';
+part 'gallery_appearance_settings.dart';
 part 'gallery_amusement_card.dart';
 part 'gallery_pages.dart';
 part 'gallery_rail_line_badge.dart';
@@ -565,7 +569,10 @@ class _GalleryAppState extends State<GalleryApp> {
                         ),
                       ),
                     ),
-                child: child!,
+                child: _AppearanceScope(
+                  notifier: _preferences.appearance,
+                  child: child!,
+                ),
               ),
               home: updates != null && claimStartupUpdate != null
                   ? UpdatePrompt(
@@ -793,6 +800,8 @@ class _GalleryViewState extends State<_GalleryView>
   String? _openingLink;
   String? _linkError;
   bool _pickingFaceImage = false;
+  bool _pickingBackground = false;
+  String? _backgroundImageError;
   String? _draftFace;
   bool _invalidFaceColor = false;
   int _paletteRevision = 0;
@@ -1145,11 +1154,7 @@ class _GalleryViewState extends State<_GalleryView>
               },
             ),
           },
-          child: Scaffold(
-            backgroundColor: _entry.overlay != null
-                ? Colors.transparent
-                : t.canvas,
-            resizeToAvoidBottomInset: true,
+          child: _GalleryPageScaffold(
             body: SafeArea(
               top: !_edgeHeader,
               left: !_isMain,

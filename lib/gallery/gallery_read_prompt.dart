@@ -503,25 +503,27 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
         const SizedBox(height: 18),
         Semantics(
           liveRegion: true,
-          child: Column(
-            key: ValueKey(title),
-            children: [
-              Text(
-                title,
-                textAlign: TextAlign.center,
-                style: GalleryTypography.section.copyWith(color: t.text),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                subtitle,
-                textAlign: TextAlign.center,
-                style: GalleryTypography.label.copyWith(
-                  color: widget.failed ? t.warn : t.muted,
-                  fontWeight: FontWeight.w400,
-                  height: 22 / 13,
+          child: _CanvasLabel(
+            Column(
+              key: ValueKey(title),
+              children: [
+                Text(
+                  title,
+                  textAlign: TextAlign.center,
+                  style: GalleryTypography.section.copyWith(color: t.text),
                 ),
-              ),
-            ],
+                const SizedBox(height: 10),
+                Text(
+                  subtitle,
+                  textAlign: TextAlign.center,
+                  style: GalleryTypography.label.copyWith(
+                    color: widget.failed ? t.warn : t.muted,
+                    fontWeight: FontWeight.w400,
+                    height: 22 / 13,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ],

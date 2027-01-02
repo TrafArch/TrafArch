@@ -1172,7 +1172,12 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
 
   @override
   Widget build(BuildContext context) {
-    final background = Theme.of(context).scaffoldBackgroundColor;
+    // A custom photo belongs to the fixed page canvas, beneath both tab
+    // layers. Painting the theme color here would cover it below the header.
+    final appearance = _AppearanceScope.of(context);
+    final background = appearance.background != null && appearance.opacity > 0
+        ? Colors.transparent
+        : Theme.of(context).scaffoldBackgroundColor;
     // Only translation and opacity change on animation ticks.
     final layers = [
       for (final item in _slots.entries)

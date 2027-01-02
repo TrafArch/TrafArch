@@ -165,7 +165,7 @@ extension _GalleryComponents on _GalleryViewState {
       borderRadius: BorderRadius.circular(radius),
       boxShadow: t.shadows(GalleryElevation.card),
     ),
-    child: Material(
+    child: _GallerySurface(
       color: color ?? t.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(radius),
@@ -554,8 +554,8 @@ extension _GalleryComponents on _GalleryViewState {
       runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        _text(title, role: GalleryTypography.section),
-        if (trailing != null) _caption(trailing),
+        _CanvasLabel(_text(title, role: GalleryTypography.section)),
+        if (trailing != null) _CanvasLabel(_caption(trailing)),
       ],
     ),
   );
@@ -593,20 +593,22 @@ extension _GalleryComponents on _GalleryViewState {
     Widget? action,
   }) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 16),
-    child: Column(
-      children: [
-        Icon(icon, size: 40, color: t.onTone),
-        _gap(16),
-        _text(
-          title,
-          role: GalleryTypography.card,
-          weight: FontWeight.w600,
-          align: TextAlign.center,
-        ),
-        _gap(8),
-        _mutedLabel(subtitle, align: TextAlign.center),
-        if (action != null) ...[_gap(18), action],
-      ],
+    child: _CanvasLabel(
+      Column(
+        children: [
+          Icon(icon, size: 40, color: t.onTone),
+          _gap(16),
+          _text(
+            title,
+            role: GalleryTypography.card,
+            weight: FontWeight.w600,
+            align: TextAlign.center,
+          ),
+          _gap(8),
+          _mutedLabel(subtitle, align: TextAlign.center),
+          if (action != null) ...[_gap(18), action],
+        ],
+      ),
     ),
   );
 
@@ -1023,7 +1025,12 @@ extension _GalleryComponents on _GalleryViewState {
     builder: _buildNavigation,
   );
 
-  Widget _buildNavigation(double minimumItemWidth) {
+  Widget _buildNavigation(double minimumItemWidth) => Builder(
+    builder: (context) =>
+        _navigationBar(minimumItemWidth, _SurfaceFinish.enabled(context)),
+  );
+
+  Widget _navigationBar(double minimumItemWidth, bool material) {
     const pages = GalleryController.visibleMainPages;
     const names = _galleryDestinationLabels;
     const icons = _galleryDestinationIcons;
@@ -1051,9 +1058,13 @@ extension _GalleryComponents on _GalleryViewState {
       height: layout.contentHeight,
       padding: c.docked ? const EdgeInsets.fromLTRB(8, 4, 8, 0) : null,
       decoration: c.docked
-          ? BoxDecoration(color: t.dockedNavigationSurface)
+          ? BoxDecoration(
+              color: material ? Colors.transparent : t.dockedNavigationSurface,
+            )
           : ShapeDecoration(
-              color: t.surface.withValues(alpha: .78),
+              color: material
+                  ? Colors.transparent
+                  : t.surface.withValues(alpha: .78),
               shape: floatingShape,
             ),
       child: LayoutBuilder(
@@ -1093,10 +1104,20 @@ extension _GalleryComponents on _GalleryViewState {
         },
       ),
     );
+    Widget finished(Widget content) => Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Positioned.fill(
+          child: ClipRect(child: _SurfaceFinish(t.surface, grouped: false)),
+        ),
+        content,
+      ],
+    );
+
     if (c.docked) {
-      return ColoredBox(
+      final docked = ColoredBox(
         key: const ValueKey('gallery-docked-bar'),
-        color: t.dockedNavigationSurface,
+        color: material ? Colors.transparent : t.dockedNavigationSurface,
         child: Padding(
           padding: EdgeInsets.only(bottom: layout.bottomSpace),
           child: SafeArea(
@@ -1106,6 +1127,7 @@ extension _GalleryComponents on _GalleryViewState {
           ),
         ),
       );
+      return material ? finished(docked) : docked;
     }
     return Padding(
       padding: EdgeInsets.only(
@@ -1126,10 +1148,12 @@ extension _GalleryComponents on _GalleryViewState {
                 : ShapeDecoration(shape: floatingShape.copyWith(side: border)),
             child: ClipRSuperellipse(
               borderRadius: floatingRadius,
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                child: bar,
-              ),
+              child: material
+                  ? finished(bar)
+                  : BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                      child: bar,
+                    ),
             ),
           ),
         ),

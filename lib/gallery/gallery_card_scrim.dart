@@ -47,7 +47,7 @@ extension _GalleryFacePreparation on _GalleryViewState {
     top: 0,
     child: ValueListenableBuilder(
       valueListenable: slot,
-      builder: (_, card, _) {
+      builder: (context, card, _) {
         if (card == null) return const SizedBox.shrink();
         return Offstage(
           child: ExcludeFocus(
@@ -62,6 +62,7 @@ extension _GalleryFacePreparation on _GalleryViewState {
                       card,
                       (ink) => slot.wallet
                           ? _walletSurfaceContent(
+                              context,
                               card,
                               ink,
                               'wallet',

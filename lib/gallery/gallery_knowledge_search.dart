@@ -614,7 +614,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
         codeTarget != null &&
         line.codes.contains(codeTarget);
     final stationsKnown = city.hasStationData;
-    final card = Material(
+    final card = _GallerySurface(
       color: t.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),

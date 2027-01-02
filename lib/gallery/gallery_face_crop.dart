@@ -409,8 +409,8 @@ extension _GalleryFaceCropper on _GalleryViewState {
                           ),
                           boxShadow: t.shadows(GalleryElevation.modal),
                         ),
-                        child: Material(
-                          key: const ValueKey('gallery-face-surface'),
+                        child: _GallerySurface(
+                          surfaceKey: const ValueKey('gallery-face-surface'),
                           color: t.raised,
                           shape: RoundedRectangleBorder(
                             side: BorderSide(color: t.line),
@@ -705,11 +705,15 @@ extension _GalleryFaceCropper on _GalleryViewState {
     VoidCallback? onTap,
   }) => _withFaceInk(
     card,
-    (ink) => _walletSurfaceContent(card, ink, id, trailing, onTap),
+    (ink) => Builder(
+      builder: (context) =>
+          _walletSurfaceContent(context, card, ink, id, trailing, onTap),
+    ),
     wallet: true,
   );
 
   Widget _walletSurfaceContent(
+    BuildContext context,
     GalleryCard card,
     _FaceInk? ink,
     String id,
@@ -719,12 +723,18 @@ extension _GalleryFaceCropper on _GalleryViewState {
     final art = _AicBrand.artwork(card);
     final solid = ink?.solid;
     final color = solid?.start ?? t.cardSurface;
+    final material =
+        art == null && card.image == null && _SurfaceFinish.enabled(context);
     return Container(
       key: ValueKey('$id-card-${card.id}'),
       clipBehavior: Clip.antiAlias,
       decoration: card.image == null
           ? BoxDecoration(
-              color: art == null ? color : Color(art.start),
+              color: material
+                  ? Colors.transparent
+                  : art == null
+                  ? color
+                  : Color(art.start),
               borderRadius: BorderRadius.circular(24),
               border: Border.all(
                 color:
@@ -737,6 +747,16 @@ extension _GalleryFaceCropper on _GalleryViewState {
           : _faceDecoration(card, radius: 24, border: false),
       child: Stack(
         children: [
+          if (material)
+            Positioned.fill(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(23),
+                child: _SurfaceFinish(
+                  color,
+                  foreground: solid?.secondaryForeground,
+                ),
+              ),
+            ),
           if (art != null)
             Positioned.fill(
               child: CustomPaint(

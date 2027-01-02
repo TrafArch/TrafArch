@@ -85,7 +85,9 @@ Gallery 运行时样式由 GalleryPalette／GalleryTokens、GalleryTypography �
 
 Gallery 预测性返回使用 Flutter 公开的手势生命周期与自定义 PageRoute／PopupRoute：子页面水平跟手，抽屉向下跟手，取消恢复当前路由，提交从当前进度完成并仅返回一次。根导航器上的居中弹窗同样跟手预览，取消回到原位，提交只关闭该弹窗。不可关闭的根弹窗只拦住手势。手势取消不取消二维码获取，真正返回时才取消；获取在手势中完成或场景重置时使旧手势失效。系统减少动画、关闭选项或不支持时保留普通返回，根主页面退出仍由系统处理。
 
-`InternalPreviewApp` 通过既有 `SettingsStore` 注入 `GalleryPreferences` 的读写回调，新增 `gallery_predictive_back_enabled` 文本键（默认开启），不创建数据库。偏好跨新版会话及应用重启保留，读写失败在设置中显示重试入口，串行保存及修订标识防止迟到结果覆盖新选择。Gallery 不直接访问文件；其余新版样例状态仍不持久化。底栏文字、图标使用统一显式颜色动画与固定字重，无投影或触摸状态描边，键盘焦点单独绘制。
+`TrafArchApp` 和 `InternalPreviewApp` 通过 `SettingsStore` 注入 `GalleryPreferences`。预测性返回使用 `gallery_predictive_back_enabled` 文本键，默认开启。侧栏速览与外观分别使用 `gallery_sidebar_glance` 和 `gallery_appearance`。偏好按顺序写入，保存现场和更新交接前等待最后一次选择，失败可在设置中重试。底栏文字、图标使用统一显式颜色动画与固定字重，无投影或触摸状态描边，键盘焦点单独绘制。
+
+`GalleryAppearancePreferences` 在设置中只记录组件材质、背景图透明度和是否启用图片。背景和卡面共用系统相册入口，读取后释放私有临时副本。背景图重新编码后单独保存为应用支持目录中的 `gallery_background.png`，先写暂存文件，完成后改名。透明度拖动只刷新预览，释放滑块或交接时提交数值。卡面按卡片 ID 单独保存，自定义颜色沿用 `.face` 样式字段并兼容旧渐变标识。两类图片和颜色均不写入卡片档案或导出的乘车记录。
 
 Gallery 周统计在独立展示模型中按固定演示周汇总，使用样例的明确币种及最小货币单位；只统计有明确日期的对应币种扣款。人民币／港币保留两位小数，日元使用整数；未知币种保留不可用，不从真实卡号、地区或当前时间推断。
 

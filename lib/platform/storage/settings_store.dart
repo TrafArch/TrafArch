@@ -13,6 +13,9 @@ abstract final class SettingsKeys {
   /// Sidebar glance order and amount privacy.
   static const gallerySidebarGlance = 'gallery_sidebar_glance';
 
+  /// 组件材质、背景透明度和本机背景图开关，不包含图片及来源路径。
+  static const galleryAppearance = 'gallery_appearance';
+
   /// 列表手动排序，按档案 ID 保存。
   static const galleryWalletOrder = 'gallery_wallet_order';
 

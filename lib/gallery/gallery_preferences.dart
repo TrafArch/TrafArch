@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../platform/storage/settings_store.dart'
     show SettingsKeys, SettingsStore;
+import 'gallery_appearance.dart';
 import 'gallery_data.dart';
 
 /// App-private persistence for a card's image and both crop regions.
@@ -412,11 +413,14 @@ class GalleryPreferences extends ChangeNotifier {
     this.writeEnabled,
     this.readGlance,
     this.writeGlance,
+    SettingsStore? appearanceStore,
     GalleryFaceStore? faceStore,
-  }) : faceStore = faceStore ?? FileGalleryFaceStore();
+  }) : appearance = GalleryAppearancePreferences(appearanceStore),
+       faceStore = faceStore ?? FileGalleryFaceStore();
 
   factory GalleryPreferences.fromStore(SettingsStore store) =>
       GalleryPreferences(
+        appearanceStore: store,
         readEnabled: () async =>
             await store.read(SettingsKeys.galleryPredictiveBackEnabled) !=
             'false',
@@ -431,6 +435,7 @@ class GalleryPreferences extends ChangeNotifier {
   final Future<void> Function(bool)? writeEnabled;
   final Future<String?> Function()? readGlance;
   final Future<void> Function(String)? writeGlance;
+  final GalleryAppearancePreferences appearance;
   GalleryGlanceConfig _glance = const GalleryGlanceConfig.defaults();
   GalleryGlanceConfig get glance => _glance;
   bool glanceLoading = false;
@@ -465,24 +470,31 @@ class GalleryPreferences extends ChangeNotifier {
   Future<void>? _writes;
 
   bool get _backWriteFailed => error != null && !_readFailed;
-  bool get hasUnsavedPreferences => _backWriteFailed || _glanceWriteFailed;
+  bool get hasUnsavedPreferences =>
+      _backWriteFailed || _glanceWriteFailed || appearance.writeFailed;
 
   Future<void> retryUnsavedPreferences() => Future.wait([
     if (_backWriteFailed) setEnabled(enabled),
     if (_glanceWriteFailed) setGlance(_glance),
+    if (appearance.writeFailed) appearance.save(),
   ]);
 
   Future<void> load() async {
-    await Future.wait([_loadEnabled(), _loadGlance()]);
+    await Future.wait([_loadEnabled(), _loadGlance(), appearance.load()]);
   }
 
-  /// Both preferences can change again while an earlier write is in flight.
+  /// Preferences can change again while an earlier write is in flight.
   Future<void> finishPreferenceWrites() async {
     while (true) {
       final back = _writes;
       final glance = _glanceWrites;
-      await Future.wait<void>([?back, glance]);
-      if (identical(back, _writes) && identical(glance, _glanceWrites)) return;
+      final style = appearance.finishWrites();
+      await Future.wait<void>([?back, glance, style]);
+      if (identical(back, _writes) &&
+          identical(glance, _glanceWrites) &&
+          identical(style, appearance.finishWrites())) {
+        return;
+      }
     }
   }
 
@@ -821,6 +833,7 @@ class GalleryPreferences extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    appearance.dispose();
     _faceReads.clear();
     _cachedFaces.clear();
     super.dispose();

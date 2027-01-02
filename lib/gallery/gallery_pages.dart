@@ -118,31 +118,33 @@ extension _GalleryPages on _GalleryViewState {
       ],
       if (showResult) ...[
         _gap(10),
-        Row(
-          children: [
-            Icon(
-              partial
-                  ? Icons.warning_amber_rounded
-                  : Icons.check_circle_outline,
-              size: 16,
-              color: partial ? t.warn : t.ok,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Semantics(
-                liveRegion: true,
-                child: _caption(
-                  live == null
-                      ? '今天 09:41 读取成功'
-                      : partial
-                      ? '${card.when} 部分读取'
-                      : '${card.when} 读取完成',
-                  color: partial ? t.warn : t.onTone,
+        _CanvasLabel(
+          Row(
+            children: [
+              Icon(
+                partial
+                    ? Icons.warning_amber_rounded
+                    : Icons.check_circle_outline,
+                size: 16,
+                color: partial ? t.warn : t.ok,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Semantics(
+                  liveRegion: true,
+                  child: _caption(
+                    live == null
+                        ? '今天 09:41 读取成功'
+                        : partial
+                        ? '${card.when} 部分读取'
+                        : '${card.when} 读取完成',
+                    color: partial ? t.warn : t.onTone,
+                  ),
                 ),
               ),
-            ),
-            _chip(saveBadge),
-          ],
+              _chip(saveBadge),
+            ],
+          ),
         ),
       ],
       _gap(
@@ -278,7 +280,9 @@ extension _GalleryPages on _GalleryViewState {
                 padding: EdgeInsets.zero,
                 foregroundColor: t.onTone,
               ),
-              child: const Text('查看全部行程  ›', style: GalleryTypography.caption),
+              child: const _CanvasLabel(
+                Text('查看全部行程  ›', style: GalleryTypography.caption),
+              ),
             ),
           ]),
         ),
@@ -515,15 +519,10 @@ extension _GalleryPages on _GalleryViewState {
           Positioned.fill(
             top: first ? 0 : -_TripGroupClip.outset,
             bottom: last ? 0 : -_TripGroupClip.outset,
-            child: DecoratedBox(
-              decoration: ShapeDecoration(
-                color: t.surface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(24),
-                  side: BorderSide(color: t.line),
-                ),
-                shadows: t.shadows(GalleryElevation.card),
-              ),
+            child: _panel(
+              const SizedBox.expand(),
+              padding: EdgeInsets.zero,
+              radius: 24,
             ),
           ),
           Material(
@@ -588,7 +587,10 @@ extension _GalleryPages on _GalleryViewState {
     padding: const EdgeInsets.fromLTRB(2, 18, 2, 10),
     child: Semantics(
       header: true,
-      child: _text(label, role: GalleryJourneyTypography.date),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: _CanvasLabel(_text(label, role: GalleryJourneyTypography.date)),
+      ),
     ),
   );
 
@@ -2074,6 +2076,8 @@ extension _GalleryPages on _GalleryViewState {
           padding: EdgeInsets.zero,
         ),
       ),
+      _gap(12),
+      _panel(_appearanceSettings()),
       _sectionTitle('隐私'),
       _panel(const FirebaseAnalyticsTile(), padding: EdgeInsets.zero),
       _sectionTitle('日志'),
@@ -2209,7 +2213,11 @@ extension _GalleryPages on _GalleryViewState {
         ]),
       ),
       _gap(24),
-      _caption(AppInfo.copyright, align: TextAlign.center),
+      Center(
+        child: _CanvasLabel(
+          _caption(AppInfo.copyright, align: TextAlign.center),
+        ),
+      ),
       TextButton.icon(
         onPressed: _openingLink == null
             ? () => _openContact(AppSupport.icpFiling)
@@ -2220,9 +2228,8 @@ extension _GalleryPages on _GalleryViewState {
           iconAlignment: IconAlignment.end,
         ),
         icon: const Icon(Icons.chevron_right_rounded, size: 16),
-        label: const Text(
-          AppSupport.icpFilingLabel,
-          textAlign: TextAlign.center,
+        label: const _CanvasLabel(
+          Text(AppSupport.icpFilingLabel, textAlign: TextAlign.center),
         ),
       ),
       ..._contactError(),

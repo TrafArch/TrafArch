@@ -65,8 +65,10 @@ extension _GalleryOverlays on _GalleryViewState {
                               ),
                               boxShadow: t.shadows(GalleryElevation.modal),
                             ),
-                            child: Material(
-                              key: const ValueKey('gallery-modal-surface'),
+                            child: _GallerySurface(
+                              surfaceKey: const ValueKey(
+                                'gallery-modal-surface',
+                              ),
                               color: t.raised,
                               shape: RoundedRectangleBorder(
                                 side: BorderSide(color: t.line),
@@ -364,8 +366,8 @@ extension _GalleryOverlays on _GalleryViewState {
                         borderRadius: radius,
                         boxShadow: t.shadows(GalleryElevation.floating),
                       ),
-                      child: Material(
-                        key: const ValueKey('gallery-dropdown'),
+                      child: _GallerySurface(
+                        surfaceKey: const ValueKey('gallery-dropdown'),
                         color: t.raised,
                         shape: RoundedRectangleBorder(borderRadius: radius),
                         clipBehavior: Clip.antiAlias,
@@ -926,8 +928,8 @@ class _GallerySheetState extends State<_GallerySheet> {
         borderRadius: corners,
         boxShadow: t.shadows(GalleryElevation.modal),
       ),
-      child: Material(
-        key: const ValueKey('gallery-modal-surface'),
+      child: _GallerySurface(
+        surfaceKey: const ValueKey('gallery-modal-surface'),
         color: t.raised,
         shape: RoundedRectangleBorder(
           borderRadius: corners,
