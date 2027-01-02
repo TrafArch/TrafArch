@@ -99,7 +99,11 @@ void main() {
     (null, '18号线', '甲站'),
   ]) {
     test('compact and padded keys use the same station history at $time', () {
-      for (final field in ['18010000000000', '18000100000000']) {
+      for (final field in [
+        '18010000000000',
+        '18000100000000',
+        '00180001000000',
+      ]) {
         final match = controller.resolveCycleStationMatch(
           '6900',
           field,
@@ -137,18 +141,78 @@ void main() {
     });
   }
 
-  test('a failed compact history lookup cannot confirm a padded station', () {
-    final repository = _FailedHistoryRepository(knowledge.tuStations!);
-    final match = resolveTuCycleStation(
-      stations: StationCodeTable.empty.withLive(TuRegionLiveSource(repository)),
-      lookup: TuLookupService(repository),
+  for (final field in ['18000100000000', '00180001000000']) {
+    test('a failed compact history lookup cannot confirm $field', () {
+      final repository = _FailedHistoryRepository(knowledge.tuStations!);
+      final match = resolveTuCycleStation(
+        stations: StationCodeTable.empty.withLive(
+          TuRegionLiveSource(repository),
+        ),
+        lookup: TuLookupService(repository),
+        cityCode: '6900',
+        field: field,
+        appType: 1,
+        time: DateTime.utc(2019),
+      );
+      expect(match.confidence, StationMatchConfidence.unavailable);
+      expect(match.stationName, isNull);
+    });
+  }
+
+  test(
+    'translated, nonzero or truncated fields do not inherit compact history',
+    () {
+      for (final field in ['00120001000000', '00180101000000', '00180001']) {
+        final match = controller.resolveCycleStationMatch(
+          '6900',
+          field,
+          appType: 1,
+          time: DateTime.utc(2019),
+        );
+        expect(match.stationName, '甲站', reason: field);
+        expect(
+          match.evidence.map((e) => e.sourceField),
+          isNot(contains('test.history')),
+        );
+      }
+    },
+  );
+
+  test('left padding preserves user overrides, conflicting names and unrelated sources', () {
+    StationDataset data(
+      String name, {
+      bool edited = false,
+      String source = 'M0.e0.a',
+    }) => StationDataset(
+      file: 'synthetic',
       cityCode: '6900',
-      field: '18000100000000',
+      kind: 'metro',
+      codes: {
+        '69001801': StationCodeEntry(
+          code: '69001801',
+          sourceKey: '69001801',
+          sourceField: source,
+          station: name,
+          line: '18号线',
+          userOverride: edited,
+        ),
+      },
+    );
+    StationMatch match(List<StationDataset> rows) => resolveTuCycleStation(
+      stations: StationCodeTable.fromDatasets(rows),
+      lookup: knowledge.tuLookup,
+      cityCode: '6900',
+      field: '00180001000000',
       appType: 1,
       time: DateTime.utc(2019),
     );
-    expect(match.confidence, StationMatchConfidence.unavailable);
-    expect(match.stationName, isNull);
+    final edited = match([data('自定站', edited: true)]);
+    expect(edited.stationName, '自定站');
+    expect(edited.entry?.userOverride, isTrue);
+    expect(match([data('另一站', source: 'M0.n0.a')]).stationName, '另一站');
+    final conflict = match([data('甲站'), data('同码异站')]);
+    expect(conflict.confidence, StationMatchConfidence.ambiguous);
+    expect(conflict.stationName, isNull);
   });
 
   test('unknown and absent stations retain only the proven line prefix', () {

@@ -34,25 +34,40 @@ StationMatch resolveTuCycleStation({
     field: field,
     cityCode: cityCode,
   );
-  if (source.isUnmatched) return station;
   final entry = station.entry;
-  final prefix = source.entry!;
   if (station.confidence != StationMatchConfidence.exact ||
       entry == null ||
       (station.stationName ?? '').trim().isEmpty ||
       entry.system != 'tu' ||
-      entry.sourceField != prefix.sourceField ||
-      !_isZeroPaddedCompactKey(
-        field,
-        cityCode!,
-        prefix.sourceKey ?? prefix.code,
-        entry.sourceKey ?? entry.code,
-      )) {
-    return source;
+      cityCode == null) {
+    return source.isUnmatched ? station : source;
+  }
+  if (source.isUnmatched) {
+    // Leading padding hides the native line prefix. Only the original
+    // city + line byte + station byte can establish the history key.
+    final raw = field.toUpperCase();
+    if (!StationCodeTable.isTuRailSourceField(cityCode, entry.sourceField) ||
+        (raw.length != 12 && raw.length != 14) ||
+        !raw.startsWith('00') ||
+        !raw.startsWith('00', 4) ||
+        entry.sourceKey !=
+            '$cityCode${raw.substring(2, 4)}${raw.substring(6, 8)}') {
+      return station;
+    }
+  } else {
+    final prefix = source.entry!;
+    if (entry.sourceField != prefix.sourceField ||
+        !_isZeroPaddedCompactKey(
+          field,
+          cityCode,
+          prefix.sourceKey ?? prefix.code,
+          entry.sourceKey ?? entry.code,
+        )) {
+      return source;
+    }
   }
 
-  // The padded input matched only the line. The compact station key can
-  // have its own dated labels, without a second search for station rows.
+  // Both padding layouts use the compact source row's indexed history.
   final dated = time == null || lookup == null
       ? station
       : lookup.datedRailStation(entry, city: cityCode, time: time);
