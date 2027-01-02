@@ -1492,6 +1492,77 @@ void main() {
 
   const publicInfo =
       '020029000000000001010310477001234567890120240828203111160000';
+  for (final (protocol, aid, body, city) in [
+    ('TU', 'A000000632010105', publicInfo, '示例城市'),
+    (
+      'CU',
+      'A00000000386980701',
+      publicInfo.replaceRange(0, 8, '86980009'),
+      '测试城市',
+    ),
+  ]) {
+    final newCity = protocol == 'CU' ? body.replaceRange(4, 8, '1000') : body;
+    for (final (change, hex, cityChanged) in [
+      ('缺少公共信息', null, false),
+      ('公共信息全空', 'FF' * 30, false),
+      ('城市码改变', newCity, true),
+    ]) {
+      test('行旅录 $protocol 缺包时保留同一身份的匹配，较新应用$change时不沿用旧资料', () async {
+        knowledge = await cityReference();
+        final stored = await seedExtended(publicAid: aid, publicHex: body);
+        final matched = stored.readerApps.single;
+        expect(matched['cityName'], city);
+        if (protocol == 'CU') expect(matched['officialName'], '示例交通卡');
+        expect(matched['referenceVersion'], isNotNull);
+        knowledge!.close();
+        knowledge = protocol == 'TU' ? null : KnowledgeBase.empty();
+
+        Future<CardArchiveDocument> add(PickedArchiveFile file) async {
+          picker.file = file;
+          await importOne(exclude: 'card-fixture');
+          return singleDocument();
+        }
+
+        final older = await add(
+          cardFixture(aid: aid, readAt: 1, publicFile: false),
+        );
+        expect(older.readerApps.single, matched);
+        final same = await add(
+          cardFixture(aid: aid, readAt: 3, hex: '${body}9000'),
+        );
+        expect(same.readerApps.single, matched);
+        final changed = await add(
+          _createFixture(
+            temp.createTempSync(),
+            cardInfo: true,
+            appReadAt: 4,
+            publicAid: aid,
+            publicFile: hex != null,
+            publicHex: hex,
+            managementCity: cityChanged ? '1000' : '2900',
+          ),
+        );
+        final info = changed.readerApps.single;
+        expect(changed.readerHistory, hasLength(4));
+        expect(info['unknown'], {'note': '春游'});
+        if (cityChanged) {
+          expect(info['serial'], matched['serial']);
+          expect(info['cityCode'], '1000');
+        } else {
+          expect(info['serial'], isNull);
+        }
+        expect(info['cityName'], isNull);
+        expect(info['officialName'], isNull);
+        expect(
+          info['identificationSource'],
+          cityChanged ? CardIdentificationSources.parserOnly : isNull,
+        );
+        expect(info['referenceVersion'], isNull);
+        expect(info['referenceHash'], isNull);
+      });
+    }
+  }
+
   for (final (aid, body, start, length, issuer) in [
     ('A000000632010105', publicInfo, 0, 16, '0200300000000000'),
     ('A00000000386980701', publicInfo, 0, 4, '0400'),
@@ -1883,6 +1954,7 @@ PickedArchiveFile _createFixture(
   bool publicFile = true,
   String publicAid = 'A000000632010105',
   String? publicHex,
+  String managementCity = '2900',
   int appReadAt = 2,
   int firstLastSeen = 2,
   int firstRowId = 1,
@@ -1953,7 +2025,10 @@ PickedArchiveFile _createFixture(
           (2,2,'0x15',?1,0,'test-hash',1,2),
           (3,2,'0x17',?2,0,'test-hash',1,2);
       """,
-          [publicHex ?? public, '0000000000002900000100${'00' * 49}'],
+          [
+            publicHex ?? public,
+            '000000000000${managementCity}000100${'00' * 49}',
+          ],
         );
       }
     }

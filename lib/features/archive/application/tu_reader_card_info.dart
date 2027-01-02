@@ -448,7 +448,15 @@ CardArchiveDocument matchTuReaderCardInfo(
           _walletFamily(aid),
           _balanceBody(app['balance_resp']),
         ),
-        if (protocol != null && reference == null && previous != null)
+        // An application ID can survive a missing public file or a changed
+        // city code. Reuse the lookup only for the same observed identity.
+        if (protocol != null &&
+            reference == null &&
+            previous != null &&
+            decoded['serial'] != null &&
+            decoded['serial'] == previous['serial'] &&
+            decoded['issuerCode'] == previous['issuerCode'] &&
+            decoded['cityCode'] == previous['cityCode'])
           for (final key in tuReaderReferenceFields)
             if (previous.containsKey(key)) key: previous[key],
         'referenceVersion': ?reference,
