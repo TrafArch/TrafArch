@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/gallery/gallery_feedback.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
 import 'support/gallery_actions.dart';
+import 'support/gallery_back_gesture.dart';
 import 'support/gallery_finders.dart';
 import 'support/gallery_fixture.dart';
 import 'support/picked_image_fixture.dart';
@@ -659,22 +660,54 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('predictive back exits the cropper before closing the sheet', (
-    tester,
-  ) async {
-    await openImageCrop(tester);
-    await tester.previewBackSwipe(.5);
-    await tester.commitBackSwipeAndSettle();
-    expect(c.overlay, GalleryOverlay.face);
-    expect(c.faceCrop, isNotNull);
-    expect(c.faceCrop!.editing, isFalse);
-    expect(find.text('更换卡面'), findsOneWidget);
-    await tester.previewBackSwipe(.6);
-    await tester.commitBackSwipeAndSettle();
-    expect(c.overlay, isNull);
-    expect(c.faceCrop, isNull);
-    expect(tester.takeException(), isNull);
-  });
+  for (final (label, updates) in [
+    ('滑到一半', const [.5]),
+    ('滑到尽头', const [.6, 1.0]),
+    ('回到起点再折返', const [.6, 0.0, .6]),
+  ]) {
+    testWidgets('裁切预测返回（$label）取消保留编辑，提交仍在原卡面弹层', (tester) async {
+      await openImageCrop(tester);
+      await dragRegion(tester, 'face-crop-region-detail', const Offset(0, 60));
+      final draft = c.faceCrop!;
+      final edited = draft.detail;
+      expect(edited.offsetY, isNot(0));
+      final surface = find.byValueKey('gallery-face-surface');
+      final route = ModalRoute.of(tester.element(surface))!;
+
+      Future<void> preview() async {
+        await sendBackGesture(tester, 'startBackGesture');
+        for (final progress in updates) {
+          await sendBackGesture(tester, 'updateBackGestureProgress', progress);
+          expect(route.animation!.value, closeTo(1 - progress, .001));
+        }
+      }
+
+      await preview();
+      await tester.cancelBackSwipeAndSettle();
+      expect(ModalRoute.of(tester.element(surface)), same(route));
+      expect(c.faceCrop, same(draft));
+      expect(draft.editing, isTrue);
+      expect(draft.detail.offsetY, edited.offsetY);
+      expect(find.byValueKey('face-crop-region-detail'), findsOneWidget);
+
+      await preview();
+      await tester.commitBackSwipeAndSettle();
+      expect(ModalRoute.of(tester.element(surface)), same(route));
+      expect(c.overlay, GalleryOverlay.face);
+      expect(c.faceCrop, same(draft));
+      expect(draft.editing, isFalse);
+      expect(draft.detail.offsetY, edited.offsetY);
+      expect(find.text('更换卡面'), findsOneWidget);
+      await tester.previewBackSwipe(.6);
+      expect(route.animation!.value, closeTo(.4, .001));
+      await tester.commitBackSwipeAndSettle();
+      expect(surface, findsNothing);
+      expect(c.overlay, isNull);
+      expect(c.faceCrop, isNull);
+      expect(c.current.image, isNull);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('canceling the picker keeps the change-face sheet untouched', (
     tester,
