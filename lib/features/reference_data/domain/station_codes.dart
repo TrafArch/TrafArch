@@ -475,7 +475,7 @@ class StationCodeTable {
   static bool allowsRailFallback(String? kind, String? sourceField) =>
       railKinds.contains(kind) ||
       (const {null, '', 'mixed', 'other'}.contains(kind) &&
-          !const {'M0.S.c', 'M0.I.a'}.contains(sourceField));
+          !const {'M0.S.c', 'M0.I.a', 'M0.b.a'}.contains(sourceField));
 
   static bool isRailFallback(StationCodeEntry entry) =>
       (entry.system == null || entry.system == 'tu') &&
