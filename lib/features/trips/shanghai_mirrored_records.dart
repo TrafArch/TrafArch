@@ -171,12 +171,20 @@ String? _verifiedRaw(
 ) {
   final compact = raw?.replaceAll(RegExp(r'\s'), '').toUpperCase();
   if (compact == null ||
-      !RegExp(r'^[0-9A-F]{20}[0-9]{26}$').hasMatch(compact) ||
-      terminal != compact.substring(20, 32) ||
+      !RegExp(r'^[0-9A-F]{32}[0-9]{14}$').hasMatch(compact) ||
       sequence != int.parse(compact.substring(0, 4), radix: 16) ||
       amount != int.parse(compact.substring(10, 18), radix: 16) ||
       type != int.parse(compact.substring(18, 20), radix: 16) ||
       civil.replaceAll(RegExp(r'[-T:]'), '') != compact.substring(32)) {
+    return null;
+  }
+  // TU retains hex for non-BCD terminals. CU leaves only that decoded field
+  // empty. Never replace a conflicting value or a missing decimal terminal.
+  final rawTerminal = compact.substring(20, 32);
+  if (rawTerminal == 'FFFFFFFFFFFF') return null;
+  if (terminal == null) {
+    if (!RegExp(r'[A-F]').hasMatch(rawTerminal)) return null;
+  } else if (terminal != rawTerminal) {
     return null;
   }
   final year = int.parse(compact.substring(32, 36));

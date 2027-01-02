@@ -205,6 +205,22 @@ class CardRepository {
             row.read<String>('field_name'): row.read<int>('observed_at'),
         },
       );
+      if (existing.cardFingerprint != fingerprint &&
+          existing.cardType == CardTypes.importedTuReader &&
+          existing.lastReadAt == null) {
+        // matchImportedRead verified the first NFC binding. The imported name
+        // and source are fallbacks, even if a backup merge persisted their
+        // edit time. Let this read establish the first physical observations.
+        observedAt.remove('officialName');
+        observedAt.remove('identity');
+        if (retainedTimes.isNotEmpty) {
+          await db.customStatement(
+            'DELETE FROM archive_field_observation_times WHERE card_id=? '
+            "AND field_name IN ('officialName','identity')",
+            [cardId],
+          );
+        }
+      }
       await _rememberObservationTimes(cardId, observedAt);
       bool newer(String field) =>
           at >= (observedAt[field] ?? -8640000000000000);
@@ -1405,11 +1421,20 @@ class CardRepository {
     List<CardArchiveDocument> documents,
     Map<String, String?> expected, {
     Set<String> unassignedSources = const {},
+    Map<String, String> existingSourceOwners = const {},
   }) => db.transaction(() async {
-    if (await _hasTuReaderOwner(unassignedSources)) {
-      throw StateError('行旅录卡片已关联其他档案，请重新预览');
-    }
     final store = ArchiveDocumentStore(db);
+    // Undo can restore a second owner without changing the selected document.
+    final owners = await store.tuReaderOwners({
+      ...unassignedSources,
+      ...existingSourceOwners.keys,
+    }, firstOnly: existingSourceOwners.isEmpty);
+    if (unassignedSources.any(owners.containsKey) ||
+        existingSourceOwners.entries.any(
+          (entry) => owners[entry.key]?.singleOrNull != entry.value,
+        )) {
+      throw StateError('行旅录卡片关联已变化，请重新预览');
+    }
     final originals = await store.readJsons(
       cardIds: {for (final doc in documents) doc.card.id},
     );

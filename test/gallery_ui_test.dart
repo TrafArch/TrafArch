@@ -267,10 +267,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tapAndSettle(find.byTooltip('通勤深圳通 管理'));
     await tester.tapAndSettle(find.text('更改卡面'));
-    await tester.tapAndSettle(find.text('海蓝'));
-    expect(c.selectedCard.face, 'blue');
-    c.back();
-    await tester.pumpAndSettle();
+    await tester.applyFaceHex('#5186DF');
+    expect(c.selectedCard.face, '#5186DF');
+    expect(c.current.face, isNot('#5186DF'));
     await tester.tapAndSettle(find.byTooltip('通勤深圳通 管理'));
     await tester.tapAndSettle(find.text('删除本卡'));
     expect(c.selectedCard.saved, isTrue);

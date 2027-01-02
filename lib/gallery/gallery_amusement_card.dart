@@ -24,8 +24,6 @@ enum _AicBrand {
 
   Color get foreground => Color(text);
   Color get secondary => foreground.withValues(alpha: .83);
-  GalleryCardFace get preset =>
-      GalleryCardFace(presetId, '品牌', Color(start), Color(end));
 }
 
 String _aicTitle(GalleryCard card) {

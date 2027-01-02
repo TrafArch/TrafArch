@@ -1,6 +1,13 @@
 import 'dart:convert';
 
+import 'package:flutter/widgets.dart' show FutureBuilder, Size, SizedBox;
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_import.dart';
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_location.dart';
+import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/data/tu_reader_backup.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
@@ -14,6 +21,11 @@ import 'package:transit_card_analyzer/features/trips/shanghai_mirrored_records.d
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
+import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
+import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +37,13 @@ import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'support/archive_captures.dart';
+import 'support/archive_field_round_trip.dart';
+import 'support/gallery_actions.dart';
+import 'support/gallery_async.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+import 'support/test_app.dart';
+import 'support/test_database.dart';
 
 // The 2026-10-27 and 2026-11-24 reports share these ten ledger rows.
 // TU and CU 0x18 contained the same rows, while TU 1E was all zero and 1A
@@ -141,6 +160,180 @@ void main() {
     }
     expect(restored.encode(), encoded);
   });
+  test('上海双应用逐应用读取相同 HEX 终端，卡包与字段导回只计一次扣款', () async {
+    const rows = ['000E001FA40000019009518020ABCDEF20261024230404'];
+    final view = await _scanLedger(
+      '03104770000000000001',
+      identifiedCu: true,
+      tuRows: rows,
+      cuRows: rows,
+    );
+    final card = view.parsedCard!;
+    final cu = view.cityUnionTransactions.single;
+    expect(cu.record.terminalNumber, isNull);
+    expect(cu.record.terminalHex, '518020ABCDEF');
+    expect(card.transactions.single.terminalId, '518020ABCDEF');
+    final type = CardTypes.regionalTunionType(card.info.applicationSerial);
+    final payload = CardSessionSnapshot(
+      parseVersion: kTripParseVersion,
+      context: ArchiveContext(
+        systemId: card.parserId,
+        applicationId: card.selectedAidHex,
+        currencyCode: 'CNY',
+        minorUnitDigits: 2,
+        clockBasis: 'device-local-card-time-unverified',
+        extensions: {'displayCardType': type},
+      ),
+      trips: view.analysis!.trips,
+      extensions: {
+        'cuProjection': captureCuProjection([cu]),
+      },
+    ).encode();
+    final history = capturedHistory([capturedBatch('read', payload)]);
+    expect(projectGalleryArchiveSpending(history).total, 400);
+    final live = partitionShanghaiMirroredRecords(
+      wallet: MirroredWallet.identify(
+        parserId: card.parserId,
+        displayCardType: type,
+      ),
+      tunionTransactions: card.transactions,
+      cityUnionTransactions: view.cityUnionTransactions,
+    );
+    expect(live.independent, isEmpty);
+    expect(live.walletMirrors[card.transactions.single], same(cu));
+    final imported = await reimportArchiveFields(
+      payload,
+      fields: {
+        ...ArchiveExportOptions.defaultFields,
+        ArchiveExportField.terminal,
+      },
+    );
+    final mirror = imported.importedRecords.singleWhere(
+      (row) => row['source'] == 'CU 0x18',
+    );
+    expect(mirror['amount_raw'], '400');
+    expect(mirror['amount'], isNull);
+    expect(mirror['terminal'], '518020ABCDEF');
+    expect(projectGalleryArchiveSpending(imported).total, 400);
+  });
+  const hexDebit = '000E001FA40000019009518020ABCDEF20261024230404';
+  for (final (name, duplicate, importedRaw, sfi, total) in [
+    ('唯一扣款', false, hexDebit, '0x18', 400),
+    ('同批两个相同槽位', true, hexDebit, '0x18', 1200),
+    ('同日不同文件', false, hexDebit, '0x1A', 800),
+    ('仅序号不同', false, hexDebit.replaceRange(0, 4, '000D'), '0x18', 800),
+  ]) {
+    testWidgets('上海 HEX 镜像与行旅录按原始 CU 槽位配对，$name', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      const aid = 'A00000000386980701';
+      const source = 'reader-cu';
+      final view = await _scanLedger(
+        '03104770000000000001',
+        identifiedCu: true,
+        tuRows: [hexDebit],
+        cuRows: [
+          // The CU reader stops if slot 1 repeats, so put equal fares in
+          // slots 2 and 3 after an unrelated top-up.
+          if (duplicate) '000F001FA40000006402518020ABCDEF20261024231004',
+          hexDebit, if (duplicate) hexDebit,
+        ],
+      );
+      final repo = CardRepository(testDatabase());
+      final app = WalletTestApp(repo);
+      addTearDown(app.dispose);
+      final saved = (await tester.runAsync(() async {
+        await app.init();
+        app.archive.stage(view, 'mirror', DateTime(2026, 10, 25), const []);
+        await app.archive.autoSave();
+        final docs = await repo.exportDocuments();
+        final reader = TuReaderCard(
+          source,
+          '上海卡',
+          [
+            {
+              'tu_reader_originals': jsonEncode([
+                {
+                  'cardId': source,
+                  'selectedAid': aid,
+                  'sfi': sfi,
+                  'hex': importedRaw,
+                  'data': {'app_id': 1, 'resolved_date': '20261024'},
+                },
+              ]),
+            },
+          ],
+          {
+            'card': {'card_id': source},
+            'apps': [
+              {'app_id': 1, 'selected_aid': aid},
+            ],
+            'raw': [],
+          },
+        );
+        final plan = TuReaderImport([
+          reader,
+        ], docs).plan(null, targets: {source: docs.single.card.id});
+        await repo.applyImportedRecordPreview(plan.documents, plan.expected);
+        return (await repo.exportDocuments()).single;
+      }))!;
+      expect(saved.importedRecords.single['tu_reader_amount_fen'], -400);
+      // Both CU slots remain candidates even though TU covers one of them.
+      // The import can only enrich a uniquely witnessed debit.
+      await tester.mountAndSettle(GalleryApp(liveApp: app));
+      await tester.tapAndSettle(find.byValueKey('nav-cards'));
+      final card = find.byValueKey('wallet-card-${saved.card.id}');
+      await tester.waitUntil(() => card.evaluate().isNotEmpty, '等待上海卡');
+      await tester.tap(card);
+      await tester.waitUntil(
+        () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
+        '等待卡片详情',
+      );
+      await tester.pumpAndSettle();
+      final controller = await tester
+          .widget<FutureBuilder<GalleryController>>(
+            find.byType(FutureBuilder<GalleryController>),
+          )
+          .future!;
+      final ledger = controller.ledger(controller.selectedCard);
+      final imported = ledger.singleWhere(
+        (r) => r['tuReaderRaw'] == importedRaw,
+      );
+      expect(imported['sources'], contains(tuReaderLabel));
+      final history = await tester.runAsync(
+        () => ArchiveHistory(repo).load(saved.card.id),
+      );
+      final summary = GalleryArchiveSpendingCache().summary(
+        history!,
+        ledger,
+        const GallerySpendingSelection.all(),
+      );
+      expect(summary.total, total);
+      await tester.tapAndSettle(find.text('消费统计'));
+      final overview = find.byValueKey('spending-overview');
+      expect(
+        overview.descendant(find.text('¥${total ~/ 100}.00')),
+        findsWidgets,
+      );
+      expect(ledger, hasLength(total ~/ 400 + (duplicate ? 1 : 0)));
+      if (total == 400) {
+        expect(imported['sources'], contains('0x18 交易明细'));
+        expect(imported['mergedTuReaderIndexes'], [0]);
+      } else {
+        expect(imported['mergedTuReaderIndexes'], isNull);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      final restored = await tester.runAsync(
+        () => reimportSavedArchiveFields(repo, saved.card.id),
+      );
+      expect(projectGalleryArchiveSpending(restored!).total, total);
+      expect(
+        restored.importedRecords.where(
+          (r) => r['source'] == 'CU 0x18' && r['amount_raw'] == '400',
+        ),
+        hasLength(duplicate ? 2 : 1),
+      );
+    });
+  }
   test('哈尔滨卡仅观察到相同原文、CU 身份未经独立核实时不套用上海地铁匹配', () async {
     final presentation = await _scanLedger(
       '03104970200000000001',
@@ -542,6 +735,7 @@ Future<ScanPresentation> scanHarbinMirrorLedger() =>
 Future<ScanPresentation> _scanLedger(
   String serial, {
   required bool identifiedCu,
+  List<String> tuRows = _sampleRows,
   List<String> cuRows = _sampleRows,
 }) async {
   final tuPublic = '02002900FFFFFFFF0201${serial}2024010120291231AABB';
@@ -574,7 +768,7 @@ Future<ScanPresentation> _scanLedger(
     if (hex != null) return [...LocalHex.hexToBytes(hex), 0x90, 0];
     if (apdu[1] == 0xB2) {
       final slot = apdu[2];
-      final ledger = selected == 'cu' ? cuRows : _sampleRows;
+      final ledger = selected == 'cu' ? cuRows : tuRows;
       if (apdu[3] == 0xC4 && slot <= ledger.length) {
         return [...LocalHex.hexToBytes(ledger[slot - 1]), 0x90, 0];
       }

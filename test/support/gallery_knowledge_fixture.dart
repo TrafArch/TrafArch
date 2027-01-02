@@ -36,7 +36,10 @@ GalleryRecord galleryKnowledgeFixture() {
 }
 
 /// Search exercises real SQLite indexing but never reads local release files.
-GalleryKnowledgeIndex gallerySearchFixture({int stationsBeforeTerminus = 0}) {
+GalleryKnowledgeIndex gallerySearchFixture({
+  int stationsBeforeTerminus = 0,
+  TuSetup? extraRows,
+}) {
   final dir = Directory.systemTemp.createTempSync('test-knowledge-');
   try {
     final fixture = stationScenario((data) {
@@ -59,6 +62,7 @@ GalleryKnowledgeIndex gallerySearchFixture({int stationsBeforeTerminus = 0}) {
         prefix: '29000010',
       );
       data.add('5840', '51802', 'M0.y.b', '', '', owner: '5180');
+      extraRows?.call(data);
     });
     return GalleryKnowledgeIndex.fromPaths({
       for (final (id, bytes) in [('TU', fixture.tu), ('CU', fixture.cu)])

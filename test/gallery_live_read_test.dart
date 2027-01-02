@@ -23,6 +23,7 @@ import 'package:transit_card_analyzer/app/trafarch_app.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/application/card_records_export.dart';
+import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_import.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_location.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
@@ -39,6 +40,8 @@ import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/card_provider_registry_asset.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tft_balances.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/updates/cnb_release.dart';
@@ -75,6 +78,7 @@ import 'package:transit_card_analyzer/shared/domain/tft_balance_source.dart';
 import 'beijing_bmac_test.dart'
     show beijingWalletSnapshot, beijingNewYearSnapshot;
 import 'qingdao_cu_wallet_regression_test.dart' show qingdaoMetroReplay;
+import 'support/archive_fixtures.dart' show capturedCuConsumption;
 import 'shanghai_local_terminal_regression_test.dart'
     show scanHarbinMirrorLedger;
 import 'support/gallery_actions.dart';
@@ -92,6 +96,8 @@ import 'support/jt_t1179_sample.dart';
 class _WalletDetailReads extends QueryInterceptor {
   final selected = <String>[];
   int largeTransfers = 0;
+  int detailQueries = 0;
+  int detailSourceChecks = 0;
 
   @override
   Future<List<Map<String, Object?>>> runSelect(
@@ -100,6 +106,13 @@ class _WalletDetailReads extends QueryInterceptor {
     List<Object?> args,
   ) async {
     final rows = await executor.runSelect(statement, args);
+    if (statement.contains('FROM archive_display_index v') &&
+        statement.contains('WHERE v.card_id=?') &&
+        statement.contains('v.body') &&
+        statement.contains('v.format')) {
+      detailQueries++;
+      if (statement.contains('d.payload_json')) detailSourceChecks++;
+    }
     for (final row in rows) {
       if (row.values.whereType<String>().any((s) => s.length > 256 * 1024)) {
         largeTransfers++;
@@ -744,10 +757,11 @@ void main() {
       }
     }
 
-    for (final action in ['切页', '弹窗遮挡', '进入扫码页', '从相册导入']) {
+    for (final action in ['切页', '弹窗遮挡', '进入扫码页', '从相册导入', '取消档案导入']) {
       testWidgets('首页本地整理时$action，返回后仍可保存已读完的卡片', (tester) async {
         final reader = _ForegroundReader();
-        final app = (await startForegroundRead(tester, reader)).app;
+        final fixture = await startForegroundRead(tester, reader);
+        final app = fixture.app;
         final processing = Completer<void>();
         final complete = app.scan.onCompleted!;
         app.scan.onCompleted = (result, id, time, current) async {
@@ -761,6 +775,11 @@ void main() {
           await tester.tap(find.byKey(const ValueKey('nav-trips')));
         } else if (action == '弹窗遮挡') {
           coverHome(tester);
+        } else if (action == '取消档案导入') {
+          final row = find.text('导入卡片记录');
+          await _openSettingsControl(tester, row);
+          await tester.tapAndPump(row);
+          await tester.waitUntil(() => fixture.documents.opens == 1, '打开文件选择器');
         } else {
           await tester.tapAndPump(find.byTooltip('扫码'), advanceMs: 400);
           expect(tester.gallery.page, GalleryPage.qr);
@@ -794,6 +813,8 @@ void main() {
         } else {
           if (action == '弹窗遮挡') {
             expect(find.text('其他操作'), findsOneWidget);
+          } else if (action == '取消档案导入') {
+            expect(tester.gallery.page, GalleryPage.settings);
           } else {
             expect(tester.gallery.page, GalleryPage.qr);
           }
@@ -1034,6 +1055,9 @@ void main() {
       final pending = fixture.app.pendingCardSave!;
       await tester.tap(find.text('再次读取'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.text('正在等待 NFC 卡片'), findsOneWidget);
+      expect(find.text('已读完卡片，可以移开'), findsNothing);
       for (var i = 0; i < 2; i++) {
         final waiting = reader.waiting!;
         reader.waiting = null;
@@ -1313,6 +1337,36 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('新一次等卡关闭失败，仍能直接保存上次读完的卡片', (tester) async {
+      final reader = _ForegroundReader();
+      final fixture = await startForegroundRead(tester, reader);
+      final app = fixture.app;
+      expect(reader.tap(), isTrue);
+      await tester.waitForSuccess(tester.gallery, '首次读卡成功');
+      await tester.pumpAndSettle();
+      final pending = app.pendingCardSave!;
+      await tester.tap(find.text('再次读取'));
+      await tester.waitUntil(() => reader.armed, '再次等卡');
+      reader.closeFails = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.waitUntil(() => app.nfcReleaseFailed, '后台关闭失败');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(app.pendingCardSave, same(pending));
+      expect(find.text('重新读取'), findsOneWidget);
+      expect(find.text('保存到卡包'), findsOneWidget);
+      await tester.tapAndLoad(find.text('保存到卡包'));
+      final saved = (await tester.savedCards(fixture.repository))!.single;
+      expect(saved.cardFingerprint, pending.fingerprint);
+      expect(saved.lastReadAt, pending.readAt!.millisecondsSinceEpoch);
+      expect(saved.balanceFen, 10000);
+      expect(app.nfcReleaseFailed, isTrue);
+      expect(reader.armed, isFalse);
+      expect(find.text('保存到卡包'), findsNothing);
+      reader.closeFails = false;
+      await _unmount(tester);
+    });
+
     testWidgets('等卡关闭失败后重试，未贴新卡就切页仍能保存上一张卡', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final reader = _ForegroundReader();
@@ -1511,6 +1565,65 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('第二张卡核对档案时关闭 NFC，首页保存按钮只对应当前卡面', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final states = _adapterStates();
+      final reader = _ForegroundReader();
+      final gate = _BlockedArchiveRead(holdAll: true);
+      final fixture = await _showGallery(
+        tester,
+        reader: reader,
+        database: _interceptedArchive(gate),
+        nfcAdapterStates: states.stream,
+      );
+      final app = fixture.app;
+      final controller = tester.gallery;
+      states.add(NfcAdapterState.enabled);
+      await tester.tapAndPump(find.text('开始读取'));
+      expect(reader.tap(), isTrue);
+      await _settleIo(tester);
+      final first = app.pendingCardSave!;
+      expect(first.balanceFen, 10000);
+      expect(find.text('3105 0600 1234 5678 900'), findsOneWidget);
+
+      await tester.tapAndPump(find.text('再次读取'), advanceMs: 300);
+      await tester.pump(const Duration(seconds: 1));
+      reader.tuPublic = _Reader._tuPublic.toList()..[19] = 1;
+      reader.balanceFen = 8000;
+      reader.readAt = _readAt.add(const Duration(minutes: 1));
+      gate.armed = true;
+      final save = find.text('保存到卡包');
+      try {
+        expect(reader.tap(), isTrue);
+        await tester.waitUntil(
+          () => gate.entered.isCompleted && app.hasCompletedRead,
+          '第二张卡已完成逐应用读取，正在核对档案',
+        );
+        expect(reader.closes, 2);
+        expect(app.pendingCardSave?.cardNumber, isNot(first.cardNumber));
+        expect(app.pendingCardSave?.balanceFen, 8000);
+        states.add(NfcAdapterState.disabled);
+        await tester.pump();
+        expect(find.text('3105 0600 1234 5678 900'), findsNothing);
+        expect(save, findsNothing);
+      } finally {
+        gate.release.complete();
+      }
+      await _settleIo(tester);
+      final second = app.pendingCardSave!;
+      expect(find.text('3105 0600 1234 5678 901'), findsOneWidget);
+      expect(find.text('80.00'), findsOneWidget);
+      expect(controller.current.pan, second.cardNumber);
+      await tester.tapAndLoad(save);
+      final saved = (await tester.savedCards(fixture.repository))!.single;
+      expect(saved.cardNumber, second.cardNumber);
+      expect(saved.cardFingerprint, second.fingerprint);
+      expect(saved.balanceFen, 8000);
+      expect(saved.lastReadAt, reader.readAt.millisecondsSinceEpoch);
+      expect(reader.closes, 2);
+      await _unmount(tester);
+    });
+
     testWidgets('手动点按开始读取也使用全局自动保存，关闭后新卡仍能手动保存', (tester) async {
       final fixture = await _showGallery(tester);
       final app = fixture.app;
@@ -1646,6 +1759,44 @@ void main() {
       await _unmount(tester);
     });
 
+    for (final action in ['重读', '手动保存']) {
+      testWidgets('$action确认时原卡已删除，保留待保存项并说明需要重新确认', (tester) async {
+        final fixture = await _showGallery(tester);
+        final app = fixture.app;
+        await app.setArchiveConflictPolicy(ArchiveConflictPolicy.ask);
+        if (action == '重读') {
+          await _read(tester, '开始读取', saveNew: true);
+          fixture.native.balanceFen = 8000;
+          fixture.native.readAt = _readAt.add(const Duration(minutes: 1));
+          await _read(tester, '再次读取');
+        } else {
+          fixture.native.balanceFen = 8000;
+          await _read(tester, '开始读取');
+          await _saveEarlier(tester, app, app.pendingCardSave!);
+          await tester.tapAndLoad(find.text('保存到卡包'));
+        }
+        final saved = (await tester.savedCards(fixture.repository))!.single;
+        final pending = app.pendingCardSave!;
+        await tester.openDeleteConfirmation();
+        await tester.tapAndLoad(find.text('删除卡片'));
+        await tester.tapAndLoad(find.text('更新'));
+        expect(await tester.savedCards(fixture.repository), isEmpty);
+        expect(app.pendingCardSave, same(pending));
+        expect(find.text('原卡片已变化，请重新确认保存'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+        await tester.tapAndLoad(find.text('撤回'));
+        expect(await tester.savedCards(fixture.repository), [saved]);
+        await _navigate(tester, 'home');
+        await tester.tapAndLoad(find.text('保存到卡包'));
+        await tester.tapAndLoad(find.text('更新'));
+        final updated = (await tester.savedCards(fixture.repository))!.single;
+        expect(updated.id, saved.id);
+        expect(updated.balanceFen, 8000);
+        await _unmount(tester);
+      });
+    }
+
     for (final choice in ['跳过', '覆盖']) {
       testWidgets('恢复保存确认时原卡已删除，$choice 不应新建同卡或阻止撤回', (tester) async {
         final fixture = await _recoverOverExisting(tester);
@@ -1775,22 +1926,106 @@ void main() {
     });
   }
 
+  for (final action in ['保留原码', '换新码', '重扫同一码', '同一时刻重扫同一码']) {
+    testWidgets('清除乘车码失败已排队后$action，仅保留仍有效的窗口提示', (tester) async {
+      final memory = _RecoveryMemory();
+      final app = (await _showGallery(tester, memoryPlatform: memory)).app;
+      final captured = DateTime.utc(2025);
+      final original = sampleQr(generated: captured);
+      expect(app.qr.restoreQrBytes(original, captured), isTrue);
+      tester.gallery.navigate(GalleryPage.qr);
+      await tester.pumpAndSettle();
+      final clear = find.text('清除解析结果');
+      await tester.scrollGalleryTo(clear, 240);
+      await tester.reveal(clear);
+      final feedback = GalleryFeedbackHost.messengerOf(tester.element(clear));
+      feedback('已保存卡片', actionLabel: '重命名', onAction: () {});
+      await tester.pumpFromStart(300);
+      memory
+        ..checkpoint = jsonEncode({
+          'qrBytes': original,
+          'qrCapturedAt': captured.toIso8601String(),
+        })
+        ..failedReads = 1;
+      await tester.tap(clear);
+      await tester.pump();
+      await _settleIo(tester);
+      expect(await app.qrCheckpointSaved, isFalse);
+      expect(app.qrRaw, original);
+      feedback('另一条提示');
+      tester.gallery.back();
+      await tester.pumpAndSettle();
+      expect(clear, findsNothing);
+      final replace = action != '保留原码';
+      final time = replace && action != '同一时刻重扫同一码'
+          ? captured.add(const Duration(seconds: 15))
+          : captured;
+      final expected = action == '换新码' ? sampleQr(generated: time) : original;
+      if (replace) {
+        expect(app.parseQrBytes(expected, capturedAt: time), isTrue);
+        await _settleIo(tester);
+        expect(await app.qrCheckpointSaved, isTrue);
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('已保存卡片'), findsOneWidget);
+      expect(find.text('重命名'), findsOneWidget);
+      await _dismissFeedback(tester);
+      expect(
+        find.text('清除乘车码失败，请重试。'),
+        replace ? findsNothing : findsOneWidget,
+      );
+      if (!replace) await _dismissFeedback(tester);
+      expect(find.text('另一条提示'), findsOneWidget);
+      expect(app.qrRaw, expected);
+      expect(app.qr.capturedAt, time);
+      final checkpoint = jsonDecode(memory.checkpoint!);
+      expect(checkpoint['qrBytes'], expected);
+      expect(checkpoint['qrCapturedAt'], time.toIso8601String());
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('恢复现场后获取时的判断与当前过期状态分别显示', (tester) async {
     final fixture = await _showGallery(tester);
-    final captured = DateTime.utc(2020);
+    final generated = DateTime(2020, 1, 3, 8, 10);
+    final captured = generated.add(const Duration(seconds: 30));
     expect(
-      fixture.app.qr.restoreQrBytes(sampleQr(generated: captured), captured),
+      fixture.app.qr.restoreQrBytes(
+        sampleQr(generated: generated),
+        captured.toUtc(),
+      ),
       isTrue,
     );
     final c = tester.gallery;
     c.navigate(GalleryPage.qr);
     await tester.pumpAndSettle();
     expect(find.text('获取时有效'), findsOneWidget);
+    expect(find.text('获取时间'), findsOneWidget);
+    expect(find.text('2020-01-03 08:10:30'), findsOneWidget);
+    expect(find.text('2020-01-03 08:10:00'), findsOneWidget);
     // This restored scan is long expired; the capture verdict is historical.
     expect(find.text('已超出生效窗口', skipOffstage: false), findsOneWidget);
     c.update(() {});
     await tester.pumpAndSettle();
     expect(find.text('获取时有效'), findsOneWidget);
+  });
+
+  testWidgets('未能解析的乘车码仍显示真实获取时间，未记录时不借用上一条', (tester) async {
+    final app = (await _showGallery(tester)).app;
+    tester.gallery.navigate(GalleryPage.qr);
+    final captured = DateTime(2026, 12, 1, 15, 8, 21).toUtc();
+    expect(app.qr.restoreQrBytes([1, 2, 3], captured), isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('原始数据（3 字节）'), findsOneWidget);
+    expect(find.text('2026-12-01 15:08:21'), findsOneWidget);
+    expect(app.qr.restoreQrBytes([4, 5], null), isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('获取时间未记录'), findsOneWidget);
+    expect(find.text('2026-12-01 15:08:21'), findsNothing);
+    expect(app.qr.restoreQrBytes(sampleQr(), null), isTrue);
+    await tester.pumpAndSettle();
+    expect(find.text('获取时间未记录'), findsOneWidget);
+    await _unmount(tester);
   });
 
   testWidgets('生成时间尚未到达的乘车码显示未生效', (tester) async {
@@ -2234,6 +2469,12 @@ void main() {
     (tester) async {
       final store = _FailThemeWrite();
       final fixture = await _showGallery(tester, settingsStore: store);
+      const navigation = FakeViewPadding(bottom: 48);
+      tester.view.padding = navigation;
+      tester.view.viewPadding = navigation;
+      addTearDown(tester.view.resetPadding);
+      addTearDown(tester.view.resetViewPadding);
+      await tester.pumpAndSettle();
       final dark = find.text('深色');
       await _openSettingsControl(tester, dark);
       await tester.tapAndSettle(dark);
@@ -2241,6 +2482,14 @@ void main() {
       await fixture.app.settings.setHapticEnabled(false);
       await tester.pumpAndSettle();
       expect(find.text('部分设置尚未保存到本机').hitTestable(), findsOneWidget);
+      final retry = find.widgetWithText(TextButton, '重试保存');
+      expect(
+        tester.getBottomLeft(retry).dy,
+        lessThanOrEqualTo(
+          (tester.view.physicalSize.height - navigation.bottom) /
+              tester.view.devicePixelRatio,
+        ),
+      );
       store.fail = false;
       await tester.tapAndSettle(find.text('重试保存'));
       expect(store.values[SettingsKeys.themeMode], 'dark');
@@ -2521,7 +2770,15 @@ void main() {
     }
   });
 
-  for (final outcome in ['提交', '恢复提交', '回滚', '新现场', '核对期间接管', '另一笔读取']) {
+  for (final outcome in [
+    '提交',
+    '恢复提交',
+    '回滚',
+    '新现场',
+    '核对期间接管',
+    '另一笔读取',
+    '指纹冲突',
+  ]) {
     test('保存已开始写档案时退出，事务结束后核对原现场 $outcome', () async {
       final gate = _BlockedCardInsert();
       final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
@@ -2558,6 +2815,26 @@ void main() {
 
       var app = launch();
       await app.init();
+      String? other;
+      if (outcome == '另一笔读取') {
+        final alternate = _Reader(_CardKind.tu)
+          ..tuPublic = (_Reader._tuPublic.toList()..[19] = 1)
+          ..balanceFen = 8000;
+        final separate = _RecoveryMemory();
+        final second = _Fixture(
+          database: db,
+          reader: alternate,
+          memoryPlatform: separate,
+        ).app;
+        try {
+          await second.init();
+          await second.scanOnceForGallery();
+          expect(await second.handleMemoryPressure(true), isTrue);
+          other = separate.checkpoint!;
+        } finally {
+          second.dispose();
+        }
+      }
       await app.scanOnceForGallery();
       final item = app.pendingCardSave!;
       expect(await app.handleMemoryPressure(true), isTrue);
@@ -2587,6 +2864,8 @@ void main() {
       } else if (outcome == '核对期间接管') {
         memory.delayRead = Completer<void>();
       } else if (outcome == '另一笔读取') {
+        memory.checkpoint = other!;
+      } else if (outcome == '指纹冲突') {
         final replacement = jsonDecode(previous);
         replacement['capture']['pending']['fingerprint'] = 'test-previous';
         memory.checkpoint = jsonEncode(replacement);
@@ -2619,11 +2898,17 @@ void main() {
         expect(restarted.recoveredCapture?.canSave, isTrue);
       } else if (outcome == '新现场' || outcome == '核对期间接管') {
         expect(restarted.qrRaw, sampleQr());
+      } else if (outcome == '指纹冲突') {
+        expect(restarted.recoveredCapture?.canSave, isFalse);
+        expect(restarted.recoveredCapture?.pending, isNull);
+        expect(restarted.recoveredCapture?.snapshotJson, item.sessionDataJson);
+        expect(restarted.unreadRecoveryNotice, contains('重新贴卡'));
       } else {
-        expect(
-          restarted.recoveredCapture?.pending?.fingerprint,
-          'test-previous',
-        );
+        final replacement = RecoveryState.decode(other!).capture!;
+        expect(replacement.pending!.fingerprint, isNot(item.fingerprint));
+        expect(restarted.recoveredCapture?.toJson(), replacement.toJson());
+        expect(restarted.recoveredCapture?.canSave, isTrue);
+        expect(restarted.recoveredCapture?.pending?.balanceFen, 8000);
       }
     });
   }
@@ -2671,6 +2956,176 @@ void main() {
       final saved = (await retry.cardRepository.getAllCards()).single;
       expect(saved.cardFingerprint, item.fingerprint);
       expect(saved.balanceFen, item.balanceFen);
+    });
+  }
+
+  for (final (label, reader) in [
+    ('交通联合', () => _Reader(_CardKind.tu)),
+    ('城市一卡通', () => _Reader(_CardKind.cu)),
+    ('上海双应用', () => _ShanghaiWalletReader()),
+    ('深圳通双应用', () => _ShenzhenReader(withTu: true)),
+    ('八达通全国版', () => _OctopusTunionReader()),
+  ]) {
+    test('$label 恢复时拒绝指向另一张卡的待保存项，保留原始证据与独立乘车码', () async {
+      final db = testDatabase();
+      addTearDown(db.close);
+      final channel = reader();
+      final app = _Fixture(
+        database: db,
+        reader: channel,
+        kind: channel.kind,
+      ).app;
+      addTearDown(app.dispose);
+      await app.init();
+      await app.scanOnceForGallery();
+      final item = app.pendingCardSave!;
+      final repo = app.cardRepository;
+      final frames = [for (final frame in app.scan.frames) frame.toJson()];
+      expect(frames, isNotEmpty);
+      final wire = jsonDecode(
+        RecoveryState(
+          savedAt: DateTime.now(),
+          tab: 0,
+          capture: RecoveryCapture(
+            readAt: item.readAt!,
+            summary: const {},
+            frames: frames,
+            pending: item,
+            snapshotJson: item.sessionDataJson,
+            canSave: true,
+          ),
+          qrBytes: sampleQr(),
+        ).encode(),
+      ) as Map;
+      final original = RecoveryState.decode(jsonEncode(wire));
+      expect(original.capture?.canSave, isTrue);
+      final parts = item.fingerprint.split(':');
+      expect(parts, hasLength(3));
+      final pending = wire['capture']['pending'] as Map;
+      final partial = jsonDecode(item.sessionDataJson!) as Map;
+      if (parts.first == CardParserIds.cityUnion) {
+        final public = (partial['rawEvidence'] as List).where(
+          (row) => row['kind'] == 'cu_file' && row['sfi'] == '0x15',
+        ).single;
+        public.remove('issuerCode');
+        public['parserId'] = CardParserIds.shanghaiTunion;
+        partial['context']['systemId'] = CardParserIds.shanghaiTunion;
+      } else {
+        partial['recordProvenance'].remove('rawApplicationSerial');
+      }
+      wire['capture']['snapshotJson'] = jsonEncode(partial);
+      expect(RecoveryState.decode(jsonEncode(wire)).capture?.canSave, isTrue);
+      pending['fingerprint'] = '${parts[0]}:${parts[1]}:987654321';
+      expect(RecoveryState.decode(jsonEncode(wire)).capture?.canSave, isFalse);
+      wire['capture']['snapshotJson'] = item.sessionDataJson;
+      app.archive.clearSession();
+      for (final field in [2, 1]) {
+        final different = [...parts];
+        different[field] = parts[field].replaceRange(0, 1, '9');
+        final other = different.join(':');
+        expect(other, isNot(item.fingerprint));
+        await repo.saveIdentity(
+          fingerprint: other,
+          identity: item.identity,
+          balanceFen: 123,
+          readAt: item.readAt!.subtract(const Duration(days: 1)),
+        );
+        final existing = await repo.getAllCards();
+        pending['fingerprint'] = other;
+        final restored = RecoveryState.decode(jsonEncode(wire));
+        app.recoveredCapture = restored.capture;
+        expect(
+          await app.saveRecoveredCapture(
+            conflictPolicy: ArchiveConflictPolicy.overwrite,
+          ),
+          ArchiveSaveResult.stale,
+          reason: '不应更新指纹为 $other 的档案',
+        );
+        expect(restored.capture?.pending, isNull);
+        expect(restored.capture?.canSave, isFalse);
+        expect(restored.capture?.snapshotJson, item.sessionDataJson);
+        expect(restored.capture?.frames, frames);
+        expect(restored.qrBytes, sampleQr());
+        expect(await repo.getAllCards(), existing);
+      }
+      app.recoveredCapture = original.capture;
+      expect(await app.saveRecoveredCapture(), ArchiveSaveResult.created);
+      expect(await repo.getAllCards(), hasLength(3));
+    });
+  }
+
+  for (final (outcome, rollback, takeover) in [
+    ('回滚时补存唯一副本', true, false),
+    ('提交后不再待保存', false, false),
+    ('回滚时已有新实例接管', true, true),
+    ('提交时已有新实例接管', false, true),
+  ]) {
+    test('普通新卡首次保存遇到 KILL 后退出，$outcome', () async {
+      final gate = _BlockedCardInsert();
+      final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+      addTearDown(db.close);
+      final memory = _RecoveryMemory();
+      Future<AppDependencies> launch() async {
+        final app = _Fixture(database: db, memoryPlatform: memory).app;
+        addTearDown(() {
+          if (!app.disposed) app.dispose();
+        });
+        await app.init();
+        return app;
+      }
+
+      final app = await launch();
+      await app.scanOnceForGallery();
+      final item = app.pendingCardSave!;
+      final frames = [for (final frame in app.scan.frames) frame.toJson()];
+      expect(frames, isNotEmpty);
+      expect(memory.checkpoint, isNull);
+      gate.armed = true;
+      final save = app.savePendingCard(item.pendingSaveId);
+      await gate.entered.future;
+      expect(app.pendingCardSave, isNull);
+      final kill = app.handleMemoryPressure(true);
+      app.dispose();
+      String? replacement;
+      try {
+        if (takeover) {
+          final next = await launch();
+          expect(next.parseQrBytes(sampleQr()), isTrue);
+          expect(await next.handleMemoryPressure(true), isTrue);
+          replacement = memory.checkpoint!;
+        }
+      } finally {
+        if (rollback) {
+          gate.release.completeError(StateError('archive insert failed'));
+        } else {
+          gate.release.complete();
+        }
+      }
+      expect(
+        await save,
+        rollback ? ArchiveSaveResult.failed : ArchiveSaveResult.created,
+      );
+      expect(await kill, isFalse);
+      expect(app.pendingCardSave, isNull);
+      if (takeover || !rollback) expect(memory.checkpoint, replacement);
+      final reopened = await launch();
+      final repo = reopened.cardRepository;
+      expect(await repo.getAllCards(), rollback ? isEmpty : hasLength(1));
+      if (takeover || !rollback) {
+        expect(reopened.recoveredCapture, isNull);
+        expect(reopened.qrRaw, takeover ? sampleQr() : isNull);
+        return;
+      }
+      final capture = reopened.recoveredCapture;
+      expect(capture?.canSave, isTrue);
+      expect(capture!.pending?.pendingSaveId, item.pendingSaveId);
+      expect(capture.snapshotJson, item.sessionDataJson);
+      expect(capture.frames, frames);
+      expect(await reopened.saveRecoveredCapture(), ArchiveSaveResult.created);
+      final saved = (await repo.getAllCards()).single;
+      expect(saved.cardFingerprint, item.fingerprint);
+      expect(saved.balanceFen, item.balanceFen);
+      expect(saved.lastReadAt, item.readAt!.millisecondsSinceEpoch);
     });
   }
 
@@ -4245,6 +4700,175 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final indexed in [false, true]) {
+    testWidgets('年度详情按上海透支设置显示余额（${indexed ? '索引' : '原档案'}）', (tester) async {
+      tester.disableGalleryAnimations();
+      final db = testDatabase();
+      final repo = CardRepository(db);
+      CardArchiveDocument card(String id, bool shanghai) {
+        final base = _journeyCard(id, 0, numberSuffix: shanghai ? 71 : 72);
+        final data = CardSessionSnapshot(
+          parseVersion: base.batches.single.parseVersion,
+          context: ArchiveContext(
+            systemId: shanghai ? CardParserIds.shanghaiTunion : 'TU',
+            applicationId: 'A000000632010105',
+            currencyCode: 'CNY',
+            minorUnitDigits: 2,
+          ),
+          trips: [
+            for (final hour in shanghai ? [10, 8] : [9])
+              TransitTrip(
+                time: DateTime(2026, 11, 1, hour),
+                amountFen: 300,
+                overdraftLimitFen: 0,
+                isConsume: true,
+                typeName: '消费',
+                sequence: hour == 10 ? 2 : 1,
+                terminalId: '000000000001',
+                appTypeName: '公共汽电车',
+                resolvedBusLineLabel: '$hour路',
+                balanceAfterFen: hour == 10 ? 600 : 900,
+                balanceAfterIsRecorded: false,
+              ),
+          ],
+        ).encode();
+        return base.copyWith(
+          card: base.card.copyWith(
+            cardType: shanghai
+                ? CardTypes.shanghaiTransitUnion
+                : CardTypes.chinaTunion,
+            balanceFen: Value(shanghai ? 600 : 900),
+            sessionDataJson: Value(data),
+          ),
+          batches: [base.batches.single.copyWith(payloadJson: data)],
+        );
+      }
+
+      final docs = [card('annual-sh', true), card('annual-tu', false)];
+      await tester.runAsync(() async {
+        await repo.importDocuments(docs);
+        if (!indexed) {
+          for (final key in await repo.displayIndex.pending()) {
+            await repo.displayIndex.publish(key, null);
+          }
+        }
+      });
+      final fixture = await _showGallery(tester, database: db);
+      if (indexed) {
+        for (final doc in docs) {
+          await _awaitStoredView(tester, db, doc.card.id);
+        }
+      }
+      final input = (await tester.runAsync(() => repo.reportInput()))!;
+      expect(input.indexed, hasLength(indexed ? 2 : 0));
+      expect(input.decodeRows(), hasLength(indexed ? 0 : 2));
+      final c = tester.gallery;
+      Future<void> check(Finder target, String balance) async {
+        await tester.ensureVisibleAndSettle(target);
+        await tester.tapAndSettle(target);
+        expect(c.overlay, GalleryOverlay.trip);
+        _expectIn(
+          find.byKey(const ValueKey('trip-detail-field-交易金额')),
+          find.text('-¥ 3.00'),
+        );
+        expect(c.selectedTrip?['balanceAfter'], balance);
+        _expectIn(
+          find.byKey(const ValueKey('trip-detail-field-交易后余额')),
+          find.text(balance),
+        );
+        c.back();
+        await tester.pumpAndSettle();
+      }
+
+      for (final include in [false, true]) {
+        await fixture.app.setIncludeShanghaiOverdraft(include);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('年度总结'));
+        await tester.waitForAnnualTicket('年度报告应保留所有乘车');
+        await tester.pumpAndSettle();
+        expect(find.text('11 月乘车最多，共 3 趟'), findsOneWidget);
+        final first = find.byKey(const ValueKey('annual-milestone'));
+        final balance = include ? '¥ 9.00' : '¥ 1.00';
+        _expectIn(first, find.text('交易后余额 $balance'));
+        await check(first, balance);
+        await tester.tapKeyAndSettle(const ValueKey('annual-all-trips'));
+        await check(find.text('10路'), include ? '¥ 6.00' : '¥ -2.00');
+        await check(find.text('9路'), '¥ 9.00');
+        c.back();
+        await tester.pumpAndSettle();
+        c.back();
+        await tester.pumpAndSettle();
+      }
+      final saved = (await tester.runAsync(() => repo.exportDocuments()))!;
+      expect(
+        saved.map((doc) => doc.batches.single.payloadJson),
+        unorderedEquals(docs.map((doc) => doc.batches.single.payloadJson)),
+      );
+      await _unmount(tester);
+    });
+  }
+
+  testWidgets('CU 公交同一笔流水重读补站名时年度只计一趟，仍可查看两份地点证据', (tester) async {
+    final db = testDatabase();
+    final fixture = await _showGallery(
+      tester,
+      database: db,
+      now: () => DateTime(2024, 12),
+    );
+    const id = 'cu-annotations';
+    final base = _journeyCard(id, 0, numberSuffix: 73);
+    String snapshot(bool found) => CardSessionSnapshot(
+      context: const ArchiveContext(
+        systemId: CardParserIds.cityUnion,
+        applicationId: 'A00000000386980701',
+        currencyCode: 'CNY',
+        minorUnitDigits: 2,
+      ),
+      extensions: {
+        'cuProjection': captureCuProjection([
+          capturedCuConsumption(
+            sfi: 0x1A,
+            recordNumber: found ? 2 : 1,
+            carrier: 1,
+            location: found
+                ? ReferenceMatch(ReferenceMatchStatus.matched, const [
+                    StationCodeEntry(code: '01', station: '补全车站'),
+                  ])
+                : ReferenceMatch(ReferenceMatchStatus.unavailable, const []),
+          ),
+        ]),
+      },
+    ).encode();
+    final doc = base.copyWith(
+      card: base.card.copyWith(
+        cardType: CardTypes.cityUnion,
+        sessionDataJson: Value(snapshot(true)),
+      ),
+      batches: [
+        base.batches.single.copyWith(payloadJson: snapshot(true)),
+        base.batches.single.copyWith(
+          id: 'offline',
+          readAt: 1,
+          payloadJson: snapshot(false),
+        ),
+      ],
+    );
+    await tester.runAsync(() => fixture.repository.importDocuments([doc]));
+    await _awaitStoredView(tester, db, id);
+    tester.binding.handleMemoryPressure();
+    await tester.tap(find.byTooltip('年度总结'));
+    await tester.waitForAnnualTicket('CU 公交应有年度票据');
+    await tester.pumpAndSettle();
+    expect(find.text('9 月乘车最多，共 1 趟'), findsOneWidget);
+    await tester.popAndSettle();
+    await tester.openLoadedWallet();
+    await tester.tapKeyAndLoad(const ValueKey('wallet-card-$id'));
+    expect(tester.gallery.liveLedgers[id], hasLength(2));
+    await tester.tapAndSettle(find.text('消费统计'));
+    expect(find.text('1 次'), findsOneWidget);
+    await _unmount(tester);
+  });
+
   testWidgets('年度足迹对已关联的实卡和行旅录只计一次', (tester) async {
     final repository = (await _showGallery(
       tester,
@@ -5141,6 +5765,63 @@ void main() {
     expect(rows.last['time'], '未记录');
     expect(rows.last['events'].single['time'], contains('16:30:00 UTC'));
     expect(rows.last['events'].single['time'], contains('时区未知'));
+    await _unmount(tester);
+  });
+
+  testWidgets('升级前漏记日期的交通联合扣款，首次打开详情即可按月统计', (tester) async {
+    final db = testDatabase();
+    final fixture = await _showGallery(
+      tester,
+      database: db,
+      now: () => DateTime(2026, 4, 30),
+    );
+    const id = 'wallet-day-only';
+    final card = _journeyCard(id, 0, numberSuffix: 2, credits: 1);
+    final snapshot = jsonDecode(card.batches.single.payloadJson);
+    final trip = (snapshot['trips'] as List).single;
+    trip['typeName'] = '消费';
+    trip['consume'] = true;
+    trip['amountFen'] = 325;
+    trip['capturedTimes']['time']['civil'] = '2026-04-30T25:00:00';
+    await tester.runAsync(
+      () => fixture.repository.importDocuments([
+        // Large archives go straight to the persisted detail after restart.
+        _withPayload(card, jsonEncode(snapshot)).copyWith(
+          extensions: {'opaque': 'x' * (256 * 1024)},
+        ),
+      ]),
+    );
+    await _awaitStoredView(tester, db, id);
+    final index = fixture.repository.displayIndex;
+    final entry = (await tester.runAsync(() => index.read(id)))!;
+    final pages = ArchiveProjectionPages.open(entry.body);
+    final writer = ArchiveProjectionWriter();
+    final records = pages.rows('records', (e) => e);
+    writer.add('records', records.length, (i) => records[i]);
+    final oldDebit = pages.rows('debits0', (e) => e as List).single.toList();
+    oldDebit[0] = Map.of(oldDebit[0] as Map)..remove('isoDate');
+    oldDebit[1] = null;
+    writer.add('debits0', 1, (_) => oldDebit);
+    final old = writer.finish({
+      ...pages.metadata,
+      'undatedCount': 1,
+      'datedTotal': 0,
+      'daily': [],
+      'dayGroups': [],
+    });
+    await tester.runAsync(
+      () => db.customStatement(
+        'UPDATE archive_display_index SET format=11,body=? WHERE card_id=?',
+        [old, id],
+      ),
+    );
+    tester.binding.handleMemoryPressure();
+    await tester.openLoadedWallet();
+    await tester.tapKeyAndLoad(const ValueKey('wallet-card-$id'));
+    await tester.tapAndSettle(find.text('消费统计'));
+    await tester.tapAndSettle(find.text('本月'));
+    expect(find.textContaining('3.25'), findsWidgets);
+    expect(find.textContaining('25:00'), findsNothing);
     await _unmount(tester);
   });
 
@@ -6071,18 +6752,15 @@ void main() {
     await _unmount(tester);
   });
 
-  testWidgets('已确认的卡面预设在重开档案后恢复', (tester) async {
+  testWidgets('已确认的卡面颜色在重开档案后恢复', (tester) async {
     final fixture = await _showGallery(tester);
     await _read(tester, '开始读取', saveNew: true);
     await _settleIo(tester);
     final controller = tester.gallery;
     await tester.tapAndLoad(find.text('更换卡面'));
-    await tester.reveal(find.text('暖铜'));
-    await tester.tapAndSettle(find.text('暖铜'));
-    await tester.reveal(find.text('完成'));
-    await tester.tapAndSettle(find.text('完成'));
+    await tester.applyFaceHex('#CE8B52');
     final id = controller.current.id;
-    expect(controller.current.face, 'amber');
+    expect(controller.current.face, '#CE8B52');
     await _unmount(tester);
 
     final reopened = GalleryPreferences(
@@ -6096,7 +6774,7 @@ void main() {
     final next = tester.gallery;
     await tester.waitUntil(() => next.current.id == id, '档案重新载入');
     await tester.pumpAndSettle();
-    expect(next.current.face, 'amber');
+    expect(next.current.face, '#CE8B52');
     await _unmount(tester);
   });
 
@@ -6395,19 +7073,21 @@ void main() {
     );
     await tester.runAsync(() => fixture.repository.importDocuments([airport]));
     await _awaitStoredView(tester, db, airport.card.id);
-    // Pre-seat caches may carry a valid fare but no verified seat.
+    // Old tickets can omit the seat or infer it from a stale exit.
     final index = fixture.repository.displayIndex;
-    await tester.runAsync(
-      () => db.customStatement(
-        'UPDATE archive_display_index SET format=8 WHERE card_id=?',
-        [airport.card.id],
-      ),
-    );
-    expect(await tester.runAsync(() => index.read(airport.card.id)), isNull);
-    expect(
-      await tester.runAsync(() => index.header(airport.card.id)),
-      isNotNull,
-    );
+    for (final version in [8, 9, 10]) {
+      await tester.runAsync(
+        () => db.customStatement(
+          'UPDATE archive_display_index SET format=? WHERE card_id=?',
+          [version, airport.card.id],
+        ),
+      );
+      expect(await tester.runAsync(() => index.read(airport.card.id)), isNull);
+      expect(
+        await tester.runAsync(() => index.header(airport.card.id)),
+        isNotNull,
+      );
+    }
     await tester.runAsync(
       () => db.customStatement(
         'UPDATE archive_display_index SET format=? WHERE card_id=?',
@@ -6889,7 +7569,7 @@ void main() {
     (tester) => checkWalletDrag(tester, delayedPreview: true),
   );
 
-  testWidgets('删除等待卡面备份期间更换了同卡预设，保留卡片和新卡面', (tester) async {
+  testWidgets('删除等待卡面备份期间更换了同卡颜色，保留卡片和新卡面', (tester) async {
     final store = _MemoryFaceStore();
     final repo = (await _showGallery(tester, faceStore: store)).repository;
     await tester.runAsync(() => repo.importDocuments([walletCard('a')]));
@@ -6905,14 +7585,14 @@ void main() {
       store.readGate = null;
       c.showOverlay(GalleryOverlay.face, card: c.savedCards.single);
       await _settleIo(tester);
-      await tester.tapAndSettle(find.text('暖铜'));
-      expect(store.values['a']?.preset, 'amber');
+      await tester.applyFaceHex('#C27648');
+      expect(store.values['a']?.preset, '#C27648');
     } finally {
       gate.complete();
     }
     await _settleIo(tester);
     expect((await tester.savedCards(repo))!, hasLength(1));
-    expect(store.values['a']?.preset, 'amber');
+    expect(store.values['a']?.preset, '#C27648');
     expect(find.text('卡片已有更新，未删除。请重新确认。'), findsOneWidget);
     await _unmount(tester);
   });
@@ -7917,7 +8597,7 @@ void main() {
     });
   }
 
-  testWidgets('删除另一张卡期间打开的卡面预设和裁切不能写到首页卡片', (tester) async {
+  testWidgets('删除另一张卡期间打开的卡面颜色和裁切不能写到首页卡片', (tester) async {
     final store = _MemoryFaceStore();
     final repo = (await _showGallery(tester, faceStore: store)).repository;
     await _read(tester, '开始读取', saveNew: true);
@@ -7934,7 +8614,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final gate = store.readGate = Completer<void>();
-    late final VoidCallback preset;
+    late final VoidCallback commitColor;
     late final VoidCallback commit;
     try {
       final reads = store.reads.length;
@@ -7956,8 +8636,9 @@ void main() {
       VoidCallback action(String label) => tester
           .widget<TextButton>(find.widgetWithText(TextButton, label))
           .onPressed!;
-      preset = action('暖铜');
       commit = action('完成');
+      await tester.enterFaceHex('#581DAB');
+      commitColor = action('完成');
     } finally {
       gate.complete();
     }
@@ -7968,7 +8649,7 @@ void main() {
     await tester.pumpAndSettle();
     // Even a callback queued by the previous frame must still target B.
     commit();
-    preset();
+    commitColor();
     await _settleIo(tester);
     expect(store.values[original.id], same(snapshot));
     expect(controller.current.face, face);
@@ -8769,6 +9450,32 @@ void main() {
     },
   );
 
+  testWidgets('旧卡等候确认时打开扫码，返回仍能更新原卡余额', (tester) async {
+    final fixture = await _showGallery(tester);
+    tester.view.physicalSize = const Size(1024, 768);
+    await tester.pumpAndSettle();
+    final app = fixture.app;
+    await app.setArchiveConflictPolicy(ArchiveConflictPolicy.ask);
+    await _read(tester, '开始读取', saveNew: true);
+    final original = (await tester.savedCards(fixture.repository))!.single;
+    fixture.native.balanceFen = 8000;
+    fixture.native.readAt = _readAt.add(const Duration(minutes: 1));
+    await _read(tester, '再次读取');
+    final pending = app.pendingCardSave!;
+    expect(find.text('更新'), findsOneWidget);
+    await tester.tapAndSettle(find.byTooltip('扫码'));
+    expect(tester.gallery.page, GalleryPage.qr);
+    await tester.popAndSettle();
+    expect(app.pendingCardSave, same(pending));
+    expect((await tester.savedCards(fixture.repository))!.single, original);
+    await tester.tapAndLoad(find.text('更新'));
+    final updated = (await tester.savedCards(fixture.repository))!.single;
+    expect(updated.id, original.id);
+    expect(updated.balanceFen, 8000);
+    expect(app.pendingCardSave, isNull);
+    await _unmount(tester);
+  });
+
   testWidgets(
     '2.x settings persist and apply ask/skip/overwrite to the same archive',
     (tester) async {
@@ -9005,6 +9712,8 @@ void main() {
     final original = _tuReaderArchive();
     final rows = [
       original.importedRecords.first,
+      {...original.importedRecords.last, 'time': '2024-05-01T25:00:00'},
+      {...original.importedRecords.last, 'time': '2024-04-30 12:15'},
       for (final time in ['2024-04', 20240401, '2024-02-31T08:00:00'])
         {...original.importedRecords.last, 'time': time},
       {
@@ -9033,14 +9742,19 @@ void main() {
     await tester.tapKeyAndLoad(ValueKey('wallet-card-$id'));
     final live = tester.gallery;
     final ledger = live.ledger(live.selectedCard);
-    expect(ledger, hasLength(5));
+    expect(ledger, hasLength(7));
     expect(ledger.first['isoDate'], '2024-05-01');
-    expect(ledger[1]['isoDate'], '2024-04-01');
-    expect(ledger[1]['title'], '交易记录');
-    expect(ledger[1]['amount'], '未知');
-    expect(ledger[1]['balanceAfter'], isNull);
-    expect(ledger.skip(2).every((row) => row['isoDate'] == null), isTrue);
-    expect(ledger.skip(1).every((row) => row['time'] == '未记录'), isTrue);
+    expect(ledger.first['time'], '08:30:00');
+    expect(ledger[1]['isoDate'], '2024-05-01');
+    expect(ledger[1]['time'], '未记录');
+    expect(ledger[2]['isoDate'], '2024-04-30');
+    expect(ledger[2]['time'], '12:15');
+    expect(ledger[3]['isoDate'], '2024-04-01');
+    expect(ledger[3]['title'], '交易记录');
+    expect(ledger[3]['amount'], '未知');
+    expect(ledger[3]['balanceAfter'], isNull);
+    expect(ledger.skip(4).every((row) => row['isoDate'] == null), isTrue);
+    expect(ledger.skip(3).every((row) => row['time'] == '未记录'), isTrue);
     expect(ledger.every((row) => row['tuReaderRaw'] != null), isTrue);
     final saved = await tester.runAsync(
       () => app.cardRepository.exportDocuments(),
@@ -9581,6 +10295,87 @@ void main() {
       await expectLater(app.appUpdate!.beforeInstall(), completes);
     });
 
+    Future<AppDependencies> sortedWallet(
+      WidgetTester tester,
+      _PendingSettingsStore store,
+    ) async {
+      _size(tester);
+      final app = _Fixture(
+        memoryPlatform: _RecoveryMemory(),
+        settingsStore: store,
+        updateService: latestUpdate(),
+      ).app;
+      await tester.runAsync(() async {
+        await app.init();
+        await app.cardRepository.importDocuments([
+          for (final id in ['a', 'b', 'c']) walletCard(id),
+        ]);
+      });
+      await tester.mountAndSettle(appWithoutUpdates(app));
+      await _navigate(tester, 'cards');
+      tester.gallery.reorderSavedCards(0, 2);
+      await tester.pump();
+      expect(store._pending.single.$1, SettingsKeys.galleryWalletOrder);
+      return app;
+    }
+
+    for (final install in [true, false]) {
+      testWidgets('${install ? "安装" : "回收"}前等待卡包连续两次调序的最后一次写入', (tester) async {
+        final store = _PendingSettingsStore({});
+        final app = await sortedWallet(tester, store);
+        var finished = false;
+        final handoff = (install
+                ? app.appUpdate!.beforeInstall().then((_) => true)
+                : app.handleMemoryPressure(true))
+            .whenComplete(() => finished = true);
+        await tester.pump();
+        final beforeFirst = finished;
+        tester.gallery.reorderSavedCards(1, 0);
+        store.releaseAll();
+        await tester.pump();
+        final beforeLast = finished;
+        expect(store._pending.single.$1, SettingsKeys.galleryWalletOrder);
+        store.releaseAll();
+        await tester.waitUntil(() => finished, '等待最后一次排序交接完成');
+        expect(await handoff, isTrue);
+        expect(beforeFirst, isFalse);
+        expect(beforeLast, isFalse);
+        expect(store.values[SettingsKeys.galleryWalletOrder], '["c","b","a"]');
+        await _unmount(tester);
+      });
+    }
+
+    testWidgets('卡包排序写入失败时交接受阻，关闭顶部提示仍能从设置重试', (tester) async {
+      final store = _PendingSettingsStore({});
+      final app = await sortedWallet(tester, store);
+      final pending = store._pending.removeAt(0);
+      pending.$3.completeError(StateError('disk full'));
+      await tester.pumpAndSettle();
+      expect(find.text('卡包顺序未保存。'), findsOneWidget);
+      await _dismissFeedback(tester);
+      expect(app.settings.hasUnsavedSettings, isTrue);
+      await expectLater(
+        app.appUpdate!.beforeInstall(),
+        throwsA(isA<UpdateFailure>().having(
+          (failure) => failure.message, '提示', contains('重试保存'),
+        )),
+      );
+      bool? saved;
+      unawaited(app.handleMemoryPressure(true).then((value) => saved = value));
+      await tester.waitUntil(() => saved != null, '回收请求已结束');
+      expect(saved, isFalse);
+      await _openSettingsControl(tester, find.text('重试保存'));
+      await tester.tap(find.text('重试保存'));
+      await tester.pump();
+      expect(store._pending.single.$1, SettingsKeys.galleryWalletOrder);
+      store.releaseAll();
+      await tester.pumpAndSettle();
+      expect(find.text('重试保存'), findsNothing);
+      expect(store.values[SettingsKeys.galleryWalletOrder], '["b","c","a"]');
+      await expectLater(app.appUpdate!.beforeInstall(), completes);
+      await _unmount(tester);
+    });
+
     for (final glance in [true, false]) {
       testWidgets('安装与内存回收前识别${glance ? "速览" : "手势"}保存失败，重试只写未落盘的偏好', (
         tester,
@@ -9943,6 +10738,33 @@ void main() {
   );
 
   group('settings toggles after a completed read', () {
+    testWidgets('独立八达通恢复时钱包与系统 IDm 冲突，不能按任一标识展示或保存余额', (tester) async {
+      final app = await recoverWallet(
+        tester,
+        _Reader(_CardKind.octopus),
+        '50.00',
+      );
+      final capture = app.recoveredCapture!;
+      final wire = capture.toJson();
+      final snapshot = jsonDecode(capture.snapshotJson!) as Map;
+      snapshot['octopusPurse']['idm'] = '0101010203040507';
+      wire['snapshotJson'] = jsonEncode(snapshot);
+      app.recoveredCapture = RecoveryCapture.fromJson(wire);
+      final controller = tester.gallery;
+      for (final include in [true, false]) {
+        await app.setIncludeOctopusOverdraft(include);
+        await _settleIo(tester);
+        expect(controller.balanceFor(controller.current), '港币余额未读取');
+      }
+      expect(app.recoveredCapture?.canSave, isFalse);
+      expect(app.recoveredCapture?.frames, capture.frames);
+      await tester.openTransitData();
+      expect(find.text('港币余额未读取'), findsWidgets);
+      expect(find.text('可透支额度'), findsNothing);
+      expect((await tester.savedCards(app.cardRepository))!, isEmpty);
+      await _unmount(tester);
+    });
+
     for (final fill in [0, 0xFF]) {
       testWidgets('八达通旧现场和卡包不把整块 $fill 填充的历史读数当成港币余额', (tester) async {
         final app = await recoverWallet(
@@ -10015,6 +10837,48 @@ void main() {
         expect(find.text('港币余额未读取'), findsWidgets);
         _expectKey(ValueKey('wallet-number-${card.id}'), findsNothing);
         expect((await tester.savedCards(repo))!.single, card);
+        await _unmount(tester);
+      });
+    }
+
+    for (final dual in [false, true]) {
+      testWidgets('八达通 8008 专家钱包仅取同一 IDm 的已读金额，含 TU=$dual', (tester) async {
+        final app = await recoverWallet(
+          tester,
+          dual
+              ? (_OctopusTunionReader()..balanceFen = 4205)
+              : _Reader(_CardKind.octopus),
+          '50.00',
+        );
+        final capture = app.recoveredCapture!;
+        await _navigate(tester, 'expert');
+        final header = find.textContaining('FeliCa 8008');
+        await tester.ensureVisibleAndSettle(header);
+        await tester.tapAndSettle(header);
+        _expectLabels(['八达通钱包 · HKD', r'HK$50.00']);
+        await app.setIncludeOctopusOverdraft(true);
+        await _settleIo(tester);
+        expect(find.text(r'HK$85.00'), findsOneWidget);
+
+        for (final missing in [false, true]) {
+          final snapshot = jsonDecode(capture.snapshotJson!) as Map;
+          final system = snapshot['felicaSystems']['8008'] as Map;
+          if (missing) {
+            system.remove('idm');
+          } else {
+            system['idm'] = '0101090909090909';
+          }
+          app.recoveredCapture = RecoveryCapture(
+            readAt: capture.readAt,
+            summary: capture.summary,
+            frames: capture.frames,
+            snapshotJson: jsonEncode(snapshot),
+          );
+          await app.setIncludeOctopusOverdraft(missing);
+          await _settleIo(tester);
+          expect(find.text('港币余额未读取'), findsOneWidget);
+          _expectLabels([r'HK$50.00', r'HK$85.00', '¥42.05'], findsNothing);
+        }
         await _unmount(tester);
       });
     }
@@ -10947,6 +11811,44 @@ void main() {
     }
     expect(find.text('22 次'), findsOneWidget);
     expect(find.byTooltip('导出本卡记录'), findsOneWidget);
+    await _unmount(tester);
+  });
+
+  testWidgets('卡包按下旧卡后取消不扫描档案正文，确认进入时仍核对旧详情', (tester) async {
+    const id = 'legacy-press';
+    final reads = _WalletDetailReads();
+    final db = _interceptedArchive(reads);
+    final repo = CardRepository(db);
+    await _showGallery(tester, database: db);
+    await tester.runAsync(
+      () => repo.importDocuments([_journeyCard(id, 22, numberSuffix: 498)]),
+    );
+    await _awaitStoredView(tester, db, id);
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    // Exercise the press itself without a prepared in-memory detail.
+    tester.binding.handleMemoryPressure();
+    await tester.runAsync(
+      () => db.customStatement(
+        'UPDATE archive_display_index SET format=9 WHERE card_id=?',
+        [id],
+      ),
+    );
+    reads.detailQueries = 0;
+    reads.detailSourceChecks = 0;
+    const key = ValueKey('wallet-card-$id');
+    final gesture = await tester.startGesture(tester.getCenter(find.byKey(key)));
+    try {
+      await tester.waitUntil(() => reads.detailQueries > 0, '按下即核对本卡索引');
+    } finally {
+      await gesture.cancel();
+    }
+    await _settleIo(tester);
+    expect(reads.detailSourceChecks, 0);
+    expect(tester.gallery.liveLedgers, isEmpty);
+    await tester.tapKeyAndLoad(key);
+    expect(tester.gallery.liveLedgers[id], hasLength(22));
+    expect(reads.detailSourceChecks, 1);
     await _unmount(tester);
   });
 
@@ -11896,7 +12798,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 220));
     expect(successes, isEmpty);
     expect(controller.readState, GalleryReadState.reading);
-    _expectLabels(['把交通卡贴近手机背面', '正在等待 NFC 卡片']);
+    _expectLabels(['正在整理读卡结果', '已读完卡片，可以移开']);
+    expect(find.text('正在等待 NFC 卡片'), findsNothing);
+    expect(find.text('把交通卡贴近手机背面'), findsNothing);
+    final progress = tester.widget<LinearProgressIndicator>(
+      find.byKey(const ValueKey('home-read-progress')),
+    );
+    expect(progress.semanticsLabel, '正在整理读卡结果');
     expect(find.textContaining('读取完成'), findsNothing);
     if (boundary != null) {
       await captureGalleryFrame(

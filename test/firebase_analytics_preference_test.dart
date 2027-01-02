@@ -191,6 +191,73 @@ void main() {
     return preference;
   }
 
+  for (final enable in [false, true]) {
+    testWidgets('设置页写入本机后立即显示新授权，平台确认前保持禁用 enable=$enable', (tester) async {
+      final store = _DelayedConsentStore()
+        ..values[SettingsKeys.legalConsent] = enable
+            ? 'v3:analytics-off'
+            : 'v3:analytics-on';
+      await tester.mountAndSettle(withPreference(store));
+      final applied = Completer<void>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'setCollectionEnabled');
+        expect(call.arguments, enable);
+        await applied.future;
+        return null;
+      });
+
+      await tester.tap(tile);
+      await tester.pump();
+      expect(tester.widget<SwitchListTile>(tile).value, !enable);
+      final write = preferenceOf(tester).pendingWrite!()!;
+      store.release.complete();
+      await tester.pumpAndSettle();
+      expect(
+        store.values[SettingsKeys.legalConsent],
+        enable ? 'v3:analytics-on' : 'v3:analytics-off',
+      );
+      final pending = tester.widget<SwitchListTile>(tile);
+      expect(preferenceOf(tester).pendingWrite!(), same(write));
+      expect(pending.onChanged, isNull);
+      applied.complete();
+      await tester.pumpAndSettle();
+      expect(await write, isTrue);
+      expect(tester.widget<SwitchListTile>(tile).onChanged, isNotNull);
+      expect(pending.value, enable);
+    });
+  }
+
+  testWidgets('开启分析失败并回写关闭后，等待停用回执时已显示关闭', (tester) async {
+    final store = MemorySettingsStore({
+      SettingsKeys.legalConsent: 'v3:analytics-off',
+    });
+    await tester.mountAndSettle(withPreference(store));
+    final enabling = Completer<void>();
+    final disabling = Completer<void>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.arguments == true) {
+        await enabling.future;
+        throw PlatformException(code: 'FAIL');
+      }
+      await disabling.future;
+      return null;
+    });
+
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    enabling.complete();
+    await tester.pumpAndSettle();
+    expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+    final pending = tester.widget<SwitchListTile>(tile);
+    expect(pending.onChanged, isNull);
+    disabling.complete();
+    await tester.pumpAndSettle();
+    expect(pending.value, isFalse);
+    expect(tester.widget<SwitchListTile>(tile).onChanged, isNotNull);
+    expect(find.textContaining('请重试'), findsOneWidget);
+  });
+
   for (final hasSdk in [true, false]) {
     testWidgets('查询期间撤回先保存关闭选择，迟到查询不会启动采集 hasSdk=$hasSdk', (tester) async {
       final query = delayQuery();
@@ -451,6 +518,16 @@ void main() {
     expect(changes, isEmpty);
     expect(find.byKey(home), findsOneWidget);
   });
+}
+
+class _DelayedConsentStore extends MemorySettingsStore {
+  final release = Completer<void>();
+
+  @override
+  Future<void> write(String key, String value) async {
+    await release.future;
+    await super.write(key, value);
+  }
 }
 
 class _RollbackFailingStore extends MemorySettingsStore {

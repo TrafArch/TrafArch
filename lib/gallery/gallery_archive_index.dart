@@ -3,6 +3,16 @@ part of 'gallery_app.dart';
 _WalletCardView? _indexedDetail((ArchiveDisplayEntry, bool, int) request) {
   final (entry, overdraft, format) = request;
   final view = _ArchiveDisplayCodec.detail(entry, overdraft: overdraft);
+  if (format < 12) {
+    // A rejected time could also discard a valid debit day. Mixed or
+    // overflowing totals do not have an aggregate undated count.
+    final spending = view.spending;
+    if (spending != null &&
+        (spending.undatedCount > 0 ||
+            spending.currency == null && spending.debitGroups.isNotEmpty)) {
+      return null;
+    }
+  }
   if (format < 7) {
     // Older indexes could include a padding-only rail slot. Undated rows
     // sort last. Inspect just that tail on the detail worker, without
@@ -20,12 +30,20 @@ _WalletCardView? _indexedDetail((ArchiveDisplayEntry, bool, int) request) {
 /// One physical press only. The tap owns this read if it is confirmed.
 /// The same revision check is still required even if the finger was held.
 class _WalletOpen {
-  _WalletOpen(ArchiveDisplayIndex index, this.id, this.overdraft) {
-    entry = index.readWithFormat(id).then((stored) {
+  _WalletOpen(
+    ArchiveDisplayIndex index,
+    this.id,
+    this.overdraft, {
+    bool pressed = false,
+  }) {
+    if (pressed) _gesture = Completer<bool>();
+    _entry = index.readWithFormat(id, confirmLegacy: _gesture?.future).then((
+      stored,
+    ) {
       if (stored == null) return null;
       final (:entry, :format) = stored;
       rebuilding = format < ArchiveDisplayIndex.format;
-      if (!cancelled) {
+      if (!_cancelled) {
         view = compute(
           _indexedDetail,
           (entry, overdraft, format),
@@ -36,15 +54,28 @@ class _WalletOpen {
     });
     // A cancelled gesture has no consumer. A confirmed tap awaits the
     // original future and receives any database error normally.
-    entry.ignore();
+    _entry.ignore();
   }
 
   final String id;
   final bool overdraft;
-  late final Future<ArchiveDisplayEntry?> entry;
+  late final Future<ArchiveDisplayEntry?> _entry;
   Future<_WalletCardView?>? view;
   bool rebuilding = false;
-  bool cancelled = false;
+  bool _cancelled = false;
+  Completer<bool>? _gesture;
+
+  Future<ArchiveDisplayEntry?> confirm() {
+    _gesture?.complete(true);
+    _gesture = null;
+    return _entry;
+  }
+
+  void cancel() {
+    _cancelled = true;
+    _gesture?.complete(false);
+    _gesture = null;
+  }
 }
 
 /// Observe the pointer without entering the gesture arena. InkWell still
@@ -278,6 +309,7 @@ class _ArchiveDisplayCodec {
               record.context.displayCardType == CardTypes.shanghaiTransitUnion,
         );
     final common = {'id': key.id, 'revision': key.revision, 'header': header};
+    final excluded = adjust ? _AnnualLedgerCapture() : null;
     final detail = _ArchiveDetailPages.write(
       metadata: {
         ...common,
@@ -286,15 +318,19 @@ class _ArchiveDisplayCodec {
           'manualNumber': ?history.cardExtensions['suicaManualNumber'],
       },
       records: records,
-      excludingOverdraft: adjust
-          ? _galleryRecords(history, false, batchRecords: slots)
+      excludingOverdraft: excluded != null
+          ? _galleryRecords(
+              history,
+              false,
+              annual: excluded,
+              batchRecords: slots,
+            )
           : null,
       spending: spending,
     );
     // Report pages use only verified rides, their ticket and drill-down
-    // fields. Do not read the wallet's debit groups, raw event lists,
-    // non-ride transactions or duplicate balance variants across all cards.
-    final annual = _AnnualPages.write(common, capture);
+    // fields. Reuse the wallet's second pass only for differing balances.
+    final annual = _AnnualPages.write(common, capture, excluded);
 
     // The wallet preview uses only the latest capture unless its balance
     // needs an earlier source. Do not add a brand from an older capture.

@@ -98,8 +98,8 @@ class _GalleryAdaptiveNavigationState
       excluding: !enabled,
       child: IgnorePointer(
         ignoring: !enabled,
-        child: Material(
-          key: const ValueKey('gallery-navigation'),
+        child: _GallerySurface(
+          surfaceKey: const ValueKey('gallery-navigation'),
           color: tokens.surface,
           child: DecoratedBox(
             decoration: BoxDecoration(

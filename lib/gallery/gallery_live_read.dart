@@ -88,6 +88,7 @@ class _GalleryLiveRead extends ChangeNotifier
   late final _annual = _GalleryAnnualState(
     app.cardRepository,
     _indexer.discard,
+    () => app.includeShanghaiOverdraft,
     () {
       _indexer.schedule();
       notifyListeners();
@@ -113,8 +114,7 @@ class _GalleryLiveRead extends ChangeNotifier
   StreamSubscription<List<_WalletCardView>>? _detailSubscription;
   List<_WalletIndexCard> _walletCards = const [];
   late final Future<void> _walletOrderReady;
-  Future<void> _walletOrderWrites = Future.value();
-  List<String>? _pendingWalletOrder;
+  int _walletOrderRevision = 0;
   List<GalleryCard>? _syncedWallet;
   Map<String, _WalletCardView> _detail = const {};
   Map<String, _WalletCardView>? _syncedDetail;
@@ -712,32 +712,28 @@ class _GalleryLiveRead extends ChangeNotifier
     }
   }
 
-  void _saveWalletOrder(List<String> ids) {
+  Future<void> _saveWalletOrder(List<String> ids) async {
     if (_disposed) return;
-    _pendingWalletOrder = ids;
-    _walletOrderWrites = _walletOrderWrites.then((_) async {
-      try {
-        await app.settings.store.write(
-          SettingsKeys.galleryWalletOrder,
-          jsonEncode(ids),
-        );
-      } catch (_) {
-        if (_disposed || !identical(_pendingWalletOrder, ids)) return;
-        final context = _host;
-        if (context == null || !context.mounted) return;
-        GalleryFeedbackHost.show(
-          context,
-          '卡包顺序未保存。',
-          type: GalleryFeedbackType.error,
-          actionLabel: '重试保存',
-          onAction: () {
-            if (identical(_pendingWalletOrder, ids)) _saveWalletOrder(ids);
-          },
-        );
-        return;
-      }
-      if (identical(_pendingWalletOrder, ids)) _pendingWalletOrder = null;
-    });
+    final revision = ++_walletOrderRevision;
+    final settings = app.settings;
+    await settings.setWalletOrder(ids);
+    bool current() =>
+        !_disposed &&
+        revision == _walletOrderRevision &&
+        settings.walletOrderUnsaved;
+    final context = _host;
+    if (!current() || context == null || !context.mounted) return;
+    final feedback = GalleryFeedbackHost.messengerOf(
+      context,
+      owner: settings,
+      isActive: current,
+    );
+    feedback(
+      '卡包顺序未保存。',
+      type: GalleryFeedbackType.error,
+      actionLabel: '重试保存',
+      onAction: () => _saveWalletOrder(ids),
+    );
   }
 
   void _watchWallet(bool enabled) {
@@ -823,6 +819,7 @@ class _GalleryLiveRead extends ChangeNotifier
         app.cardRepository.displayIndex,
         id,
         app.includeShanghaiOverdraft,
+        pressed: true,
       );
     }
   }
@@ -830,7 +827,7 @@ class _GalleryLiveRead extends ChangeNotifier
   void _endArchivePress([int? pointer]) {
     if (_press == null || pointer != null && _press?.pointer != pointer) return;
     _press = null;
-    _pressedCard?.cancelled = true;
+    _pressedCard?.cancel();
     _pressedCard = null;
     if (_annual.cancelPress()) _indexer.schedule();
   }
@@ -874,10 +871,14 @@ class _GalleryLiveRead extends ChangeNotifier
       final ready = prepared is Future<_WalletDetailCache?>
           ? await prepared
           : prepared;
-      if (_disposed || request != _detailRequest) return;
+      if (_disposed || request != _detailRequest) {
+        pressed?.cancel();
+        return;
+      }
       _lastDetail = ready ?? _WalletDetailCache(id, includeOverdraft);
     }
     final cache = _lastDetail;
+    if (cache?._result != null) pressed?.cancel();
     final views = _watchCardViews(
       id,
       includeOverdraft,
@@ -935,7 +936,7 @@ class _GalleryLiveRead extends ChangeNotifier
     if (cache?._result == null) {
       final opening =
           pressed ?? _WalletOpen(repository.displayIndex, id, overdraft);
-      final entry = await opening.entry;
+      final entry = await opening.confirm();
       if (_disposed || request != _detailRequest) return;
       if (entry != null) {
         allowSectionChoice();
@@ -1048,7 +1049,10 @@ class _GalleryLiveRead extends ChangeNotifier
     if (_disposed) return;
     // A failed or cancelled attempt keeps its last caption while fading out.
     promptStage = switch (app.scan.phase) {
-      _ when _hasCompletedCurrentRead => _ReadPromptStage.waiting,
+      // A fresh manual wait can retain the previous result until the next
+      // tag arrives. Preparing this read's ledger or face needs no new tap.
+      _ when _hasCompletedCurrentRead =>
+        _guiding ? _ReadPromptStage.waiting : _ReadPromptStage.processing,
       ScanPhase.waiting => _ReadPromptStage.waiting,
       ScanPhase.reading => _ReadPromptStage.reading,
       ScanPhase.processing => _ReadPromptStage.processing,
@@ -1604,10 +1608,21 @@ class _GalleryLiveRead extends ChangeNotifier
         primaryWalletExpiry ??
         capturedCardExpiryDate(capturedHistory?.latestCapture?.snapshot);
     final countWallet = recoveredCountWallet;
-    final capturedBalance = tuReaderText(summary['balanceText']);
+    // Older checkpoints could label an unsuccessful 8008 selection as an
+    // unread HKD purse. A generic FeliCa result has no such account evidence.
+    final product = FelicaCardType.values
+        .where((type) => type.name == summary['productType'])
+        .firstOrNull;
+    final genericFelica =
+        product == FelicaCardType.unknown ||
+        (product == null && summary['cardType'] == 'felica_generic');
+    final balanceSummary = genericFelica ? const <String, Object?>{} : summary;
+    final capturedBalance = tuReaderText(balanceSummary['balanceText']);
     final snapshot = capturedHistory?.latestCapture?.snapshot;
-    final purse = capturedOctopusPurse(snapshot);
-    final blankPurse = purse == null && hasBlankOctopusPurse(snapshot);
+    final conflict = RecoveryCapture.hasConflictingOctopusIds(snapshot);
+    final purse = conflict ? null : capturedOctopusPurse(snapshot);
+    final rejectedPurse =
+        conflict || (purse == null && hasBlankOctopusPurse(snapshot));
     final hkdText =
         capturedBalance?.startsWith(r'HK$') == true ||
         capturedBalance?.startsWith('港币') == true;
@@ -1615,8 +1630,8 @@ class _GalleryLiveRead extends ChangeNotifier
     // Keep the card face bound to the Octopus HKD amount or its read status.
     final octopusBalance =
         purse != null ||
-        blankPurse ||
-        summary['octopusInclusiveBalanceMinor'] is int ||
+        rejectedPurse ||
+        balanceSummary['octopusInclusiveBalanceMinor'] is int ||
         capture.pending?.identity.cardType == CardTypes.octopusTunion ||
         capture.pending?.identity.cardType == CardTypes.octopus ||
         evidence.any((app) => app.appId == 'octopus' && app.confirmed) ||
@@ -1637,7 +1652,7 @@ class _GalleryLiveRead extends ChangeNotifier
         ? switch (purse?.balanceMinor) {
             final minor? => GalleryCurrency.hkd.format(minor),
             null when purse != null => '港币净余额未知（卡类未确认）',
-            null when blankPurse => '港币余额未读取',
+            null when rejectedPurse => '港币余额未读取',
             null => hkdText ? capturedBalance!.split(' (￥').first : '港币余额未读取',
           }
         : capturedBalance;
@@ -1666,14 +1681,14 @@ class _GalleryLiveRead extends ChangeNotifier
         ? 'MOP'
         : octopusBalance
         ? 'HKD'
-        : tuReaderText(summary['currencyCode']) ??
+        : tuReaderText(balanceSummary['currencyCode']) ??
               tuReaderText(capture.pending?.currencyCode) ??
               decodedCurrency ??
               context?.currencyCode;
     final cardNumber =
         tuReaderText(summary['cardNumber']) ??
         tuReaderText(fallback?.cardNumber);
-    final balanceFen = switch (summary['balanceFen']) {
+    final balanceFen = switch (balanceSummary['balanceFen']) {
       final int amount => amount,
       _ when rawBalance == null => _recoveredPendingBalance(
         fallback,
@@ -1682,9 +1697,6 @@ class _GalleryLiveRead extends ChangeNotifier
       ),
       _ => null,
     };
-    final product = FelicaCardType.values
-        .where((type) => type.name == summary['productType'])
-        .firstOrNull;
     final isFelica = summary['idm'] is String || product != null;
     final applications = <String>{
       if (product == FelicaCardType.suica) 'suica',
@@ -1792,8 +1804,8 @@ class _GalleryLiveRead extends ChangeNotifier
           : currency ?? (sameSavedRead ? saved.card.currencyCode : null),
       octopusInclusiveBalanceMinor:
           purse?.includingReserveMinor ??
-          switch (summary['octopusInclusiveBalanceMinor']) {
-            final int minor when !blankPurse => minor,
+          switch (balanceSummary['octopusInclusiveBalanceMinor']) {
+            final int minor when !rejectedPurse => minor,
             _ => null,
           },
       city: saved?.card.city ?? tuReaderText(identity?.cityName) ?? '未知',
@@ -1977,7 +1989,9 @@ class _GalleryLiveRead extends ChangeNotifier
     try {
       if (_closing) {
         await app.stop();
-      } else if (!app.finishingReadLocally) {
+      } else if (!app.finishingReadLocally && !_deciding && _conflict == null) {
+        // A local save prompt owns no NFC session. Cancelling it here would
+        // record a skip even though the user only opened the QR page.
         await cancel();
       }
       if (_disposed || _qrOpenInterrupted || !_homeVisible) return true;
@@ -3250,6 +3264,7 @@ List<GalleryRecord> _galleryRecords(
         infos: infos,
         journey: journey,
         citySystem: 'tu',
+        includeWalletKeys: history.importedRecords.isNotEmpty,
       ),
       if (repeated.isNotEmpty) 'repeatedTransactionSources': repeated,
       if (adjustedRide.isNotEmpty) 'adjustedRideSources': adjustedRide,
@@ -3281,14 +3296,24 @@ List<GalleryRecord> _galleryRecords(
   }
   final cu = projectCuArchive(history);
   if (cu.issues.isNotEmpty) annual?.partial = true;
-  final independent = partitionShanghaiArchiveMirroredRecords(
+  final cuPartition = partitionShanghaiArchiveMirroredRecords(
     history: history,
     cityUnion: cu,
-  ).independent;
-  final cuEntries = describeCuTrips(
-    independent,
-    amountsInFen: cu.transactionsInCnyFen(history.batches),
   );
+  final independent = cuPartition.independent;
+  late final repeatedCu = cu.repeatedDebits(
+    history.batches,
+    mirrored: cuPartition.mirrored.toSet(),
+  );
+  final cnyCu = cu.transactionsInCnyFen(history.batches);
+  final cuEntries = describeCuTrips(independent, amountsInFen: cnyCu);
+  // Keep every captured location on its ticket. Only the observations
+  // retained for spending can also witness a TU-Reader wallet debit.
+  final repeatedInfos = <TripEntryInfo>{
+    if (history.importedRecords.isNotEmpty && repeatedCu.isNotEmpty)
+      for (final (index, view) in independent.indexed)
+        if (repeatedCu.contains(view)) cuEntries[index].info,
+  };
   final cuJourneys = projectJourneys(
     cuEntries.map((entry) => entry.journeyEvent!.withPayload(entry)),
   );
@@ -3303,9 +3328,16 @@ List<GalleryRecord> _galleryRecords(
       journey: journey.state == JourneyState.completed ? journey : null,
       event: entry.journeyEvent,
       citySystem: 'cu',
+      includeWalletKeys: history.importedRecords.isNotEmpty,
+      repeatedWalletInfos: repeatedInfos,
     );
     records.add(row);
-    annual?.cityUnion(row, journey, cu, cuSources!);
+    if (annual != null &&
+        !journey.events.any(
+          (event) => repeatedCu.contains(cuSources![event.payload]),
+        )) {
+      annual.cityUnion(row, journey, cu, cuSources!);
+    }
   }
   for (final local in history.localCardRecords) {
     final profile = localTripProfileOf(local.fields, cardType: local.cardType);
@@ -3373,7 +3405,17 @@ List<GalleryRecord> _galleryRecords(
       );
     }
   }
-  _appendImportedRecords(records, suicaRecords, history, annual: annual);
+  if (history.importedRecords.isNotEmpty) {
+    _appendImportedRecords(
+      records,
+      suicaRecords,
+      history,
+      mirroredCu: cuPartition.mirrored.where(
+        (view) => cnyCu.contains(view) && !repeatedCu.contains(view),
+      ),
+      annual: annual,
+    );
+  }
 
   // Extract each clock once. Equal or absent clocks keep the existing
   // order from the card history, including at a Suica day boundary.
@@ -3449,25 +3491,47 @@ GalleryRecord _fieldJsonGalleryRecord(Map<String, dynamic> fields) {
   };
 }
 
+const _tuWalletAid = 'A000000632010105';
+const _cuWalletAid = 'A00000000386980701';
+
 void _appendImportedRecords(
   List<GalleryRecord> records,
   List<GalleryRecord> suicaRecords,
   ArchiveHistoryResult history, {
+  required Iterable<CuTransactionView> mirroredCu,
   _AnnualLedgerCapture? annual,
 }) {
-  final matches = pairTuReaderWalletRows([
-    for (final (index, row) in records.indexed)
-      for (final key
-          in (row['walletRecordKeys'] as Set<TuReaderWalletKey>?) ??
-              const <TuReaderWalletKey>{})
-        (key, row['isoDate'] as String?, index),
-  ], history.importedRecords);
+  // A hidden CU debit still owns its wallet key. Use its own day even
+  // when the visible TU ticket crosses midnight. Multiple mirrors of the
+  // same bytes cannot establish a unique slot for an imported record.
+  final mirrorDays = <TuReaderWalletKey, String?>{};
+  for (final view in mirroredCu) {
+    if (view.record.sfi != 0x18 || (view.interpretedAmountFen ?? 0) >= 0) {
+      continue;
+    }
+    final raw = tuReaderHex(view.record.rawHex);
+    if (raw == null) continue;
+    mirrorDays.update(
+      (_tuWalletAid, 0x18, raw),
+      (_) => null,
+      ifAbsent: () => view.recordedDay,
+    );
+  }
+  final native = <(TuReaderWalletKey, String?, int)>[];
+  for (final (index, row) in records.indexed) {
+    final keys = row['walletRecordKeys'] as Set<(TuReaderWalletKey, String?)>?;
+    if (keys == null) continue;
+    for (final (key, day) in keys) {
+      native.add((key, day, index));
+      if (mirrorDays.containsKey(key)) {
+        native.add(((_cuWalletAid, 0x18, key.$3), mirrorDays[key], index));
+      }
+    }
+  }
+  final matches = pairTuReaderWalletRows(native, history.importedRecords);
   final nativeKeys = annual == null
       ? const <TuReaderWalletKey>{}
-      : <TuReaderWalletKey>{
-          for (final row in records)
-            ...?(row['walletRecordKeys'] as Set<TuReaderWalletKey>?),
-        };
+      : {for (final (key, _, _) in native) key};
   for (final (sourceIndex, imported) in history.importedRecords.indexed) {
     if (tuReaderOriginals(imported).isEmpty) {
       if (history.isFieldRecord(sourceIndex)) {
@@ -3511,7 +3575,14 @@ void _appendImportedRecords(
   }
 }
 
-(String, int, String)? _walletRecordKey(TripEntryInfo info, String? system) {
+// A completed ticket is filed under its arrival day. Its wallet entries
+// retain their own civil days, including a fare adjustment before midnight.
+String? _tuWalletDay(DateTime? time, String dateText) {
+  if (time != null) return _tripIsoDay(time);
+  return galleryRecordedDate({'isoDate': dateText}) == null ? null : dateText;
+}
+
+TuReaderWalletKey? _walletRecordKey(TripEntryInfo info, String? system) {
   final raw = tuReaderHex(info.rawHex);
   if (raw == null) return null;
   if (system == 'tu') {
@@ -3520,13 +3591,13 @@ void _appendImportedRecords(
       '0x1E 过程记录' when raw.length == 96 => 0x1e,
       _ => null,
     };
-    return sfi == null ? null : ('A000000632010105', sfi, raw);
+    return sfi == null ? null : (_tuWalletAid, sfi, raw);
   }
   if (system == 'cu' && raw.length == 46) {
     final label = RegExp(r'^CU 0x([0-9A-F]{2})(?: #\d+)?$')
         .firstMatch(info.sourceLabel);
     if (label != null) {
-      return ('A00000000386980701', int.parse(label[1]!, radix: 16), raw);
+      return (_cuWalletAid, int.parse(label[1]!, radix: 16), raw);
     }
   }
   return null;
@@ -3535,7 +3606,7 @@ void _appendImportedRecords(
 GalleryRecord _tuReaderGalleryRecord(Map<String, dynamic> row) {
   // Full backups retain scalar source fields, including older non-text values.
   // Bad display metadata must not prevent the other rows from being shown.
-  final time = tuReaderText(row['time']);
+  final time = galleryFieldRecordTime(row);
   final prefix = tuReaderDay(time);
   final day = galleryRecordedDate({'isoDate': prefix}) == null ? null : prefix;
   final type = tuReaderText(row['record_type']);
@@ -3599,7 +3670,7 @@ GalleryRecord _tuReaderGalleryRecord(Map<String, dynamic> row) {
     'mode': type ?? '其他',
     'date': day ?? '未知日期',
     'isoDate': day,
-    'time': day == null || time == null || time.length < 19
+    'time': day == null || time == null || time.length < 16
         ? '未记录'
         : time.substring(11),
     'amount': tuReaderText(row['amount']) ?? '未知',
@@ -3623,6 +3694,8 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   JourneyPresentation<TripCardPresentation<T>>? journey,
   JourneyEvent<TripEntryInfo>? event,
   String? citySystem,
+  bool includeWalletKeys = false,
+  Set<TripEntryInfo> repeatedWalletInfos = const {},
 }) {
   final info = entry.info;
   final storedEvents = journey?.events ?? const [];
@@ -3844,9 +3917,18 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       'city': city,
     'foreign': info.remoteCityText != null,
     'rawHex': info.rawHex,
-    if (citySystem != null)
+    if (includeWalletKeys && citySystem == 'tu')
       'walletRecordKeys': {
-        for (final item in infos) ?_walletRecordKey(item, citySystem),
+        for (final item in storedEvents)
+          if (_walletRecordKey(item.payload.info, citySystem) case final key?)
+            (key, _tuWalletDay(item.endpoint.time, item.payload.dateText)),
+      }
+    else if (includeWalletKeys && citySystem == 'cu')
+      'walletRecordKeys': {
+        for (final item in infos)
+          if (!repeatedWalletInfos.contains(item))
+            if (_walletRecordKey(item, citySystem) case final key?)
+              (key, clock.isoDate),
       },
     if (terminals.isNotEmpty)
       'terminalNumbers': List<_GalleryTripTerminal>.unmodifiable(terminals),
@@ -4191,17 +4273,7 @@ extension _GalleryLivePages on _GalleryViewState {
               ),
             if (tab == ExpertReadTab.information) ...[
               ApplicationEvidencePanel(applications: live.currentApplications),
-              ..._felicaSystemPanels(
-                live.currentFelicaSystems,
-                live.app.recoveredCapture == null
-                    ? live.app.currentOctopusResult?.idmHex
-                    : switch (live
-                          .recoveredSnapshot
-                          ?.extensions['octopusPurse']) {
-                        {'idm': final String idm} => idm,
-                        _ => null,
-                      },
-              ),
+              ..._felicaSystemPanels(live),
             ],
             _gap(),
             _caption('以上为本次读取保存在内存中的字段，未捕获内容保持未知。'),
@@ -4271,6 +4343,7 @@ extension _GalleryLivePages on _GalleryViewState {
       _balanceCurrency(c.current) ??
       c.current.currencyCode ??
       (app.recoveredCapture != null ||
+              app.felicaResult?.cardProductType == FelicaCardType.unknown ||
               app.parsedCard?.parserId == CardParserIds.tunionCash
           ? '未知'
           : app.accountCurrency.code);
@@ -4372,19 +4445,8 @@ extension _GalleryLivePages on _GalleryViewState {
               ['IC卡提供机构', app.cardProviders?.icCard.displayText ?? '未提供'],
             ],
           },
-        if (felica != null)
-          {
-            'title': 'FeliCa',
-            'open': true,
-            'rows': <List<String>>[
-              ['产品', felica.displayName],
-              ['IDm', felica.idm ?? '未知'],
-              ['系统码', felica.systemCodeText],
-              ['识别状态', felica.stateText],
-              if (felica.transitCapability case final capability?)
-                ['交通功能', capability],
-            ],
-          },
+        if (_expertFelicaRows(live) case final rows?)
+          {'title': 'FeliCa', 'open': true, 'rows': rows},
         if (local != null && app.applications.isEmpty)
           {
             'title': '本地卡应用',
@@ -4409,8 +4471,55 @@ extension _GalleryLivePages on _GalleryViewState {
     return _liveTransitSections(live);
   }
 
-  List<Widget> _felicaSystemPanels(Object? systems, String? octopusIdm) => [
-    if (systems is Map)
+  _ExpertRows? _expertFelicaRows(_GalleryLiveRead live) {
+    if (live.app.felicaResult case final card?) {
+      return [
+        ['产品', card.displayName],
+        ['IDm', card.idm ?? '未知'],
+        ['系统码', card.systemCodeText],
+        ['识别状态', card.stateText],
+        if (card.transitCapability case final capability?) ['交通功能', capability],
+      ];
+    }
+    // A single-system Suica has no per-system panel. Its identity is frozen
+    // in the capture, while the human-readable status lives in its summary.
+    final snapshot = live.recoveredSnapshot;
+    final decoded = live.recoveredDecoded;
+    final isSuica = decoded?['productType'] == FelicaCardType.suica.name;
+    if (snapshot?.extensions['felicaSystems'] != null ||
+        decoded?['systemResults'] != null) {
+      return null;
+    }
+    final fields = switch (snapshot?.extensions['suica']) {
+      final Map section
+          when section['version'] == 1 &&
+              snapshot?.context.systemId == 'felica_suica' =>
+        section,
+      null when snapshot == null && isSuica => decoded,
+      _ => null,
+    };
+    final codes = fields?['systemCodes'];
+    if (codes is! List ||
+        codes.isEmpty ||
+        !codes.every((code) => code is int && code == 0x0003)) {
+      return null;
+    }
+    final idm = SuicaArchiveIdentity.normalizeIdm(tuReaderText(fields?['idm']));
+    final matches =
+        isSuica &&
+        idm != null &&
+        SuicaArchiveIdentity.normalizeIdm(tuReaderText(decoded?['idm'])) == idm;
+    final summary = matches ? decoded : null;
+    return [
+      ['产品', tuReaderText(summary?['displayName']) ?? '未知'],
+      ['IDm', idm ?? '未知'],
+      ['系统码', FelicaHex.systemCodeText(codes.cast<int>())],
+      ['识别状态', tuReaderText(summary?['stateText']) ?? '未知'],
+    ];
+  }
+
+  List<Widget> _felicaSystemPanels(_GalleryLiveRead live) => [
+    if (live.currentFelicaSystems case final Map systems)
       for (final entry in systems.entries)
         if (entry.value case final Map fields)
           _expandLazy(
@@ -4438,26 +4547,81 @@ extension _GalleryLivePages on _GalleryViewState {
                           when code.isNotEmpty)
                         code,
                     ].join(' · '),
-                    (entry.key == '8008' &&
-                                octopusIdm != null &&
-                                fields['idm'] == octopusIdm &&
-                                wallet['kind'] == 'octopusHkd' &&
-                                wallet['currency'] == 'HKD'
-                            ? c.balanceFor(c.current)
-                            : wallet['balanceText'] ??
+                    entry.key == '8008' &&
+                            wallet['kind'] == 'octopusHkd' &&
+                            wallet['currency'] == 'HKD'
+                        ? _octopusWalletText(live, fields, wallet)
+                        : (wallet['balanceText'] ??
                                   wallet['errorMessage'] ??
                                   wallet['note'] ??
                                   '余额未知')
-                        .toString(),
+                              .toString(),
                   ),
             ],
           ),
   ];
 
+  String _octopusWalletText(_GalleryLiveRead live, Map system, Map wallet) {
+    const unread = '港币余额未读取';
+    if (wallet['readState'] != 'success') {
+      return tuReaderText(wallet['errorMessage']) ??
+          tuReaderText(wallet['note']) ??
+          unread;
+    }
+    final idm = system['idm'];
+    if (idm is! String || !OctopusBalanceReader.isValidIdm(idm)) return unread;
+    final OctopusPurseValue? purse;
+    final snapshot = live.recoveredSnapshot;
+    if (live.app.recoveredCapture == null) {
+      final result = live.app.currentOctopusResult;
+      purse = result?.idmHex == idm ? result?.purseValue : null;
+    } else if (snapshot?.extensions['octopusPurse'] case final entry?) {
+      purse = entry is Map && entry['idm'] == idm
+          ? capturedOctopusPurse(snapshot)
+          : null;
+    } else {
+      // A Suica capture keeps the secondary purse only in its 8008 group.
+      // Its primary balance and IDm belong to the JPY wallet.
+      if (live.recoveredDecoded
+          case {'systemResults': {'8008': {'idm': final String capturedIdm}}}
+          when capturedIdm != idm) {
+        return unread;
+      }
+      final frozen = wallet['octopusPurse'];
+      if (frozen is! Map) return unread;
+      final raw = frozen['raw'];
+      final type = OctopusIssueType.values
+          .where((type) => type.name == frozen['issueType'])
+          .singleOrNull;
+      if (raw is! int ||
+          raw < 0 ||
+          raw > 0xFFFFFFFF ||
+          type == null ||
+          hasBlankOctopusBalanceBlock(system, idm: idm, raw: raw)) {
+        return unread;
+      }
+      purse = OctopusPurseValue(raw, issueType: type);
+      if (purse.includingReserveMinor != frozen['includingReserveMinor'] ||
+          purse.reserveMinor != frozen['reserveMinor'] ||
+          purse.balanceMinor != wallet['balanceMinorUnits']) {
+        return unread;
+      }
+    }
+    if (purse == null) return unread;
+    final amount = c.includeOctopusOverdraft
+        ? purse.includingReserveMinor
+        : purse.balanceMinor;
+    return amount == null
+        ? '港币净余额未知（卡类未确认）'
+        : GalleryCurrency.hkd.format(amount);
+  }
+
   List<GalleryRecord> _liveTransitSections(_GalleryLiveRead live) {
     final app = live.app;
     final octopusPurse = app.recoveredCapture == null
         ? app.currentOctopusResult?.purseValue
+        : RecoveryCapture.hasConflictingOctopusIds(live.recoveredSnapshot)
+        ? null
         : capturedOctopusPurse(live.recoveredSnapshot);
     final parsed = app.parsedCard;
     final info = parsed?.info ?? live.recoveredApplicationInfo;

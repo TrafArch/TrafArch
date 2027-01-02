@@ -29,6 +29,42 @@ import 'support/tu_scenario.dart';
 
 // 一芯多应用卡只读取交通应用，APDU 由离线夹具重放。
 void main() {
+  for (final correction in ['6C12', '6C00', '重复 6C12']) {
+    test('TU 公共文件只按非零 6C 校正一次 GET RESPONSE 长度 $correction', () async {
+      const full = _ChipLink._tuPublic;
+      final link = _ChipLink();
+      final requests = <String>[];
+      final scan = await link.intercept((hex) {
+        if (link.selected != 'tu') return null;
+        if (hex == '00B0950000' || hex.startsWith('00C0')) requests.add(hex);
+        return switch (hex) {
+          '00B0950000' => fromHex('${full.substring(0, 24)}6114'),
+          '00C0000014' => fromHex(correction == '6C00' ? '6C00' : '6C12'),
+          '00C0000012' when correction == '重复 6C12' => fromHex('6C12'),
+          '00C0000012' => okHex(full.substring(24)),
+          _ => null,
+        };
+      }).scan();
+      final wallet = scan.applications.singleApp('tu');
+      if (correction == '6C12') {
+        expect(
+          scan.result?.parsedCard.info.applicationSerial,
+          _ChipLink._serial,
+        );
+        expect(wallet.observations['SFI 0x15'], full);
+        expect(wallet.balanceFen, 10000);
+      } else {
+        expect(wallet.cardNumber, isNull);
+        expect(wallet.balanceFen, isNull);
+      }
+      expect(requests, [
+        '00B0950000',
+        '00C0000014',
+        if (correction != '6C00') '00C0000012',
+      ]);
+    });
+  }
+
   for (final (prefix, fci, command, accepted) in [
     (_ChipLink._tuPublic.substring(0, 40), false, '00B095140A', true),
     ('', true, '00B0950000', true),
@@ -1752,6 +1788,59 @@ void main() {
     return '27027D${'00' * 11}${toHex(raw)}';
   }
 
+  for (final (sfi, p2, first, prefix) in [
+    ('1A', 'D4', railApplication(), busApplication().substring(0, 204)),
+    ('1E', 'F4', cycleRecord('40'), '7030${cycleRecord('41')}'),
+  ]) {
+    test('TU 0x$sfi 逐槽续帧断场仅保留该槽原码，现场和档案均可核对', () async {
+      final link = _ChipLink(cashPresent: true);
+      final scan = await link.intercept((hex) {
+        if (link.selected != 'tu') return null;
+        if (hex == '00B201${p2}00') return okHex(first);
+        if (hex == '00B202${p2}00') {
+          return fromHex(
+            '${prefix.substring(0, 12)}61${hexByte(prefix.length ~/ 2 - 6)}',
+          );
+        }
+        if (hex == '00C0000017') throw _tagLost;
+        if (hex.startsWith('00C00000')) {
+          return fromHex('${prefix.substring(12)}6117');
+        }
+        return null;
+      }).scan();
+      expect(link.sent.last, '00C0000017');
+      expect(scan.applications.singleApp('tuCash').probed, isFalse);
+      final card = scan.result!.parsedCard;
+      expect(card.info.balanceFen, 10000);
+      expect(card.transactions.single.rawHex, _tuFare);
+      final record = card.transitProcessRecords.single;
+      expect(record.recordNumber, 1);
+      expect(record.isDecoded, isTrue);
+      expect(toHex(record.raw), first);
+
+      final saved = snapshotOf(
+        ScanPresentation(
+          TransitReadOutcome(card, applications: scan.applications),
+          KnowledgeBase.empty(),
+        ),
+      );
+      final restored = ApplicationEvidence.parseList(
+        saved.extensions['applicationEvidence'],
+      );
+      for (final tu in [
+        scan.applications.singleApp('tu'),
+        restored.singleApp('tu'),
+      ]) {
+        expect(tu.state, ApplicationProbeState.partial);
+        expect(tu.transportFailure?.kind, TransportFailureKind.tagLost);
+        expect(
+          tu.rawRecords,
+          contains((source: 'SFI 0x$sfi #2（续帧中断）', rawHex: prefix)),
+        );
+      }
+    });
+  }
+
   for (final (name, p2, prefix, amount) in [
     ('完整轨道和公交残片', 'D5', '${railApplication()}27027D01', 300),
     ('合装模板内的公交', 'D5', '70820100${busApplication()}27017D', 200),
@@ -2148,6 +2237,96 @@ void main() {
         _cashSelect,
       ]),
     );
+  });
+
+  Future<IsoDepScan> scanMacauHistory(
+    String row, {
+    bool cu = true,
+    bool tu = false,
+    String? otherPurse,
+    bool cuZeroBalance = false,
+  }) {
+    final link = _ChipLink(tuPresent: tu, cuPresent: cu, macauPresent: true);
+    return link.intercept((hex) {
+      // The earlier PAY.APPY directory accepts SELECT but has no files.
+      if (hex == '00A40400085041592E4150505900') return okHex('');
+      if (hex == otherPurse) {
+        link.selected = 'otherPurse';
+        return okHex('');
+      }
+      if (link.selected == 'macau') {
+        if (hex == '805C000204') return fromHex('6A82');
+        if (hex == '00B201C417') return okHex(row);
+      }
+      if (link.selected == 'otherPurse' && hex == '805C000204') {
+        return okHex('0000000A');
+      }
+      if (link.selected == 'cu') {
+        if (hex == '00B095001E') return okHex('8698');
+        if (hex.substring(2, 4) == '5C') {
+          return cuZeroBalance ? okHex('00000000') : fromHex('6A82');
+        }
+      }
+      return null;
+    }).scan();
+  }
+
+  final undatedMacau = _macauRecord.replaceRange(32, 46, '00' * 7);
+  for (final (name, row, cu) in [
+    ('完整流水与空目录', _macauRecord, false),
+    ('仅金额与 CU 残片', undatedMacau, true),
+    ('仅时刻与 CU 残片', _macauRecord.replaceRange(18, 20, '77'), true),
+  ]) {
+    test('澳门通无卡号、余额时保留可用流水为主卡，$name', () async {
+      final scan = await scanMacauHistory(row, cu: cu);
+      final macau = scan.applications.singleApp('macau');
+      expect(macau.state, ApplicationProbeState.partial);
+      expect(macau.recordCount, 1);
+      expect(scan.applications.singleApp('lingnan_appy').confirmed, isTrue);
+      final card = scan.result!.parsedCard;
+      expect(card.localCard?.info.isMacauPass, isTrue);
+      expect(card.info.applicationSerial, isNull);
+      expect(card.info.balanceFen, isNull);
+      expect(toHex(card.localCard!.records.single.rawBody!), row);
+      if (cu) {
+        final payload = scan.applications.singleApp('cu').payload as ParsedCard;
+        expect(payload.cityUnionFiles.single.rawHex, '86 98');
+      }
+    });
+  }
+
+  test('澳门通流水金额和时刻均未知时只保留原码，不占用主卡', () async {
+    final row = undatedMacau.replaceRange(18, 20, '77');
+    final scan = await scanMacauHistory(row);
+    final macau = scan.applications.singleApp('macau');
+    expect(macau.state, ApplicationProbeState.confirmed);
+    expect(macau.rawRecords.single.rawHex, row);
+    expect(scan.result!.parsedCard.parserId, CardParserIds.cityUnion);
+  });
+
+  test('澳门通只有流水时，按探测顺序选取第一份可用地方钱包', () async {
+    final earlier = await scanMacauHistory(
+      _macauRecord,
+      otherPurse: '00A40400085041592E5449434C00', // PAY.TICL
+    );
+    expect(earlier.result!.readResult.info.isLNT, isTrue);
+    expect(earlier.result!.parsedCard.info.balanceFen, 10);
+    final later = await scanMacauHistory(
+      _macauRecord,
+      otherPurse: '00A40400075041592E535A54', // PAY.SZT
+    );
+    expect(later.applications.singleApp('shenzhen').balanceFen, 10);
+    expect(later.result!.readResult.info.isMacauPass, isTrue);
+    expect(later.result!.parsedCard.info.balanceFen, isNull);
+  });
+
+  test('只有流水的澳门通不覆盖已确认余额的 CU 或 TU 钱包', () async {
+    final cu = await scanMacauHistory(_macauRecord, cuZeroBalance: true);
+    expect(cu.result!.parsedCard.parserId, CardParserIds.cityUnion);
+    expect(cu.result!.parsedCard.info.balanceFen, 0);
+    final tu = await scanMacauHistory(_macauRecord, tu: true);
+    expect(tu.result!.parsedCard.parserId, CardParserIds.tunion);
+    expect(tu.result!.parsedCard.info.balanceFen, 10000);
   });
 
   test('澳门通 + TU：TU 保持主卡，澳门通钱包证据独立保留', () async {

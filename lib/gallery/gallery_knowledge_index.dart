@@ -578,8 +578,7 @@ class GalleryKnowledgeIndex {
           final repository = TuStationRepository(db);
           for (final prefix in repository.railPrefixes) {
             final key = prefix.sourceKey;
-            if (prefix.rawValue case [_, final String line, '']
-                when line.trim().isNotEmpty && key.length > 4) {
+            if (prefix.railPrefixLine case final line? when key.length > 4) {
               final owner = key.substring(0, 4);
               final city =
                   byCode[owner] ?? routeCity(owner, _tuCityName(db, owner));
@@ -635,6 +634,7 @@ class GalleryKnowledgeIndex {
             'terminal.match_key AS source_key, station.source_field '
             'FROM terminal_index AS terminal JOIN $stations AS station '
             'ON station.station_id = terminal.station_id '
+            'AND station.region_code = terminal.region_code '
             'ORDER BY terminal.region_code, terminal.match_key',
             (row) => addRecord(
               byCode[row['region_code']],

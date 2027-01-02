@@ -6,8 +6,11 @@ import 'package:transit_card_analyzer/features/reference_data/data/tu_station_re
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tft_terminal_analysis.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_engine.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'support/reference_trip.dart';
@@ -21,10 +24,12 @@ void main() {
   setUpAll(() {
     db = tuScenario((data) {
       data.add('6510', '65101021', 'M0.e0.a', '10号线', '甲站');
+      data.add('6510', '000100212401', 'M0.b.a', 'K1路', '快速公交站', kind: '');
       data.add('3910', '39100111', 'M0.W.a', '1号线', '乙站');
       data.add('4520', '45201121', 'M0.a0.a', '甲线', '丙站');
       data.add('4520', '45201121', 'M0.a0.a', '乙线', '丙站');
       data.add('1610', '413180000003', 'M0.n0.a', '2', '丁站', kind: 'bus');
+      data.add('3010', '301007001200', 'M0.E.a', '7路', '独立公交站', kind: 'bus');
       data.add(
         '5840',
         '518024',
@@ -112,6 +117,61 @@ void main() {
     expect(trip.stationLabel, '铜陵新村');
     expect(trip.stationConfidence, StationMatchConfidence.exact);
   }, skip: '收到针对合肥铜陵新村站名的 bug 反馈并要求修复时恢复');
+
+  for (final (city, terminal, line, station, rail) in [
+    for (final linked in [true, false]) ...[
+      ('3010', '301007001200', '7路', '独立公交站', linked),
+      ('6510', '000100212401', 'K1路', '快速公交站', linked),
+    ],
+  ]) {
+    test('明确的轨道记录不借用 0x18 基础终端的公交站名，城市=$city 轨道关联=$rail', () {
+      final time = DateTime(2026, 10, 20, 12);
+      final card = referenceCard(
+        'tu runtime wiring',
+        time,
+        info: TUnionCardInfo(cityCode: city),
+        terminal: terminal,
+        process: rail
+            ? TUnionProcessRecord(
+                sfi: 0x1A,
+                recordNumber: 1,
+                recordName: '轨道记录',
+                raw: const [],
+                railTransit: TransitRecord(
+                  statusCode: 2,
+                  exitCityCode: city,
+                  exitTime: time,
+                  exitAmountFen: 100,
+                ),
+              )
+            : null,
+      );
+      final trip = AnalysisEngine(knowledge).analyze(card).trips.single;
+      expect(trip.displayApplicationKey != null, rail);
+      expect(trip.terminalId, terminal);
+      expect(trip.lineLabel, rail ? null : line);
+      expect(trip.stationLabel, rail ? null : station);
+    });
+  }
+
+  test('成都无类型的 M0.b.a 终端仍供天府通识别 BRT，不提供轨道线路名', () {
+    final trip = ApduRecord()
+      ..type = 2
+      ..terminalHex = '000100212401';
+    identifyTftTerminals([
+      ApplicationEvidence.succeeded('tft', '天府通', records: [trip]),
+    ], knowledge.tuLookup);
+    expect(trip.terminalCarrier, 13);
+    expect(trip.cityCode, 6100);
+    expect(trip.terminalStation, '快速公交站');
+    expect(
+      knowledge.stationCodes.resolveTuRailLineName(
+        cityCode: '6510',
+        rawLineCode: '1',
+      ),
+      isNull,
+    );
+  });
 
   test('Taiyuan basic terminal resolves the rail station', () {
     final time = DateTime(2026, 10, 20, 12);

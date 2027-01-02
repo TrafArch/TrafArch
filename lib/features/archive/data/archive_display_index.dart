@@ -105,7 +105,12 @@ class ArchiveDisplayIndex {
   final AppDatabase db;
 
   // Increment whenever projection, matching or presentation semantics change.
-  static const format = 9;
+  static const format = 20;
+  // Repository getters create short-lived indexes. Share only the decision
+  // for a few recent old rows on this connection, never the source or body.
+  static final _verifiedDetails =
+      Expando<Map<String, ({String revision, int format})>>();
+  static const _recentDetails = 8;
   // A wallet containing many short histories is still a large report.
   // Inspect only small envelopes. Never parse a large document in a trigger.
   static const _alwaysIndex = 8 * 1024;
@@ -303,7 +308,7 @@ class ArchiveDisplayIndex {
         SELECT $columns FROM archive_display_index v
         JOIN saved_cards s ON s.id=v.card_id
         WHERE v.card_id=? AND ${revision == null ? '' : 'v.revision=? AND '}$_eligible
-          ${detail ? _seatCompatible : ''}
+          ${detail ? _detailCompatible : ''}
         ''',
     [Variable(id), if (revision != null) Variable(revision)],
   );
@@ -313,13 +318,24 @@ class ArchiveDisplayIndex {
     return row?.readNullable<String>('header');
   }
 
-  // Previously stored tickets omitted the seat. Only a pre-v9 detail with
-  // this line in the original document needs a fresh fare projection. A
-  // text hit never establishes the seat, and no payload is sent to Dart.
-  static const _seatCompatible = '''
-    AND CASE WHEN v.format>=9 THEN 1 ELSE NOT EXISTS (
+  // Text only selects old details for replay. Only the journey projector
+  // can confirm a seat or a recharge between rail endpoints. Current rows
+  // and wallet headers never need to inspect the original document.
+  static const _detailCompatible = '''
+    AND CASE WHEN v.format>=20 THEN 1 ELSE NOT EXISTS (
       SELECT 1 FROM archive_documents d WHERE d.card_id=v.card_id
-        AND instr(CAST(d.payload_json AS BLOB), CAST('大兴机场线' AS BLOB))>0
+        AND (
+          instr(CAST(d.payload_json AS BLOB), CAST('cuProjection' AS BLOB))>0
+          OR (v.format<19 AND instr(CAST(d.payload_json AS BLOB), CAST('entry_time' AS BLOB))>0)
+          -- A standalone 1E has no wallet link that could hide a second
+          -- debit. Check both the explicit key and the older embedded link.
+          OR (v.format<18 AND instr(CAST(d.payload_json AS BLOB), CAST('lineStationCode' AS BLOB))>0
+              AND (instr(CAST(d.payload_json AS BLOB), CAST('1E|' AS BLOB))>0
+                   OR instr(CAST(d.payload_json AS BLOB), CAST('matchedProcess' AS BLOB))>0))
+          OR (v.format<17 AND instr(CAST(d.payload_json AS BLOB), CAST('lingnanTong' AS BLOB))>0)
+          OR (v.format<11 AND instr(CAST(d.payload_json AS BLOB), CAST('大兴机场线' AS BLOB))>0)
+          OR (v.format<10 AND instr(CAST(d.payload_json AS BLOB), CAST('充值' AS BLOB))>0)
+        )
     ) END
   ''';
 
@@ -328,18 +344,50 @@ class ArchiveDisplayIndex {
 
   /// Return the format with the exact bytes it describes. Background
   /// repacking may change it while keeping the same document revision.
+  /// A speculative read must be confirmed before checking a legacy source.
   Future<({ArchiveDisplayEntry entry, int format})?> readWithFormat(
-    String id,
-  ) async {
-    final row = await _eligibleRow(
-      'v.card_id, v.revision, v.body, v.format',
-      id,
-      detail: true,
-    );
+    String id, {
+    Future<bool>? confirmLegacy,
+  }) async {
+    const columns = 'v.card_id, v.revision, v.body, v.format';
+    final known = _verifiedDetails[db]?[id];
+    QueryRow? row;
+    if (known != null) {
+      // Never skip wallet ownership, newly paired imports or revision checks.
+      // A background repack can change the format with the same revision.
+      row = await _eligibleRow(columns, id, revision: known.revision);
+      if (row?.read<int>('format') != known.format) {
+        _verifiedDetails[db]?.remove(id);
+        if (row?.read<int>('format') != format) row = null;
+      }
+    }
+    if (row == null && confirmLegacy != null) {
+      // A pointer down can turn into a scroll. Never load the document (or
+      // an unverified body) while the gesture is still undecided.
+      row = await _eligibleRow(
+        'v.card_id, v.revision, v.format, '
+        'CASE WHEN v.format=$format THEN v.body END AS body',
+        id,
+      );
+      if (row == null) return null;
+      if (row.read<int>('format') != format) {
+        if (!await confirmLegacy) return null;
+        // The read below checks ownership again after confirmation.
+        row = null;
+      }
+    }
+    row ??= await _eligibleRow(columns, id, detail: true);
     if (row == null) return null;
+    final version = row.read<int>('format');
+    if (version < format) {
+      final checked = _verifiedDetails[db] ??= {};
+      checked.remove(id);
+      checked[id] = (revision: row.read<String>('revision'), format: version);
+      if (checked.length > _recentDetails) checked.remove(checked.keys.first);
+    }
     return (
       entry: (key: _key(row), body: row.read<Uint8List>('body')),
-      format: row.read<int>('format'),
+      format: version,
     );
   }
 

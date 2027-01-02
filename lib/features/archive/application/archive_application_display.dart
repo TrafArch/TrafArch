@@ -112,24 +112,21 @@ Map<String, String> _railEndpoint(
   final code = station?.replaceAll(RegExp(r'[^0-9A-Za-z]'), '');
   var match = StationMatch.unmatched;
   if (code != null && code.isNotEmpty) {
-    match = stations.matchTuStationByCardId(
+    match = stations.resolveTuRailStation(
       rawStationId: code,
       cityCode: city,
       lineValue: line,
     );
-    if (match.isUnmatched) {
-      final fallback = stations.lookupStation(rawCode: code, cityCode: city);
-      if (fallback != null) {
-        match = StationMatch(fallback, StationMatchConfidence.exact);
-      }
-    }
   }
   final lineName =
       match.lineName ??
       (line == null
           ? null
-          : _lineName(stations, city, line.toRadixString(16).toUpperCase()) ??
-                _lineName(stations, city, line.toString()));
+          : stations.resolveTuRailLineName(
+              cityCode: city,
+              rawLineCode: line.toRadixString(16).toUpperCase(),
+              alternateCode: line.toString(),
+            ));
   return _labels(
     knowledge,
     _cityName(knowledge, cityCode),
@@ -137,16 +134,6 @@ Map<String, String> _railEndpoint(
     lineName,
     match.stationName,
   );
-}
-
-String? _lineName(StationCodeTable stations, String city, String code) {
-  final match = stations.matchTuLineByCardValue(
-    rawLineCode: code,
-    cityCode: city,
-  );
-  if (match.confidence == StationMatchConfidence.ambiguous) return null;
-  return match.entry?.line ??
-      stations.lookupLineName(rawLineCode: code, cityCode: city);
 }
 
 Map<String, String> _busLabels(

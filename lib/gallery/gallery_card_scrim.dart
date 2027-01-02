@@ -47,7 +47,7 @@ extension _GalleryFacePreparation on _GalleryViewState {
     top: 0,
     child: ValueListenableBuilder(
       valueListenable: slot,
-      builder: (_, card, _) {
+      builder: (context, card, _) {
         if (card == null) return const SizedBox.shrink();
         return Offstage(
           child: ExcludeFocus(
@@ -62,6 +62,7 @@ extension _GalleryFacePreparation on _GalleryViewState {
                       card,
                       (ink) => slot.wallet
                           ? _walletSurfaceContent(
+                              context,
                               card,
                               ink,
                               'wallet',
@@ -341,23 +342,35 @@ class _FaceInkMemory {
 }
 
 class _FaceInk {
-  _FaceInk(this.keys, this.darkTitle, this.darkBody, this.exposure);
+  _FaceInk(this.keys, this.darkTitle, this.darkBody, this.exposure)
+    : solid = null;
+
+  _FaceInk.solid(GalleryCardFace this.solid)
+    : keys = const {},
+      darkTitle = false,
+      darkBody = false,
+      exposure = 0;
+  final GalleryCardFace? solid;
   final Map<_FaceField, GlobalKey> keys;
   final bool darkTitle, darkBody;
   final double exposure;
   Color get title => darkTitle
       ? GalleryCardFace.imageDarkForeground
       : GalleryCardFace.imageForeground;
-  Color get primary => darkBody
-      ? GalleryCardFace.imageDarkForeground
-      : GalleryCardFace.imageForeground;
-  Color get secondary => darkBody
-      ? GalleryCardFace.imageDarkSecondary
-      : GalleryCardFace.imageSecondaryForeground;
+  Color get primary =>
+      solid?.foreground ??
+      (darkBody
+          ? GalleryCardFace.imageDarkForeground
+          : GalleryCardFace.imageForeground);
+  Color get secondary =>
+      solid?.secondaryForeground ??
+      (darkBody
+          ? GalleryCardFace.imageDarkSecondary
+          : GalleryCardFace.imageSecondaryForeground);
 }
 
 Widget _faceRegion(_FaceInk? ink, _FaceField field, Widget child) {
-  if (ink == null) return child;
+  if (ink == null || ink.solid != null) return child;
   final target = KeyedSubtree(key: ink.keys[field], child: child);
   return field == _FaceField.title || field == _FaceField.amount
       ? Align(
@@ -376,7 +389,10 @@ Widget _withFaceInk(
   VoidCallback? onPrepared,
 }) {
   final bytes = card.image;
-  if (bytes == null) return builder(null);
+  if (bytes == null) {
+    final face = wallet ? GalleryCardFace.byId(card.face) : null;
+    return builder(face != null && face.isCustom ? _FaceInk.solid(face) : null);
+  }
   final size = card.imageSize;
   final hasSize = size != null && size.isFinite && !size.isEmpty;
   return _AdaptiveFace(

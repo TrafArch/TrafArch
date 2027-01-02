@@ -48,6 +48,80 @@ class CuArchiveProjection {
   final Map<CuTransactionView, List<ArchiveRecordSource>> sources;
   final List<String> issues;
 
+  /// Location changes remain separate observations. For monetary totals,
+  /// a reread only adds occurrences beyond those seen together in one scan.
+  Set<CuTransactionView> repeatedDebits(
+    List<ArchiveBatchEvidence> batches, {
+    required Set<CuTransactionView> mirrored,
+  }) {
+    if (batches.length < 2 || transactions.length < 2) return const {};
+    final snapshots = {
+      for (final batch in batches) batch.id: batch.decoded.snapshot,
+    };
+    final groups = <Record, List<CuTransactionView>>{};
+    for (final view in transactions) {
+      final row = view.record;
+      final snapshot = snapshots[sources[view]?.firstOrNull?.batchId];
+      final context = snapshot?.context;
+      if (context == null ||
+          context.applicationId?.isNotEmpty != true ||
+          context.currencyCode != 'CNY' ||
+          context.minorUnitDigits != 2 ||
+          (view.interpretedAmountFen ?? 0) >= 0 ||
+          view.qingdaoMetro?.isEntry == true) {
+        continue;
+      }
+      final key = (
+        context.systemId,
+        context.applicationId,
+        context.clockBasis,
+        context.timeZoneOffsetMinutes,
+        snapshot?.cardCityCode,
+        row.sfi,
+        row.rawHex.replaceAll(' ', '').toUpperCase(),
+        row.sequence,
+        row.kind,
+        row.transactionType,
+        row.amountRaw,
+        row.terminalNumber,
+        row.transactionDate,
+        row.transactionTime,
+        view.transactionTime,
+        view.qingdaoMetro,
+      );
+      (groups[key] ??= []).add(view);
+    }
+    int mostInOneRead(Iterable<CuTransactionView> views) {
+      final counts = <String, int>{};
+      var maximum = 0;
+      for (final view in views) {
+        for (final source in sources[view]!) {
+          final count = (counts[source.batchId] ?? 0) + 1;
+          counts[source.batchId] = count;
+          if (count > maximum) maximum = count;
+        }
+      }
+      return maximum;
+    }
+
+    final repeated = <CuTransactionView>{};
+    for (final views in groups.values) {
+      if (views.length == 1) continue;
+      // Two readings of one TU mirror can carry different locations.
+      // Only mirrors seen together can cover multiple CU wallet slots.
+      final mirrors = views.where(mirrored.contains);
+      final covered = mirrored.isEmpty ? 0 : mostInOneRead(mirrors);
+      repeated.addAll(mirrors.skip(covered));
+      final independent = views.where((view) => !mirrored.contains(view));
+      final preferred = <CuTransactionView>{
+        ...independent.where((view) => view.location.value != null),
+        ...independent,
+      };
+      repeated.addAll(preferred.skip(mostInOneRead(views) - covered));
+    }
+    return repeated;
+  }
+
   /// A wallet amount is in fen only when every source confirms CNY cents.
   Set<CuTransactionView> transactionsInCnyFen(
     List<ArchiveBatchEvidence> batches,

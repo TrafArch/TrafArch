@@ -44,6 +44,8 @@ One metro ride can leave three records: an entry, an exit and a fare deduction. 
 
 Keep separate profiles for your everyday pass and cards collected on your travels. Customize each name and cover, browse trips and spending by card, or open the annual review to see how many trips you saved, how often you traveled by rail and which cities you visited.
 
+Under Settings → Appearance, choose a local background image, adjust its transparency and select None, Mica, Mica Alt or Acrylic for surfaces such as trips and wallet cards. To customize a card, open Change cover, pick a color or enter RGB or HEX values, or choose a photo. Tap Done to save.
+
 ### Look up routes and inspect card records
 
 | Feature | What you can see |

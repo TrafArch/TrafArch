@@ -9,8 +9,11 @@ import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/gallery/gallery_calendar.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/archive_captures.dart';
 import 'support/archive_field_round_trip.dart';
+import 'support/archive_fixtures.dart';
 
 const _wallet = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
 
@@ -195,6 +198,268 @@ void main() {
           ); // The field file cannot confirm the offset.
         }
       }
+    }
+  });
+
+  test('0x1A 混合旧时间戳按出站证据归月，裁剪时间列不借用进站日', () async {
+    final start = DateTime.utc(2026, 11, 30, 16);
+    final end = start.add(const Duration(minutes: 30));
+    final data = jsonDecode(
+      CardSessionSnapshot(
+        context: _wallet,
+        rails: [
+          for (final amount in [300, 400, 500])
+            TransitRecord(
+              statusCode: 2,
+              entryTime: start,
+              exitTime: end,
+              exitAmountFen: amount,
+            ),
+        ],
+        buses: [
+          for (final amount in [600, 700])
+            BusTransitRecord(
+              statusCode: 0,
+              entryTime: start,
+              exitTime: end,
+              transactionAmountFen: amount,
+            ),
+        ],
+      ).encode(),
+    );
+    for (final rows in [data['rails'], data['buses']]) {
+      rows[0]['capturedTimes'] = {
+        'entryTime': {
+          'civil': '2026-12-01T00:00:00',
+          'basis': 'parser-local-unverified',
+          'conversionOffsetMinutes': 480,
+        },
+      };
+      rows[1]['capturedTimes'] = {
+        'exitTime': {
+          'civil': '2026-12-01T00:30:00',
+          'basis': 'parser-local-unverified',
+          'conversionOffsetMinutes': 480,
+        },
+      };
+    }
+    // Identical UTC text is a valid calendar date for an explicit UTC exit.
+    data['rails'][2]['capturedTimes'].remove('entryTime');
+    final snapshot = jsonEncode(data);
+    final original = capturedHistory([capturedBatch('first', snapshot)]);
+    final before = projectGalleryArchiveSpending(original);
+    expect(before.total, 2500);
+    expect(before.undatedCount, 2);
+    expect(before.daily, {
+      DateTime.utc(2026, 11, 30): 500,
+      DateTime.utc(2026, 12, 1): 1100,
+    });
+    for (final omitTime in [false, true]) {
+      for (final omitBasis in [false, true]) {
+        for (final omitExit in [false, true]) {
+          final fields = ArchiveExportOptions.defaultFields.difference({
+            if (omitTime) ArchiveExportField.time,
+            if (omitBasis) ArchiveExportField.timeBasis,
+            if (omitExit) ArchiveExportField.exitTime,
+          });
+          final restored = await reimportArchiveFields(
+            snapshot,
+            fields: fields,
+          );
+          final after = projectGalleryArchiveSpending(restored);
+          expect(after.total, 2500);
+          expect(after.undatedCount, omitExit ? 5 : 2);
+          expect(after.daily, omitExit ? isEmpty : before.daily);
+          final cropped = decodeArchiveRecords(
+            encodeArchiveRecords(
+              projectArchiveRecords([restored]),
+              fields: fields.difference({ArchiveExportField.exitTime}),
+            ),
+          );
+          expect(
+            cropped.records.map(galleryFieldRecordTime),
+            everyElement(isNull),
+          );
+          expect(
+            cropped.records.map((row) => archiveFieldDebit(row)?.amount),
+            unorderedEquals([300, 400, 500, 600, 700]),
+          );
+          for (final row in restored.importedRecords) {
+            final oldExit = const {'300', '600'}.contains(row['amount_raw']);
+            if (omitBasis) {
+              expect(row.containsKey('entry_time'), isFalse);
+              if (oldExit) expect(row.containsKey('exit_time'), isFalse);
+            } else {
+              expect(
+                row['entry_time'],
+                oldExit ? '2026-12-01T00:00:00+08:00' : start.toIso8601String(),
+              );
+              if (!omitExit && oldExit) {
+                expect(row['exit_time'], end.toIso8601String());
+              }
+            }
+            if (omitExit || oldExit) {
+              expect(galleryFieldRecordTime(row), isNull);
+            } else {
+              expect(
+                row['exit_time'],
+                row['amount_raw'] == '500'
+                    ? end.toIso8601String()
+                    : '2026-12-01T00:30:00+08:00',
+              );
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test('跨月 0x1A 扣款裁掉出站列后仍计总额，不借进站日归月', () async {
+    final start = DateTime.utc(2026, 11, 30, 16);
+    final boarding = DateTime.utc(2026, 11, 30, 23, 55);
+    final data = jsonDecode(
+      CardSessionSnapshot(
+        context: _wallet,
+        rails: [
+          TransitRecord(
+            statusCode: 2,
+            entryTime: start,
+            exitTime: start.add(const Duration(minutes: 30)),
+            exitAmountFen: 300,
+          ),
+          TransitRecord(statusCode: 1, entryTime: start),
+        ],
+        buses: [
+          BusTransitRecord(
+            statusCode: 0,
+            entryTime: boarding,
+            exitTime: DateTime.utc(2026, 12, 1, 0, 10),
+            transactionAmountFen: 200,
+          ),
+          BusTransitRecord(statusCode: 0, entryTime: boarding),
+        ],
+      ).encode(),
+    );
+    data['rails'][0]['capturedTimes']['exitTime'] = {
+      'civil': '2026-12-01T00:30:00+08:00',
+      'conversionOffsetMinutes': 480,
+    };
+    final snapshot = jsonEncode(data);
+    final original = capturedHistory([capturedBatch('first', snapshot)]);
+    final full = await reimportArchiveFields(snapshot);
+    for (final history in [original, full]) {
+      expect(projectGalleryArchiveSpending(history).daily, {
+        DateTime.utc(2026, 12, 1): 500,
+      });
+    }
+    for (final omitBasis in [false, true]) {
+      final fields = ArchiveExportOptions.defaultFields.difference({
+        ArchiveExportField.exitTime,
+        if (omitBasis) ArchiveExportField.timeBasis,
+      });
+      final direct = await reimportArchiveFields(snapshot, fields: fields);
+      final reexported = decodeArchiveRecords(
+        encodeArchiveRecords(projectArchiveRecords([full]), fields: fields),
+      );
+      expect(reexported.records, direct.importedRecords);
+      final again = ArchiveHistoryResult(
+        card: full.card,
+        importedRecords: reexported.records,
+      );
+      for (final history in [direct, again]) {
+        final summary = projectGalleryArchiveSpending(history);
+        expect(summary.total, 500);
+        expect(summary.undatedCount, 2);
+        expect(summary.daily, isEmpty);
+        expect(history.importedRecords, hasLength(4));
+        for (final row in history.importedRecords) {
+          final entry = row['record_type'] == '公交上下车' ? boarding : start;
+          expect(row['entry_time'], entry.toIso8601String());
+          expect(row.containsKey('exit_time'), isFalse);
+          expect(row.containsKey('time_basis'), !omitBasis);
+          expect(
+            galleryFieldRecordTime(row),
+            row['amount'] == null ? entry.toIso8601String() : null,
+          );
+        }
+      }
+    }
+  });
+
+  test('旧字段只凭可辨认的 0x1A 扣款排除进站日，保留原交易时间和其他来源', () {
+    const start = '2026-11-30T23:50:00';
+    const end = '2026-12-01T00:10:00';
+    const fare = {'entry_time': start, 'amount': '-3.00', 'currency': 'CNY'};
+    for (final identity in [
+      {'source': 'TU 0x1A'},
+      {'record_type': '轨道进出站'},
+      {'record_type': '公交上下车'},
+      {'source': 'TU 0x1A', 'record_type': archiveFacilityDebitType},
+    ]) {
+      final row = {...fare, ...identity};
+      expect(galleryFieldRecordTime(row), isNull);
+      expect(galleryFieldRecordTime({...row, 'time': end}), end);
+      expect(galleryFieldRecordTime({...row, 'exit_time': end}), end);
+      expect(galleryFieldRecordTime({...row, 'amount': null}), start);
+    }
+    for (final source in [null, 'TU 0x18', 'TU 0x18 + 0x1A', '其他来源']) {
+      expect(galleryFieldRecordTime({...fare, 'source': ?source}), start);
+    }
+  });
+
+  test('混合旧时间戳的出站已并入钱包，剩余进站按自己的时间依据展示', () async {
+    final start = DateTime.utc(2026, 11, 30, 16);
+    final end = start.add(const Duration(minutes: 30));
+    const terminal = '000102030405';
+    const raw = '01020304';
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      rails: [
+        TransitRecord(
+          statusCode: 2,
+          entryTime: start,
+          exitTime: end,
+          exitAmountFen: 300,
+          exitTerminalId: terminal,
+          rawHex: raw,
+        ),
+      ],
+      trips: [
+        TransitTrip(
+          sequence: 1,
+          time: end,
+          terminalId: terminal,
+          amountFen: 300,
+          overdraftLimitFen: 0,
+          isConsume: true,
+          typeName: '消费',
+          rideStatusName: '出站',
+          displayApplicationKey: tunionDisplayKey(
+            '1A-rail-false',
+            end,
+            terminal,
+            raw,
+          ),
+        ),
+      ],
+    ).encode();
+    for (final oldEntry in [false, true]) {
+      final data = jsonDecode(snapshot);
+      data['rails'][0]['capturedTimes'].remove(
+        oldEntry ? 'entryTime' : 'exitTime',
+      );
+      final restored = await reimportArchiveFields(jsonEncode(data));
+      expect(projectGalleryArchiveSpending(restored).total, 300);
+      final row = restored.importedRecords.singleWhere(
+        (r) => r['source'] == 'TU 0x1A',
+      );
+      expect(row['amount'], isNull);
+      expect(row['entry_time'], start.toIso8601String());
+      expect(row['exit_time'], isNull);
+      expect(
+        galleryFieldRecordTime(row),
+        oldEntry ? null : start.toIso8601String(),
+      );
     }
   });
 
@@ -477,6 +742,124 @@ void main() {
     expect(stats.daily, {DateTime.utc(2026, 10, 2): 500});
   });
 
+  for (final bus in [false, true]) {
+    final exit = DateTime.utc(2026, 10, 2, 8);
+    const terminal = '000102030405';
+    const raw = '01020304';
+    final rail = TransitRecord(
+      statusCode: 2,
+      exitTime: exit,
+      exitAmountFen: 300,
+      exitTerminalId: terminal,
+      rawHex: raw,
+    );
+    final ride = BusTransitRecord(
+      statusCode: 0,
+      exitTime: exit,
+      transactionAmountFen: 300,
+      exitTerminalId: terminal,
+      rawHex: raw,
+    );
+    TransitTrip wallet(int sequence, {int amount = 300}) => TransitTrip(
+      time: exit,
+      amountFen: amount,
+      overdraftLimitFen: 0,
+      isConsume: true,
+      typeName: '消费',
+      rideStatusName: bus ? '下车' : '出站',
+      terminalId: terminal,
+      sequence: sequence,
+      displayApplicationKey: tunionDisplayKey(
+        bus ? '1A-bus-false' : '1A-rail-false',
+        exit,
+        terminal,
+        raw,
+      ),
+    );
+    String capture(int count, {bool linked = false, TransitTrip? second}) =>
+        CardSessionSnapshot(
+          context: tunionContext,
+          rails: List.filled(bus ? 0 : count, rail),
+          buses: List.filled(bus ? count : 0, ride),
+          trips: [if (linked) wallet(1), ?second],
+        ).encode();
+    const fare = ('TU 0x1A', '-3.00');
+    const linked = [('TU 0x18 + 0x1A', '-3.00'), fare];
+    const rolled = [('TU 0x18', '-3.00'), ('TU 0x1A', null), fare];
+    const bothRolled = [
+      ('TU 0x18', '-3.00'),
+      ('TU 0x18', '-3.00'),
+      ('TU 0x1A', null),
+      ('TU 0x1A', null),
+    ];
+    final paidTwice = capture(2, linked: true, second: wallet(2));
+    for (final (name, snapshots, expected) in [
+      ('同批两笔相同扣款', [capture(2)], [fare, fare]),
+      ('其中一笔已关联钱包', [capture(2, linked: true)], linked),
+      ('重读少一笔', [capture(2), capture(1)], [fare, fare]),
+      ('重读多一笔', [capture(1), capture(2)], [fare, fare]),
+      (
+        '两次读取均有关联',
+        [capture(2, linked: true), capture(2, linked: true)],
+        linked,
+      ),
+      ('重读时钱包已滚出', [capture(2, linked: true), capture(2)], rolled),
+      ('钱包滚出且少读一笔', [capture(2, linked: true), capture(1)], rolled),
+      ('钱包滚出且多读一笔', [capture(1, linked: true), capture(2)], rolled),
+      ('两笔同键钱包均已滚出', [paidTwice, capture(2)], bothRolled),
+      ('两批同键钱包相同再滚出', [paidTwice, paidTwice, capture(2)], bothRolled),
+      (
+        '两笔同键钱包滚出后少读一个槽位',
+        [paidTwice, capture(1)],
+        [('TU 0x18', '-3.00'), ('TU 0x18 + 0x1A', '-3.00'), ('TU 0x1A', null)],
+      ),
+    ]) {
+      test('0x1A ${bus ? '公交' : '轨道'}$name，字段回导保留两笔', () async {
+        final original = historyFromCaptures(
+          savedCardFixture(),
+          snapshots,
+          versionAt: (_) => 1,
+        );
+        final before = projectGalleryArchiveSpending(original);
+        expect(before.total, 600, reason: '原档消费');
+        expect(before.entries, hasLength(2));
+        final restored = await reimportArchiveFields(
+          snapshots.last,
+          previousSnapshots: snapshots.sublist(0, snapshots.length - 1),
+        );
+        final after = projectGalleryArchiveSpending(restored);
+        expect(after.total, 600, reason: restored.importedRecords.toString());
+        expect(after.entries, hasLength(2));
+        final rows = restored.importedRecords;
+        expect(countArchiveRecords(original), expected.length);
+        expect(rows.map((row) => row['amount_raw']), everyElement('300'));
+        expect(
+          rows.map((row) => (row['source'], row['amount'])),
+          unorderedEquals(expected),
+        );
+      });
+    }
+    test('0x1A ${bus ? '公交' : '轨道'}同键钱包争用槽位或证据冲突时不抵消独立金额', () async {
+      for (final (count, previous) in [
+        (1, [capture(1, linked: true, second: wallet(2))]),
+        (3, [capture(3, linked: true, second: wallet(2))]),
+        (2, [capture(2, linked: true, second: wallet(2, amount: 400))]),
+        (2, [capture(2, linked: true, second: wallet(1))]),
+        (2, [paidTwice, capture(2, linked: true, second: wallet(3))]),
+      ]) {
+        final restored = await reimportArchiveFields(
+          capture(count),
+          previousSnapshots: previous,
+        );
+        final rows = restored.importedRecords.where(
+          (row) => row['source'] == 'TU 0x1A',
+        );
+        expect(rows, hasLength(count));
+        expect(rows.map((row) => row['amount']), everyElement('-3.00'));
+      }
+    });
+  }
+
   test('字段回导保留分别捕获的上下车站线名与原始编码', () async {
     final time = DateTime.utc(2026, 10, 2, 8);
     final snapshot = CardSessionSnapshot(
@@ -702,6 +1085,178 @@ void main() {
     expect(summary.entries.single.record['kind'], 'facility');
     final minimal = await _reimportAmounts(snapshot);
     expect(projectGalleryArchiveSpending(minimal).total, 150);
+  });
+
+  test('TU 钱包和过程扣款时钟越界，回导保留有效卡内日并隔离无效日期', () async {
+    final epoch = DateTime.utc(2026, 5, 1, 1);
+    const clocks = [
+      '2026-04-30T25:00:00',
+      '2026-02-30T25:00:00',
+      '2026-04-30T25:00:00Z',
+      '2026-04-30T25:00:00',
+    ];
+    final data = jsonDecode(
+      CardSessionSnapshot(
+        context: _wallet,
+        trips: [
+          for (final (i, amount) in [300, 10, 20, 30].indexed)
+            TransitTrip(
+              sequence: i + 1,
+              time: epoch,
+              terminalId: '000102030405',
+              amountFen: amount,
+              overdraftLimitFen: 0,
+              isConsume: true,
+              typeName: '消费',
+            ),
+        ],
+        processTrips: [
+          TUnionTripRecord(
+            typeCode: 6,
+            appTypeCode: 2,
+            terminalId: '0000300000000001',
+            lineStationCode: '00010002000300',
+            time: epoch,
+            amountFen: 200,
+            balanceFen: 13000,
+          ),
+        ],
+      ).encode(),
+    );
+    for (final (i, civil) in clocks.indexed) {
+      data['trips'][i]['capturedTimes']['time'] = {
+        'civil': civil,
+        'basis': 'parser-local-unverified',
+      };
+    }
+    data['trips'][3]['time'] = 0;
+    data['cycle'][0]['capturedTimes']['time'] = {
+      'civil': '2026-04-30T09:60:00',
+      'basis': 'parser-local-unverified',
+    };
+    final snapshot = jsonEncode(data);
+    final original = capturedHistory([capturedBatch('first', snapshot)]);
+    final before = projectGalleryArchiveSpending(original);
+    expect(before.total, 560);
+    expect(before.daily, {DateTime.utc(2026, 4, 30): 500});
+    expect(before.undatedCount, 3);
+    for (final omitBasis in [false, true]) {
+      final restored = await reimportArchiveFields(
+        snapshot,
+        fields: ArchiveExportOptions.defaultFields.difference({
+          if (omitBasis) ArchiveExportField.timeBasis,
+        }),
+      );
+      final after = projectGalleryArchiveSpending(restored);
+      expect(after.total, 560);
+      expect(after.daily, before.daily);
+      expect(after.undatedCount, 3);
+      expect(after.entries.map((e) => e.record['time']), everyElement(isNull));
+      for (final row in restored.importedRecords) {
+        if (const {'200', '300'}.contains(row['amount_raw'])) {
+          expect(row['time'], '2026-04-30');
+          if (!omitBasis) expect(row['time_basis'], '卡内日期，时刻未知');
+        } else {
+          expect(galleryFieldRecordTime(row), isNull);
+        }
+      }
+    }
+  });
+
+  test('0x1A 已核实的扣款时钟越界只保留日期，不用日期补造出站时刻', () async {
+    final exit = DateTime.utc(2026, 5, 1, 1);
+    final data = jsonDecode(
+      CardSessionSnapshot(
+        context: _wallet,
+        rails: [
+          TransitRecord(statusCode: 2, exitTime: exit, exitAmountFen: 400),
+          TransitRecord(statusCode: 2, exitAmountFen: 10),
+          TransitRecord(statusCode: 1, exitTime: exit, exitAmountFen: 20),
+        ],
+        buses: [
+          for (final (minutes, amount) in [(-30, 500), (30, 30)])
+            BusTransitRecord(
+              statusCode: 0,
+              entryTime: exit.add(Duration(minutes: minutes)),
+              exitTime: exit,
+              transactionAmountFen: amount,
+            ),
+        ],
+      ).encode(),
+    );
+    for (final row in [...data['rails'], ...data['buses']]) {
+      row['capturedTimes']['exitTime'] = {
+        'civil': '2026-04-30T20:00:60',
+        'basis': 'parser-local-unverified',
+      };
+    }
+    final snapshot = jsonEncode(data);
+    final original = capturedHistory([capturedBatch('first', snapshot)]);
+    final before = projectGalleryArchiveSpending(original);
+    expect(before.total, 900);
+    expect(before.daily, {DateTime.utc(2026, 4, 30): 900});
+    for (final omit in [
+      <ArchiveExportField>{},
+      {ArchiveExportField.timeBasis},
+      {ArchiveExportField.entryTime, ArchiveExportField.exitTime},
+    ]) {
+      final restored = await reimportArchiveFields(
+        snapshot,
+        fields: ArchiveExportOptions.defaultFields.difference(omit),
+      );
+      final after = projectGalleryArchiveSpending(restored);
+      expect(after.total, 900);
+      expect(after.daily, before.daily);
+      expect(after.entries.map((e) => e.record['time']), everyElement(isNull));
+      for (final row in restored.importedRecords) {
+        if (const {'400', '500'}.contains(row['amount_raw'])) {
+          expect(row['time'], '2026-04-30');
+          if (omit.isEmpty) {
+            expect(row['exit_time'], exit.toIso8601String());
+            expect(row['time_basis'], '卡内日期，进出时间戳仅作核对');
+          } else {
+            expect(row.containsKey('exit_time'), isFalse);
+          }
+        } else {
+          expect(row['time'], isNull);
+          expect(row['amount'], isNull);
+        }
+      }
+    }
+    final minimal = await _reimportAmounts(snapshot);
+    expect(projectGalleryArchiveSpending(minimal).total, 900);
+    for (final keepBasis in [true, false]) {
+      final cropped = await reimportArchiveFields(
+        snapshot,
+        fields: ArchiveExportOptions.defaultFields.difference({
+          ArchiveExportField.time,
+          if (!keepBasis) ArchiveExportField.timeBasis,
+        }),
+      );
+      final summary = projectGalleryArchiveSpending(cropped);
+      expect(summary.total, 900);
+      expect(summary.undatedCount, 2);
+    }
+
+    // This unzoned entry cannot be compared with the stored UTC exit.
+    // Cropping the clock evidence must not validate that field fare.
+    data['buses'][0]['capturedTimes']['entryTime'] = {
+      'civil': '2026-04-30T19:30:00',
+      'basis': 'parser-local-unverified',
+    };
+    for (final fields in [
+      ArchiveExportOptions.defaultFields,
+      ArchiveExportOptions.defaultFields.difference({
+        ArchiveExportField.timeBasis,
+      }),
+      {ArchiveExportField.amount, ArchiveExportField.currency},
+    ]) {
+      final cropped = await reimportArchiveFields(
+        jsonEncode(data),
+        fields: fields,
+      );
+      expect(projectGalleryArchiveSpending(cropped).total, 400);
+    }
   });
 
   test('旧 TU 时间戳字段导回保留 UTC 原值，消费不借用 UTC 日期', () async {

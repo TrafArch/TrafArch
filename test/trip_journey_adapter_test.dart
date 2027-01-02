@@ -83,6 +83,25 @@ void main() {
     }
   });
 
+  for (final (status, exitHour) in [(1, 8), (2, 7)]) {
+    test('独立1A大兴机场线旧出站保留原金额但不标商务座，状态 $status', () {
+      final record = TransitRecord(
+        statusCode: status,
+        entryCityCode: '1000',
+        exitCityCode: '1000',
+        entryTime: DateTime(2026, 10, 27, 8),
+        exitTime: DateTime(2026, 10, 27, exitHour, 30),
+        exitAmountFen: 5000,
+      );
+      final event = _describe(
+        RailRecordEntry(record, isEntry: false),
+        info: _info(line: '大兴机场线', amount: '-¥50.00'),
+      );
+      expect(event.amountText, '-¥50.00');
+      expect(projectJourneys([event]).single.seatLabel, isNull);
+    });
+  }
+
   test('行程余额仅来自明确的交易后余额且零余额有效', () {
     for (final (balance, recorded, expected) in [
       (11850, false, '¥118.50'),

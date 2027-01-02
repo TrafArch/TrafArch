@@ -63,46 +63,57 @@ class _AnnualLetterHost extends StatefulWidget {
 }
 
 class _AnnualLetterHostState extends State<_AnnualLetterHost> {
-  var _celebrating = false;
+  (int, int)? _celebrationRevision;
 
-  GalleryController get _c =>
-      context.findAncestorStateOfType<_GalleryViewState>()!.c;
+  _GalleryViewState get _view =>
+      context.findAncestorStateOfType<_GalleryViewState>()!;
 
   void _open() {
-    if (_celebrating || widget.blocked) return;
-    final first = !_c.annualLetterOpenedYears.contains(widget.year);
+    if (_celebrationRevision != null || widget.blocked) return;
+    final view = _view;
+    final first = !view.c.annualLetterOpenedYears.contains(widget.year);
     if (!first || widget.reduceMotion) {
-      _c.openAnnualLetter(widget.snapshot);
+      view.c.openAnnualLetter(widget.snapshot);
       return;
     }
-    setState(() => _celebrating = true);
+    setState(() => _celebrationRevision = view.widget.navigationRevision());
   }
 
   void _finishCelebration() {
-    if (!_celebrating) return;
-    setState(() => _celebrating = false);
-    _c.openAnnualLetter(widget.snapshot);
+    final revision = _celebrationRevision;
+    if (revision == null) return;
+    setState(() => _celebrationRevision = null);
+    // The report stays mounted while a city list covers it. A quick round
+    // trip also invalidates the delayed open, even on the original report.
+    final view = _view;
+    if (!view._ownsPageAction(revision)) return;
+    view.c.openAnnualLetter(widget.snapshot);
   }
 
   @override
   void didUpdateWidget(_AnnualLetterHost oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.year != oldWidget.year || widget.blocked) {
-      _celebrating = false;
+    final revision = _celebrationRevision;
+    if (revision != null &&
+        (widget.year != oldWidget.year ||
+            widget.blocked ||
+            !_view._ownsPageAction(revision))) {
+      _celebrationRevision = null;
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final celebrating = _celebrationRevision != null;
     return _AnnualLetterPull(
-      read: _c.annualLetterOpenedYears.contains(widget.year),
-      blocked: widget.blocked || _celebrating,
+      read: _view.c.annualLetterOpenedYears.contains(widget.year),
+      blocked: widget.blocked || celebrating,
       onOpen: _open,
       child: Stack(
         children: [
           widget.child,
           _AnnualLetterCelebration(
-            playing: _celebrating,
+            playing: celebrating,
             reduceMotion: widget.reduceMotion,
             onReady: _finishCelebration,
           ),
@@ -833,6 +844,8 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
   Object? _artError;
   bool _artLoading = false;
   _CardExport? _exporting;
+  Completer<void>? _pendingExport;
+  late final GalleryController _owner;
   String? _nicknameError;
 
   GalleryController get _c =>
@@ -848,7 +861,9 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     );
     if (!widget.reduceMotion) _train.forward();
     final controller = _c;
+    _owner = controller..addListener(_checkExport);
     _nickname.text = controller.annualLetterNickname;
+    _nicknameError = annualLetterNicknameError(_nickname.text);
     _nicknameFocus.addListener(() {
       final editing = _nicknameFocus.hasFocus;
       if (controller.overlay != GalleryOverlay.annualLetter ||
@@ -880,6 +895,8 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
 
   @override
   void dispose() {
+    _owner.removeListener(_checkExport);
+    _cancelExport();
     _train.dispose();
     _letterScroll.dispose();
     _cardScroll.dispose();
@@ -887,6 +904,24 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     _nicknameFocus.dispose();
     _art?.dispose();
     super.dispose();
+  }
+
+  void _checkExport() {
+    if (_owner.overlay != GalleryOverlay.annualLetter ||
+        !_owner.annualLetterCardMode ||
+        !identical(_owner.annualLetterSnapshot, widget.snapshot)) {
+      _cancelExport();
+    }
+  }
+
+  void _cancelExport() {
+    final request = _pendingExport;
+    if (request == null) return;
+    // The same sheet can immediately switch back to the card. The old
+    // encoder and document callback must not affect that new request.
+    _pendingExport = null;
+    _exporting = null;
+    request.complete();
   }
 
   Future<void> _ensureArt() async {
@@ -929,6 +964,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
     if (_art == null || _exporting != null) return;
     final nickname = normalizeAnnualLetterNickname(_nickname.text);
     final night = _night;
+    final cancelled = _pendingExport = Completer<void>();
     setState(() => _exporting = action);
     var failure = '图片生成失败，请重试';
     try {
@@ -938,16 +974,24 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
         night: night,
         art: _art!,
       );
-      if (!mounted || !_c.annualLetterCardMode) return;
+      if (!mounted || cancelled.isCompleted || !_c.annualLetterCardMode) {
+        return;
+      }
       final store =
           _GalleryLiveScope.of(context)?.app.images ??
           const MethodChannelImageDocumentStore();
       final name = annualLetterFileName(widget.snapshot.year, night: night);
       if (action == _CardExport.share) {
         failure = '无法打开分享，请稍后重试';
-        await store.sharePng(name, bytes);
+        if (store is CancellableImageDocumentStore) {
+          await store.sharePng(name, bytes, cancelled: cancelled.future);
+        } else {
+          await store.sharePng(name, bytes);
+        }
         return;
       }
+      // Once the system picker owns this save, the user can finish it there.
+      _pendingExport = null;
       failure = '保存失败，请重新选择位置';
       final saved = await store.savePng(name, bytes);
       if (!mounted) return;
@@ -957,13 +1001,16 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
         );
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || cancelled.isCompleted) return;
       context.findAncestorStateOfType<_GalleryViewState>()!._toast(
         failure,
         type: GalleryFeedbackType.error,
       );
     } finally {
-      if (mounted) setState(() => _exporting = null);
+      if (mounted && !cancelled.isCompleted) {
+        _pendingExport = null;
+        setState(() => _exporting = null);
+      }
     }
   }
 

@@ -9,7 +9,10 @@ import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/qr_acquire.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/qr_scan_page.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_color_space.dart';
 import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
+import 'package:transit_card_analyzer/gallery/gallery_popup.dart';
+import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
@@ -78,16 +81,86 @@ void main() {
     expect(find.textContaining('/data/user'), findsNothing);
     expect(find.textContaining('MobileScannerException'), findsNothing);
     expect(find.textContaining('相机权限'), findsOneWidget);
+    _expectTorch(tester, Icons.no_flash_outlined, enabled: false, value: '不可用');
     expect(frames.hasListener, isFalse);
     expect(camera.stops, 0);
     await tester.tapAndSettle(find.text('重试相机'));
     expect(camera.starts, 2);
     expect(find.text('重试相机'), findsNothing);
+    _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
     expect(frames.hasListener, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     expect(frames.hasListener, isFalse);
   });
+
+  for (final dark in [false, true]) {
+    for (final highContrast in [false, true]) {
+      testWidgets('相机授权和关闭失败时重试按钮在黑底可读 暗色=$dark 高对比=$highContrast', (
+        tester,
+      ) async {
+        final camera = _installCamera(ready: false);
+        final theme = GalleryTokens.forPalette(
+          'indigo',
+          dark: dark,
+          highContrast: highContrast,
+        ).theme();
+        await tester.pumpWidget(
+          MaterialApp(theme: theme, home: const SizedBox()),
+        );
+        final result = _pushScanner(tester);
+        await tester.pumpAndSettle();
+        camera.starting.completeError(
+          const MobileScannerException(
+            errorCode: MobileScannerErrorCode.permissionDenied,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Future<void> checkAndRetry() async {
+          final retry = find.text('重试相机');
+          void check(Color background) {
+            final color = DefaultTextStyle.of(tester.element(retry))
+                .style
+                .color!;
+            expect(
+              GalleryColorSpace.contrast(
+                Color.alphaBlend(color, background),
+                background,
+              ),
+              greaterThanOrEqualTo(highContrast ? 7 : 4.5),
+            );
+          }
+
+          check(Colors.black);
+          final press = await tester.startGesture(tester.getCenter(retry));
+          await tester.pumpAndSettle();
+          final ink = tester.widget<InkWell>(
+            find.ancestor(of: retry, matching: find.byType(InkWell)),
+          );
+          final overlay = ink.overlayColor!.resolve({WidgetState.pressed})!;
+          expect(overlay.a, greaterThan(0));
+          check(Color.alphaBlend(overlay, Colors.black));
+          await press.up();
+          await tester.pumpAndSettle();
+        }
+
+        await checkAndRetry();
+        expect(camera.starts, 2);
+        final stop = camera.stopping = Completer<void>();
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        stop.completeError(StateError('close failed'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('相机尚未确认关闭'), findsOneWidget);
+        camera.stopping = null;
+        await checkAndRetry();
+        expect(camera.stops, 2);
+        expect(find.byType(QrScanPage), findsNothing);
+        expect(await result, isNull);
+      });
+    }
+  }
 
   testWidgets('相机绑定失败未返回预览纹理时，先释放原生资源再重试', (tester) async {
     final previous = MobileScannerPlatform.instance;
@@ -173,6 +246,146 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pump();
   });
+
+  testWidgets('闪光灯图标和读屏状态跟随相机回报，切回前台以新相机为准', (tester) async {
+    final camera = _installCamera();
+    final torch = StreamController<TorchState>.broadcast();
+    addTearDown(torch.close);
+    camera.torchStateStream = torch.stream;
+    await tester.mountAndSettle(const MaterialApp(home: QrScanPage()));
+    final button = find.byTooltip('闪光灯');
+    _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
+    await tester.tapAndSettle(button);
+    expect(camera.toggles, 1);
+    // A completed method call does not confirm that the LED switched on.
+    _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
+    torch.add(TorchState.on);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.flashlight_on_outlined, on: true);
+    await tester.tapAndSettle(button);
+    torch.add(TorchState.off);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
+    torch.add(TorchState.on);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.flashlight_on_outlined, on: true);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.no_flash_outlined, enabled: false, value: '不可用');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
+    torch.add(TorchState.auto);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.flash_auto_outlined, value: '自动');
+    torch.add(TorchState.unavailable);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.no_flash_outlined, enabled: false, value: '不可用');
+    await tester.tapAndSettle(button);
+    expect(camera.toggles, 2);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  for (final resume in [false, true]) {
+    testWidgets('闪光灯切换失败保留相机回报，只提示当前会话 恢复前台=$resume', (tester) async {
+      final camera = _installCamera();
+      final toggle = camera.toggling = Completer<void>();
+      await tester.mountAndSettle(const MaterialApp(home: QrScanPage()));
+      await tester.tapAndPump(find.byTooltip('闪光灯'));
+      expect(camera.toggles, 1);
+      if (resume) {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+      }
+      toggle.completeError(
+        PlatformException(code: 'TORCH', message: 'private'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('无法切换闪光灯，请重试'), resume ? findsNothing : findsOneWidget);
+      expect(find.textContaining('private'), findsNothing);
+      _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
+  }
+
+  for (final action in ['手动返回', '识别成功', '回到前台']) {
+    testWidgets('闪光灯失败提示显示后$action，离开原相机会话不再显示', (tester) async {
+      final camera = _installCamera();
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      final result = _pushScanner(tester);
+      await tester.pumpAndSettle();
+      await _failTorch(tester, camera);
+      if (action == '回到前台') {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(camera.starts, 2);
+        expect(find.text('无法切换闪光灯，请重试'), findsNothing);
+        await _failTorch(tester, camera);
+      }
+      if (action == '识别成功') {
+        _detect(tester, 'fresh');
+      } else {
+        await tester.binding.handlePopRoute();
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(QrScanPage), findsNothing);
+      expect(await result, action == '识别成功' ? 'fresh'.codeUnits : isNull);
+      expect(find.text('无法切换闪光灯，请重试'), findsNothing);
+    });
+  }
+
+  testWidgets('闪光灯连续失败只提示一次，消失后可再次提示', (tester) async {
+    final camera = _installCamera();
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final result = _pushScanner(tester);
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 3; i++) {
+      await _failTorch(tester, camera);
+    }
+    expect(camera.toggles, 3);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('无法切换闪光灯，请重试'), findsNothing);
+    await _failTorch(tester, camera);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(await result, isNull);
+  });
+
+  testWidgets('闪光灯失败独立提示，退出扫码后保留原页面消息', (tester) async {
+    final camera = _installCamera();
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final messenger = ScaffoldMessenger.of(
+      tester.element(find.byType(Scaffold)),
+    );
+    messenger.showSnackBar(
+      const SnackBar(content: Text('原页面消息'), duration: Duration(seconds: 20)),
+    );
+    await tester.pumpAndSettle();
+    final result = _pushScanner(tester);
+    await tester.pumpAndSettle();
+    await _failTorch(tester, camera);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(await result, isNull);
+    expect(find.text('原页面消息'), findsOneWidget);
+    messenger.removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+    expect(find.text('无法切换闪光灯，请重试'), findsNothing);
+  });
+
   testWidgets('扫码画面延伸至左右与底边，仅取景提示避让安全区', (tester) async {
     _installCamera();
     addTearDown(tester.view.reset);
@@ -402,6 +615,82 @@ void main() {
     expect(camera.stops, 2);
   });
 
+  testWidgets('重命名弹窗遮挡相机后忽略识别帧，保留草稿并在前台恢复扫码', (tester) async {
+    final camera = _installCamera();
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final result = _pushScanner(tester);
+    await tester.pumpAndSettle();
+    await _failTorch(tester, camera);
+    _openRenameDialog(tester);
+    // The route is already covered before its dependencies rebuild.
+    _detect(tester, 'before dialog frame');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.enterText(find.byType(TextField), '通勤卡');
+    _detect(tester, 'covered');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('通勤卡'), findsOneWidget);
+    expect(find.text('无法切换闪光灯，请重试'), findsNothing);
+    expect(camera.stops, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(camera.starts, 1);
+    _detect(tester, 'still covered');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(camera.starts, 2);
+    _detect(tester, 'fresh');
+    await tester.pumpAndSettle();
+    expect(find.byType(QrScanPage), findsNothing);
+    expect(await result, 'fresh'.codeUnits);
+    expect(camera.stops, 2);
+  });
+
+  for (final failStop in [false, true]) {
+    testWidgets('相机关闭期间弹出重命名，保留草稿和首次识别结果 关闭失败=$failStop', (tester) async {
+      final camera = _installCamera();
+      final app = _scanApp();
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      final context = tester.element(find.byType(Scaffold));
+      final result = scanQrAndParse(context, app, onNotice: (_, _) {});
+      await tester.pumpAndSettle();
+      final stop = camera.stopping = Completer<void>();
+      final bytes = sampleQr();
+      _detect(tester, String.fromCharCodes(bytes));
+      await tester.pump();
+      expect(camera.stops, 1);
+      _openRenameDialog(tester);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.enterText(find.byType(TextField), '通勤卡');
+      if (failStop) {
+        stop.completeError(StateError('close failed'));
+      } else {
+        stop.complete();
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('通勤卡'), findsOneWidget);
+      expect(app.qrRaw, isNull);
+      camera.stopping = null;
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      if (failStop) {
+        expect(find.textContaining('相机尚未确认关闭'), findsOneWidget);
+        expect(app.qrAcquiring, isTrue);
+        await tester.tapAndSettle(find.text('重试相机'));
+      }
+      expect(find.byType(QrScanPage), findsNothing);
+      expect(app.qrAcquiring, isFalse);
+      await result;
+      expect(app.qrRaw, bytes);
+      expect(camera.starts, 1);
+      expect(camera.stops, failStop ? 2 : 1);
+    });
+  }
+
   for (final sameFrame in [false, true]) {
     testWidgets('快速回前台只接收新一轮扫码结果，同帧切换=$sameFrame', (tester) async {
       final camera = _installCamera();
@@ -580,6 +869,33 @@ void main() {
   });
 }
 
+Future<void> _failTorch(WidgetTester tester, _Camera camera) async {
+  final toggle = camera.toggling = Completer<void>();
+  await tester.tapAndPump(find.byTooltip('闪光灯'));
+  toggle.completeError(PlatformException(code: 'TORCH'));
+  await tester.pumpAndSettle();
+  expect(find.text('无法切换闪光灯，请重试'), findsOneWidget);
+}
+
+void _expectTorch(
+  WidgetTester tester,
+  IconData icon, {
+  bool enabled = true,
+  bool? on,
+  String value = '',
+}) {
+  final button = find.byTooltip('闪光灯');
+  expect(
+    find.descendant(of: button, matching: find.byIcon(icon)),
+    findsOneWidget,
+  );
+  final node = tester.getSemantics(button);
+  expect(node.tooltip, '闪光灯');
+  expect(node.flagsCollection.isEnabled.toBoolOrNull(), enabled);
+  expect(node.flagsCollection.isToggled.toBoolOrNull(), on);
+  expect(node.value, value);
+}
+
 _Camera _installCamera({bool ready = true}) {
   final previous = MobileScannerPlatform.instance;
   final camera = _Camera();
@@ -627,6 +943,16 @@ void _detect(WidgetTester tester, String value) {
   scanner.onDetect!(BarcodeCapture(barcodes: [Barcode(rawValue: value)]));
 }
 
+void _openRenameDialog(WidgetTester tester) {
+  unawaited(
+    showGalleryDialog<void>(
+      context: tester.element(find.byType(QrScanPage)),
+      builder: (_) =>
+          const AlertDialog(title: Text('重命名'), content: TextField()),
+    ),
+  );
+}
+
 Widget _scanLauncher(WidgetBuilder buildPage) => MaterialApp(
   home: Builder(
     builder: (context) => Scaffold(
@@ -667,6 +993,8 @@ class _Camera extends MobileScannerPlatform {
   final starting = Completer<MobileScannerViewAttributes>();
   int starts = 0;
   int stops = 0;
+  int toggles = 0;
+  Completer<void>? toggling;
   Completer<void>? stopping;
   Completer<void>? disposing;
   static const attributes = MobileScannerViewAttributes(
@@ -677,7 +1005,7 @@ class _Camera extends MobileScannerPlatform {
   @override
   Stream<BarcodeCapture?> barcodesStream = const Stream.empty();
   @override
-  Stream<TorchState> get torchStateStream => const Stream.empty();
+  Stream<TorchState> torchStateStream = const Stream.empty();
   @override
   Stream<double> get zoomScaleStateStream => const Stream.empty();
   @override
@@ -692,6 +1020,12 @@ class _Camera extends MobileScannerPlatform {
   Future<void> stop() async {
     stops++;
     await stopping?.future;
+  }
+
+  @override
+  Future<void> toggleTorch() async {
+    toggles++;
+    await toggling?.future;
   }
 
   @override

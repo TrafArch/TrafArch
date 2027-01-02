@@ -316,11 +316,13 @@ class UpdateCheckButton extends StatefulWidget {
     this.openUrl,
     this.onFeedback,
     this.canPresent,
+    this.navigationRevision,
   });
   final UpdateService service;
   final UpdateController? controller;
   final UpdatePresenter? presenter;
   final bool Function()? canPresent;
+  final Object Function()? navigationRevision;
   final Future<bool> Function(Uri)? openUrl;
   final void Function(String message, bool isError)? onFeedback;
   final UpdateChannelResolver? resolver;
@@ -330,7 +332,9 @@ class UpdateCheckButton extends StatefulWidget {
 }
 
 class _UpdateCheckButtonState extends State<UpdateCheckButton>
-    with AutomaticKeepAliveClientMixin<UpdateCheckButton> {
+    with
+        AutomaticKeepAliveClientMixin<UpdateCheckButton>,
+        WidgetsBindingObserver {
   bool _checking = false;
   bool _offerReleasePage = false;
   Object? _openingReleasePage;
@@ -341,7 +345,25 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadChannel();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Resuming before the manifest or presenter returns must not revive a
+    // manual custom-source prompt. The controller owns ongoing APK tasks.
+    if (_checking &&
+        widget.controller == null &&
+        state != AppLifecycleState.resumed) {
+      _taskRevision++;
+    }
   }
 
   void _loadChannel() {
@@ -376,12 +398,20 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
     final revision = _taskRevision;
     final service = widget.service;
     final controller = widget.controller;
+    // A new check belongs to the settings visit that started it. Existing
+    // download and installation tasks remain available across navigation.
+    final navigation = controller?.hasTask == true
+        ? null
+        : widget.navigationRevision;
+    final origin = navigation?.call();
     bool current() =>
         _current &&
         identical(service, widget.service) &&
         identical(controller, widget.controller) &&
         identical(resolver, _resolver) &&
         (controller?.foreground ?? _appInForeground) &&
+        (controller?.device?.isGooglePlay == true ||
+            navigation?.call() == origin) &&
         revision == _taskRevision;
     setState(() {
       _checking = true;
@@ -413,7 +443,7 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
         if (!current()) return;
         setState(() => _checking = false);
         if (result == UpdateCheck.available || result == UpdateCheck.task) {
-          await _openTask(controller);
+          await _openTask(controller, checkIsCurrent: current);
         } else {
           _feedback(
             result == UpdateCheck.ahead ? '当前版本高于公开发布版本' : latestVersionMessage,
@@ -463,22 +493,27 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
     }
   }
 
-  Future<void> _openTask(UpdateController controller) async {
+  Future<void> _openTask(
+    UpdateController controller, {
+    bool Function()? checkIsCurrent,
+  }) async {
+    // The presenter may still be waiting for passive NFC listening to stop.
+    bool permit() =>
+        checkIsCurrent?.call() ?? (_current && controller.foreground);
+
     // A manual refresh can invalidate the automatic prompt while its host
     // waits for passive NFC listening to stop. Reuse only a shown route.
     final existing = _activeRelease[controller];
     if (existing != null) {
-      if (await existing || !mounted || !_current || !controller.foreground) {
-        return;
-      }
+      if (await existing || !mounted || !permit()) return;
     }
     final opened = await _showRelease(
       context,
       controller,
       widget.presenter,
-      permit: () => _current && controller.foreground,
+      permit: permit,
     );
-    if (!opened && _current) _feedback('请先完成当前操作，再查看更新');
+    if (!opened && permit()) _feedback('请先完成当前操作，再查看更新');
   }
 
   Future<void> _openReleasePage() async {
@@ -519,16 +554,23 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
         final device = _resolver?.device;
         final play = device?.isGooglePlay == true;
         final direct = device?.canUpdateApk == true;
-        final task = direct && controller?.hasTask == true;
+        final failed = _resolver?.failed == true;
+        // A failed refresh must leave an existing transfer cancellable.
+        final task = direct
+            ? controller?.hasTask == true
+            : failed && controller?.transferring == true;
         final hint = play
             ? '通过 Google Play 商店更新'
-            : _resolver?.failed == true
+            : failed
             ? '暂时无法识别发行渠道，点击重试'
             : device != null && !direct
             ? '当前应用签名不支持自动更新'
             : direct && controller != null
             ? '通过 CNB 获取最新版本'
             : null;
+        final subtitle = task
+            ? [controller!.taskLabel, if (failed) ?hint].join('\n')
+            : hint;
         final theme = Theme.of(context);
         return ListTile(
           contentPadding: const EdgeInsets.symmetric(
@@ -577,11 +619,9 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
                   child: const Text('查看发布页'),
                 )
               : const Icon(Icons.chevron_right_rounded, size: 18),
-          subtitle: task
-              ? Text(controller!.taskLabel, style: theme.textTheme.bodySmall)
-              : hint == null
+          subtitle: subtitle == null
               ? null
-              : Text(hint, style: theme.textTheme.bodySmall),
+              : Text(subtitle, style: theme.textTheme.bodySmall),
         );
       },
     );
@@ -603,9 +643,10 @@ Future<bool> _showRelease(
       shown = true;
       controller.setDialogVisible(true);
       try {
+        // The dialog's PopScope blocks dismissal only while the user still
+        // has to choose. Once a task starts, a barrier tap can put it away.
         await showGalleryDialog<void>(
           context: context,
-          barrierDismissible: false,
           builder: (_) => UpdateDialog(controller: controller),
         );
       } finally {

@@ -1,9 +1,15 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
 import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 
+import 'support/online_reference_fixture.dart';
+import 'support/reference_storage.dart';
+import 'support/test_database.dart' show MissingTestAssets;
 import 'support/tu_scenario.dart';
 
 void main() {
@@ -18,6 +24,108 @@ void main() {
 
   String package(String name, List<int> bytes) =>
       (File.fromUri(directory.uri.resolve(name))..writeAsBytesSync(bytes)).path;
+
+  for (final view in [null, ...CuView.values]) {
+    test('CU 不同城市复用站点 ID 时，终端编码只归属本市站点 ${view ?? '完整视图'}', () async {
+      setSupportPath((_) async => directory.path);
+      addTearDown(() => setSupportPath(null));
+      final controller = testReferences(MissingTestAssets());
+      final bytes = cuFixture(
+        view: view,
+        addRows: (db) => db.execute('''
+          INSERT INTO regions VALUES (2,'3000','3000','乙市','station_lookup',1);
+          INSERT INTO station_lookup (region_code,match_key,match_mode,
+            required_transaction_type,priority,station_id,transport_type,
+            line_name,station_name,source_field,source_key)
+            VALUES ('3000','300011023400','exact',-1,1,1,'metro',
+              '乙线','乙站','乙来源','30001102');
+          INSERT INTO station_registry SELECT region_code,station_id FROM station_lookup;
+          INSERT INTO terminal_index VALUES ('3000','300011023400','exact',-1,1,1);
+        '''),
+      );
+      await installStations(controller, 'CU', 1, bytes);
+      final index = await GalleryKnowledgeIndex.loadPaths(
+        controller.knowledge!.packagePaths,
+      );
+      List<(String, String, String?)> hits(String key) => index
+          .search(key)[GalleryKnowledgeKind.code]!
+          .map((hit) => (hit.city.code, hit.station!.name, hit.source))
+          .toList();
+      expect(hits('300011023400'), [('3000', '乙站', '乙来源')]);
+      expect(hits('200011023400'), [('2000', '测试站', 'M0.B.b')]);
+    });
+  }
+
+  group('TU 线路前缀', () {
+    late TuLookupService lookup;
+    late GalleryKnowledgeIndex index;
+    const extra = ['轨道', '附加列线路', '', '附加值', 7];
+    setUp(() async {
+      setSupportPath((_) async => directory.path);
+      addTearDown(() => setSupportPath(null));
+      final controller = testReferences(MissingTestAssets());
+      final fixture = stationScenario((data) {
+        data.add('1000', '10000A', 'M0.i0.a', '同码线', '同码站');
+        for (final (key, value) in [
+          ('100008', extra),
+          ('100009', [null, '类型损坏', '']),
+          ('10000A', ['轨道', '同码线', '', '附加值']),
+          ('10000B', ['轨道', '站点记录', '非空站名', '附加值']),
+          ('10000C', ['轨道', '站名损坏', null]),
+          ('10000D', ['轨道', 5, '']),
+        ]) {
+          data.prefixes.add({
+            'source_field': 'M0.i0.a',
+            'source_key': key,
+            'raw_value': value,
+          });
+        }
+      });
+      await installStations(controller, 'TU', 1, fixture.tu);
+      final active = controller.knowledge!;
+      lookup = active.tuLookup!;
+      index = await GalleryKnowledgeIndex.loadPaths(active.packagePaths);
+    });
+
+    test('附加列保留在原文中，线路名、完整前缀与本地原码都可查', () {
+      final read = lookup.resolveRailKey(city: '1000', key: '1000080012');
+      expect(read.lineName, '附加列线路');
+      expect(jsonDecode(read.entry!.rawValueJson!), extra);
+      expect(index.search('附加列线路')[GalleryKnowledgeKind.line], hasLength(1));
+      for (final key in ['100008', '08']) {
+        final hit = index.search(key)[GalleryKnowledgeKind.code]!.single;
+        expect(hit.line!.name, '附加列线路');
+        expect(hit.source, 'M0.i0.a');
+        expect(hit.code, key);
+        expect(hit.station, isNull);
+      }
+    });
+
+    test('前三项类型损坏时读卡和搜索均忽略该项，带站名的记录不当成线路前缀', () {
+      for (final key in ['100009', '10000C', '10000D']) {
+        expect(
+          lookup.resolveRailKey(city: '1000', key: key).isUnmatched,
+          isTrue,
+        );
+        expect(index.search(key), isEmpty);
+      }
+      expect(index.search('类型损坏'), isEmpty);
+      expect(index.search('站点记录')[GalleryKnowledgeKind.line], isNull);
+    });
+
+    test('同键站点与线路分别保留，不能消除读卡歧义或伪造站点', () {
+      final read = lookup.resolveRailKey(city: '1000', key: '10000A');
+      expect(read.confidence, StationMatchConfidence.ambiguous);
+      expect(read.stationName, isNull);
+      final codes = index.search('10000A')[GalleryKnowledgeKind.code]!;
+      expect(
+        codes.map((hit) => hit.station?.name),
+        unorderedEquals(['同码站', null]),
+      );
+      expect(index.search('同码站')[GalleryKnowledgeKind.station], hasLength(1));
+      expect(index.search('同码线')[GalleryKnowledgeKind.line], hasLength(1));
+    });
+  });
 
   test('浏览索引跳过不展示的原始字段，精简表仍保留原码和来源', () async {
     final path = File.fromUri(directory.uri.resolve('compact.sqlite')).path;

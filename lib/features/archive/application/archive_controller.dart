@@ -61,7 +61,7 @@ class ArchiveController extends OwnedNotifier {
   String? autoSaveNotice;
   CaptureSaveDisposition? saveDisposition;
   int _generation = 0;
-  final Map<Future<void>, String> _writes = {};
+  final Map<Future<PendingCardSave?>, String> _writes = {};
   bool savingCapture(String id) => _writes.containsValue(id);
 
   SavedCard? matchedCard;
@@ -448,7 +448,8 @@ class ArchiveController extends OwnedNotifier {
     final generation = _generation;
     PendingCardSave? claimed;
     ArchiveReadWrite? written;
-    final done = Completer<void>();
+    final done = Completer<PendingCardSave?>();
+    PendingCardSave? disposedRollback;
     _writes[done.future] = id;
     try {
       final result = await repository.db.transaction(() async {
@@ -517,10 +518,13 @@ class ArchiveController extends OwnedNotifier {
       return result;
     } catch (e) {
       log('卡片档案保存失败：$e');
-      if (claimed != null &&
-          !disposed &&
-          generation == _generation &&
-          pending == null) {
+      if (claimed != null && generation == _generation && pending == null) {
+        if (disposed) {
+          // A KILL checkpoint may already be waiting for the only copy.
+          // Hand it the claimed read without reviving the disposed UI.
+          disposedRollback = claimed;
+          return ArchiveSaveResult.failed;
+        }
         // Only a claimed write has completed the identity lookup. A lookup
         // failure must never present a possibly existing card as a new one.
         final retryNewCard = automatic && matchedCard == null;
@@ -531,7 +535,7 @@ class ArchiveController extends OwnedNotifier {
       return ArchiveSaveResult.failed;
     } finally {
       _writes.remove(done.future);
-      done.complete();
+      done.complete(disposedRollback);
     }
   }
 
@@ -758,8 +762,21 @@ class ArchiveController extends OwnedNotifier {
     notifyListeners();
   }
 
-  Future<void> finishWrites({String? captureId}) async => Future.wait([
-    for (final entry in _writes.entries)
-      if (captureId == null || entry.value == captureId) entry.key,
-  ]);
+  Future<List<PendingCardSave?>> _finishWrites(String? captureId) =>
+      Future.wait([
+        for (final entry in _writes.entries)
+          if (captureId == null || entry.value == captureId) entry.key,
+      ]);
+
+  Future<void> finishWrites({String? captureId}) async =>
+      _finishWrites(captureId);
+
+  /// Only the original read can regain its save action after a rollback.
+  Future<PendingCardSave?> finishCaptureForRecovery(String captureId) async {
+    final generation = _generation;
+    final rollbacks = await _finishWrites(captureId);
+    if (generation != _generation) return null;
+    final item = pending ?? rollbacks.nonNulls.singleOrNull;
+    return item?.pendingSaveId == captureId ? item : null;
+  }
 }

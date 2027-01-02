@@ -65,8 +65,10 @@ extension _GalleryOverlays on _GalleryViewState {
                               ),
                               boxShadow: t.shadows(GalleryElevation.modal),
                             ),
-                            child: Material(
-                              key: const ValueKey('gallery-modal-surface'),
+                            child: _GallerySurface(
+                              surfaceKey: const ValueKey(
+                                'gallery-modal-surface',
+                              ),
                               color: t.raised,
                               shape: RoundedRectangleBorder(
                                 side: BorderSide(color: t.line),
@@ -364,8 +366,8 @@ extension _GalleryOverlays on _GalleryViewState {
                         borderRadius: radius,
                         boxShadow: t.shadows(GalleryElevation.floating),
                       ),
-                      child: Material(
-                        key: const ValueKey('gallery-dropdown'),
+                      child: _GallerySurface(
+                        surfaceKey: const ValueKey('gallery-dropdown'),
                         color: t.raised,
                         shape: RoundedRectangleBorder(borderRadius: radius),
                         clipBehavior: Clip.antiAlias,
@@ -617,25 +619,17 @@ extension _GalleryOverlays on _GalleryViewState {
     );
   }
 
-  Future<void> _selectFacePreset(String preset) async {
-    final card = _faceForWrite();
-    if (card == null) return;
-    c.update(() {
-      card.face = preset;
-      card.image = null;
-      card.imageSize = null;
-      card.detailCrop = const GalleryFaceCrop();
-      card.listCrop = const GalleryFaceCrop();
-      c.faceCrop = null;
+  void _editFaceColor(String? face) {
+    if (_activeFaceTarget == null) return;
+    _updateDetail(() {
+      _invalidFaceColor = face == null;
+      c.editFaceColor(valid: face != null);
+      if (face != null) {
+        if (face == _AicBrand.presetId) _paletteRevision++;
+        _draftFace = face;
+      }
+      _faceImageError = null;
     });
-    await _reportFaceWrite(
-      card.id,
-      _preferences.persistFaceSnapshot(
-        card.id,
-        GalleryFaceSnapshot.preset(preset),
-      ),
-      '卡面预设未能保存到本机。',
-    );
   }
 
   Widget _faceSheet() {
@@ -645,78 +639,59 @@ extension _GalleryOverlays on _GalleryViewState {
       return _text('未找到这张卡片');
     }
     final brand = _AicBrand.of(card);
-    final preview = session == null
-        ? card
-        : GalleryCard.preview(
-            card,
-            image: session.image,
-            imageSize: session.sourceSize,
-            detailCrop: session.detail,
-            listCrop: session.list,
-          );
+    final style = _draftFace;
+    final GalleryCard preview;
+    if (session != null) {
+      preview = GalleryCard.preview(
+        card,
+        image: session.image,
+        imageSize: session.sourceSize,
+        detailCrop: session.detail,
+        listCrop: session.list,
+      );
+    } else if (style != null) {
+      preview = GalleryCard.preview(card)
+        ..face = style
+        ..image = null
+        ..imageSize = null;
+    } else {
+      preview = card;
+    }
     return _stretchColumn([
       _face(preview),
       if (preview.image != null) ...[
         _gap(12),
         _walletCardSurface(preview, id: 'face-list'),
       ],
-      _gap(18),
-      _text('卡面预设', role: GalleryTypography.label, weight: FontWeight.w600),
-      _gap(12),
+      _gap(14),
       Row(
         children: [
-          for (final preset in [
-            if (brand != null) brand.preset,
-            ...GalleryCardFace.values,
-          ])
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 3),
-                child: TextButton(
-                  onPressed: () => _selectFacePreset(preset.id),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.all(4),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      side: BorderSide(
-                        color:
-                            card.face == preset.id &&
-                                card.image == null &&
-                                session == null
-                            ? t.onTone
-                            : Colors.transparent,
-                        width: 2,
-                      ),
-                    ),
-                  ),
-                  child: Column(
-                    children: [
-                      Container(
-                        height: 42,
-                        clipBehavior: preset.id == _AicBrand.presetId
-                            ? Clip.antiAlias
-                            : Clip.none,
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [preset.start, preset.end],
-                          ),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: preset.id == _AicBrand.presetId && brand != null
-                            ? CustomPaint(
-                                size: Size.infinite,
-                                painter: _AicArtwork(brand),
-                              )
-                            : null,
-                      ),
-                      _gap(8),
-                      _caption(preset.name),
-                    ],
-                  ),
-                ),
+          Expanded(
+            child: _text(
+              '调色盘',
+              role: GalleryTypography.label,
+              weight: FontWeight.w600,
+            ),
+          ),
+          if (brand != null)
+            TextButton.icon(
+              onPressed: () => _editFaceColor(_AicBrand.presetId),
+              icon: Icon(
+                _AicBrand.artwork(preview) == null
+                    ? Icons.style_outlined
+                    : Icons.check_rounded,
+                size: 17,
               ),
+              label: const Text('品牌'),
             ),
         ],
+      ),
+      _gap(12),
+      _FacePalette(
+        key: ValueKey((card.id, _paletteRevision)),
+        initial: GalleryCardFace.byId(card.face).start,
+        onChanged: (color) =>
+            _editFaceColor(color == null ? null : GalleryCardFace.hex(color)),
       ),
       _gap(16),
       _button(
@@ -726,7 +701,13 @@ extension _GalleryOverlays on _GalleryViewState {
       ),
       if (session != null) ...[
         _gap(8),
-        _button('调整图片', c.resumeFaceCrop, icon: Icons.crop_outlined),
+        _button('调整图片', () {
+          if (!identical(c.faceCrop, session) || session.editing) return;
+          // Resuming the image replaces the palette and its unfinished input.
+          // Clear its validation without selecting a color over the image.
+          _invalidFaceColor = false;
+          c.resumeFaceCrop();
+        }, icon: Icons.crop_outlined),
       ],
       _gap(8),
       _caption('卡面图片及裁切设置保存在本机，不会上传'),
@@ -738,7 +719,11 @@ extension _GalleryOverlays on _GalleryViewState {
         ),
       ],
       _gap(10),
-      _button('完成', () => _commitFaceSheet(session), primary: true),
+      _button(
+        '完成',
+        _invalidFaceColor ? null : () => _commitFaceSheet(session, style),
+        primary: true,
+      ),
     ]);
   }
 }
@@ -949,8 +934,8 @@ class _GallerySheetState extends State<_GallerySheet> {
         borderRadius: corners,
         boxShadow: t.shadows(GalleryElevation.modal),
       ),
-      child: Material(
-        key: const ValueKey('gallery-modal-surface'),
+      child: _GallerySurface(
+        surfaceKey: const ValueKey('gallery-modal-surface'),
         color: t.raised,
         shape: RoundedRectangleBorder(
           borderRadius: corners,

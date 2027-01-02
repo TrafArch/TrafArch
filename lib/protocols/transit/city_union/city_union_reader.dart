@@ -131,7 +131,7 @@ class CommonUnitCu {
     };
     await _readRecords(0x19, files, pendingClocks: pendingClocks);
     for (final slot in pendingClocks) {
-      final data = await _exchange(TUnionApdu.readRecord(0x19, slot, le: 0x20));
+      final data = await _readSlot(0x19, slot, le: 0x20);
       if (data == null) continue;
       final tap = QingdaoMetroTap(slot, data);
       if (tap.clock != null) {
@@ -350,6 +350,20 @@ class CommonUnitCu {
     }
   }
 
+  Future<List<int>?> _readSlot(int sfi, int slot, {required int le}) async {
+    try {
+      return await _exchange(TUnionApdu.readRecord(sfi, slot, le: le));
+    } on ApduTransportException catch (error) {
+      // A pending continuation leaves even a 23- or 32-byte prefix unverified.
+      // Keep it out of both wallet transactions and metro clock matching.
+      if (error.interruptedPrefix case final prefix?) {
+        final label = CityUnionCodec.sfiLabel(sfi);
+        observations['SFI $label #$slot（续帧中断）'] = CityUnionCodec.hex(prefix);
+      }
+      rethrow;
+    }
+  }
+
   /// 0x1A may hold standard recharge or a consumption channel. 0x19
   /// may hold foreign transactions or 32-byte statistics. A file number
   /// alone provides neither a transaction type nor a debit/credit sign.
@@ -360,9 +374,7 @@ class CommonUnitCu {
   }) async {
     List<int>? firstData;
     for (var slot = 1; slot <= _maxRecordNumber; slot++) {
-      final data = await _exchange(
-        TUnionApdu.readRecord(sfi, slot, le: sfi == 0x19 ? 0 : 0x17),
-      );
+      final data = await _readSlot(sfi, slot, le: sfi == 0x19 ? 0 : 0x17);
       if (data == null || data.isEmpty) break;
       if (isPaddingOnly(data)) continue;
       if (firstData != null && bytesEqual(firstData, data)) break;

@@ -2,13 +2,10 @@ part of 'gallery_app.dart';
 
 /// Use the same witness and occurrence identity for indexed, legacy and
 /// freshly projected rides. An ambiguous import is resolved before this step.
-void _appendAnnualRides(
+Iterable<(String, GalleryRecord, _AnnualObservedRide)> _identifiedAnnualRides(
   String id,
-  String name,
   _AnnualLedgerCapture capture,
-  List<AnnualFootprintTrip> trips,
-  Map<String, GalleryRecord> records,
-) {
+) sync* {
   final occurrences = <String, int>{};
   for (final MapEntry(key: row, value: ride) in capture.rides.entries) {
     final ordinal = occurrences.update(
@@ -16,7 +13,18 @@ void _appendAnnualRides(
       (n) => n + 1,
       ifAbsent: () => 0,
     );
-    final rideId = jsonEncode([id, ride.key, ordinal]);
+    yield (jsonEncode([id, ride.key, ordinal]), row, ride);
+  }
+}
+
+void _appendAnnualRides(
+  String id,
+  String name,
+  _AnnualLedgerCapture capture,
+  List<AnnualFootprintTrip> trips,
+  Map<String, GalleryRecord> records,
+) {
+  for (final (rideId, row, ride) in _identifiedAnnualRides(id, capture)) {
     records[rideId] = Map.unmodifiable(row);
     trips.add(
       AnnualFootprintTrip(
@@ -53,17 +61,36 @@ GalleryRecord _annualRecord(
 ) => trip is _StoredAnnualTrip ? trip.tickets[trip.index] : records[trip.id]!;
 
 class _AnnualPages {
-  static Uint8List write(GalleryRecord metadata, _AnnualLedgerCapture capture) {
+  // A single ride without a known stop can also show the recorded balance
+  // in its subtitle, including on the year's earliest ticket.
+  static const _balanceFields = [
+    ('balanceAfter', 'excludedBalanceAfter'),
+    ('sub', 'excludedSub'),
+  ];
+
+  static Uint8List write(
+    GalleryRecord metadata,
+    _AnnualLedgerCapture capture,
+    _AnnualLedgerCapture? excluded,
+  ) {
     final header = metadata['header'] as GalleryRecord;
+    final id = header['id'] as String;
     final tickets = <String, GalleryRecord>{};
     final rides = <AnnualFootprintTrip>[];
-    _appendAnnualRides(
-      header['id'] as String,
-      header['name'] as String,
-      capture,
-      rides,
-      tickets,
-    );
+    _appendAnnualRides(id, header['name'] as String, capture, rides, tickets);
+    // Match the two wallet projections by ride identity before sorting. A
+    // mixed card can contain CU rides that do not carry the TU allowance.
+    final alternatives = excluded == null
+        ? null
+        : {
+            for (final (rideId, row, _) in _identifiedAnnualRides(id, excluded))
+              rideId: row,
+          };
+    if (alternatives != null &&
+        (alternatives.length != tickets.length ||
+            !tickets.keys.every(alternatives.containsKey))) {
+      throw const FormatException('年度余额对应的行程不一致');
+    }
     final report = AnnualFootprints.fromTrips(rides);
     final writer = ArchiveProjectionWriter();
     final summaries = <GalleryRecord>[];
@@ -92,11 +119,17 @@ class _AnnualPages {
         ];
       });
       writer.add('tickets-$year', summary.tripCount, (i) {
-        final ticket = tickets[summary.trips[i].id]!;
-        return _ArchiveDisplayCodec._writeRecord(ticket)
+        final rideId = summary.trips[i].id;
+        final ticket = _ArchiveDisplayCodec._writeRecord(tickets[rideId]!)
           ..remove('events')
           ..remove('rawHex')
           ..remove('infoFields');
+        if (alternatives?[rideId] case final other?) {
+          for (final (key, alternate) in _balanceFields) {
+            if (other[key] != ticket[key]) ticket[alternate] = other[key];
+          }
+        }
+        return ticket;
       });
     }
     return writer.finish({...metadata, 'years': summaries});
@@ -104,6 +137,7 @@ class _AnnualPages {
 
   static ({GalleryCard card, List<AnnualFootprintYear> years}) read(
     ArchiveDisplayEntry entry,
+    bool overdraft,
   ) {
     final pages = ArchiveProjectionPages.open(entry.body);
     final metadata = pages.metadata;
@@ -111,13 +145,13 @@ class _AnnualPages {
     final card = _ArchiveDisplayCodec.readHeader(
       entry.key.id,
       metadata['header'] as GalleryRecord,
-      true,
+      overdraft,
     );
     final years = <AnnualFootprintYear>[];
     final seen = <int>{};
     for (final data in (metadata['years'] as List).cast<GalleryRecord>()) {
       final year = data['year'] as int;
-      final tickets = pages.rows('tickets-$year', _ticket);
+      final tickets = pages.rows('tickets-$year', (v) => _ticket(v, overdraft));
       final rows = pages.rows(
         'rides-$year',
         (value) => _trip(value, tickets, card),
@@ -138,9 +172,15 @@ class _AnnualPages {
     return (card: card, years: years);
   }
 
-  static GalleryRecord _ticket(Object? value) => Map.unmodifiable(
-    _ArchiveDisplayCodec._readRecord(value as GalleryRecord),
-  );
+  static GalleryRecord _ticket(Object? value, bool overdraft) {
+    final row = _ArchiveDisplayCodec._readRecord(value as GalleryRecord);
+    for (final (key, alternate) in _balanceFields) {
+      if (!row.containsKey(alternate)) continue;
+      final excluded = row.remove(alternate);
+      if (!overdraft) row[key] = excluded as String?;
+    }
+    return Map.unmodifiable(row);
+  }
 
   static AnnualFootprintTrip _trip(
     Object? value,

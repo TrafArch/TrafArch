@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import com.kajolno.TrafArch.platform.OnceResult
+import com.kajolno.TrafArch.platform.pickerUriOrFinish
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -67,12 +68,13 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode != REQUEST_PICK_QR_IMAGE) return
         val request = requests.selection() ?: return
-        val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
-        if (uri == null) {
-            requests.finish(request)
-            request.reply.success(null)
-            return
-        }
+        val uri = pickerUriOrFinish(
+            confirmed = resultCode == Activity.RESULT_OK,
+            uri = data?.data,
+            release = { requests.finish(request) },
+            onCancel = { request.reply.success(null) },
+            onMissingUri = { request.reply.error("IMAGE_READ_FAILED", "读取所选图片失败", null) },
+        ) ?: return
         try {
             requests.copy(request) { copySelectedImage(uri, request) }
             main.removeCallbacks(expireCopy)

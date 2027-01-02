@@ -34,7 +34,7 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
   int? walletDeltaFen;
   TUnionTripRecord? balanceProcess;
   int? fareFen;
-  var isConsume = false;
+  var isSeatConsume = false;
   int? sequence;
   var recordId = applicationRecordId;
 
@@ -61,7 +61,7 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
       sequence = trip.sequence;
       decodedBusLine = trip.resolvedBusLineLabel;
       fareFen = trip.amountFen;
-      isConsume = trip.isConsume;
+      isSeatConsume = trip.isConsume;
       if (trip.balanceAfterIsRecorded == false) {
         balanceAfterText = display.formatBalance(trip.balanceAfterFen);
         confirmedBalanceFen = trip.balanceAfterFen;
@@ -90,7 +90,7 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
       cityCode = _cityCode(record.cityCode);
       fareFen = record.amountFen;
       balanceProcess = record;
-      isConsume = record.isConsume;
+      isSeatConsume = record.isConsume;
       if (record.isRecharge) {
         station = null;
       } else if (mode == TripModeFilter.bus) {
@@ -117,7 +117,6 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
       final rail = side.rail;
       mode = rail == null ? TripModeFilter.bus : TripModeFilter.rail;
       fareFen = side.amountFen;
-      isConsume = (fareFen ?? 0) > 0;
       time = side.time;
       cityCode = _cityCode(side.cityCode);
       if (rail != null) {
@@ -151,6 +150,10 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
         recordId = null;
       } else {
         role = side.isEntry ? JourneyEventRole.entry : JourneyEventRole.exit;
+        isSeatConsume =
+            role == JourneyEventRole.exit &&
+            rail?.entryTime?.isAfter(time) != true &&
+            (fareFen ?? 0) > 0;
         recordId ??= journeyApplicationIdentity((rail ?? side.bus)!, mode.name);
       }
   }
@@ -227,7 +230,7 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
         ? journeySeatLabel(
             line: info.line,
             amountFen: fareFen,
-            isConsume: isConsume,
+            isConsume: isSeatConsume,
             currencyCode: display.currency.code,
           )
         : null,

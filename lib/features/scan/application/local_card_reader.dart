@@ -139,11 +139,7 @@ class LocalCardReader {
       final selectedOnly =
           confirmed &&
           id == 'macau' &&
-          !records.any(
-            (row) =>
-                MacauPassCard.amountMinor(row) != null ||
-                row.timestamp.millisecondsSinceEpoch != 0,
-          ) &&
+          !_hasMacauHistory(records) &&
           info.cardNumber.isEmpty &&
           info.observedBalance == null;
       if (!confirmed || selectedOnly) {
@@ -282,6 +278,14 @@ class LocalCardReader {
     );
   }
 
+  // Macau Pass keeps its ledger outside the generic type-2 trips. Either
+  // a verified amount (including zero) or a valid clock identifies a row.
+  static bool _hasMacauHistory(List<ApduRecord> records) => records.any(
+    (row) =>
+        MacauPassCard.amountMinor(row) != null ||
+        row.timestamp.millisecondsSinceEpoch != 0,
+  );
+
   LocalReadOutcome? _project(
     TuCuWalletScanResult? standard,
     List<ApplicationEvidence> apps,
@@ -316,6 +320,7 @@ class LocalCardReader {
           info.observedBalance != null ||
           info.observedRemainingTrips != null ||
           (monthlyCounts is Map<String, int> && monthlyCounts.isNotEmpty) ||
+          (info.isMacauPass && _hasMacauHistory(wallet.records)) ||
           wallet.records.any((row) => row.type == 2);
     }).firstOrNull;
     final local = usableLocal ?? locals.values.firstOrNull;

@@ -89,6 +89,8 @@ void main() {
     expect(app.parseQrBytes([0x91, 0xfe]), isFalse);
     await tester.pumpAndSettle();
     expect(find.text('原始数据（2 字节）'), findsOneWidget);
+    expect(find.textContaining('二维码数据不完整'), findsOneWidget);
+    expect(find.textContaining('FormatException'), findsNothing);
     final clear = find.text('清除解析结果');
     await tester.ensureVisible(clear);
     await tester.tapAndSettle(clear);
@@ -131,6 +133,44 @@ void main() {
       await _unmount(tester);
     });
   }
+
+  testWidgets('选图时扫码、导入和清除均显示禁用态，取消后恢复原操作', (tester) async {
+    final app = _App(channel: _Nfc());
+    final picker = Completer<String?>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      qrImagePickerChannel,
+      (_) => picker.future,
+    );
+    addTearDown(() {
+      if (!picker.isCompleted) picker.complete(null);
+      messenger.setMockMethodCallHandler(qrImagePickerChannel, null);
+    });
+    await _show(tester, app);
+    app.parseQrBytes([0x91, 0xfe]);
+    await tester.tapAndSettle(find.byTooltip('扫码'));
+    const actions = ['扫描二维码', '从相册导入', '清除解析结果'];
+    Color? labelColor(String label) =>
+        DefaultTextStyle.of(tester.element(find.text(label))).style.color;
+    final enabled = {for (final label in actions) label: labelColor(label)};
+    await tester.tapAndPump(find.text('从相册导入'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(app.qrAcquiring, isTrue);
+    for (final label in actions) {
+      final button = find.widgetWithText(TextButton, label);
+      expect(tester.widget<TextButton>(button).enabled, isFalse);
+      expect(labelColor(label), isNot(enabled[label]), reason: label);
+    }
+    picker.complete(null);
+    await tester.pumpAndSettle();
+    for (final label in actions) {
+      final button = find.widgetWithText(TextButton, label);
+      expect(tester.widget<TextButton>(button).enabled, isTrue);
+      expect(labelColor(label), enabled[label], reason: label);
+    }
+    expect(app.qrRaw, [0x91, 0xfe]);
+    await _unmount(tester);
+  });
 
   testWidgets('2.x blocks QR on NFC failure and keeps one local picker owner', (
     tester,
@@ -188,6 +228,43 @@ void main() {
     expect(app.qrAcquiring, isFalse);
     expect(app.qrRaw, [0x91, 0xfe]);
     expect(native.scans, 1);
+    await _unmount(tester);
+  });
+
+  testWidgets('TU 知识库提示用户站点修正未完整加载，不显示路径，切换体系或恢复后消失', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('trafarch-user-stations-');
+    addTearDown(() => temp.delete(recursive: true));
+    final path = File(
+      '${temp.path}/tu-test.sqlite',
+    )..writeAsBytesSync(stationScenario((data) => data.city('1000', '测试市')).tu);
+    final empty = KnowledgeBase.empty();
+    KnowledgeBase active({required bool failed}) => KnowledgeBase(
+      cities: empty.cities,
+      issuers: empty.issuers,
+      terminalRules: empty.terminalRules,
+      packagePaths: {'TU': path.path},
+      loadIssues: {
+        if (failed)
+          'user_data': '用户站点数据库不可用：${temp.path}/reference_user.sqlite',
+      },
+    );
+    final app = _App(channel: _Nfc(), active: active(failed: true));
+    await _show(tester, app);
+    await tester.tapAndSettle(find.byTooltip('设置'));
+    await tester.tapAndPump(find.text('知识库'));
+    await _waitFor(tester, find.text('测试市'));
+    final notice = find.textContaining('站点修正');
+    expect(notice.hitTestable(), findsOneWidget);
+    expect(find.textContaining(temp.path), findsNothing);
+    expect(find.textContaining('reference_user.sqlite'), findsNothing);
+    await tester.tapAndSettle(find.text('城市一卡通 CU'));
+    expect(notice, findsNothing);
+    await tester.tapAndSettle(find.text('交通联合 TU'));
+    expect(notice.hitTestable(), findsOneWidget);
+    app.useKnowledge(active(failed: false));
+    await tester.pump();
+    await _waitFor(tester, find.text('测试市'));
+    expect(notice, findsNothing);
     await _unmount(tester);
   });
 

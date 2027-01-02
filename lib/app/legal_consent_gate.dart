@@ -222,15 +222,22 @@ class _LegalConsentGateState extends State<LegalConsentGate>
   void _selectAnalytics(bool enabled) =>
       setState(() => _analyticsEnabled = enabled);
 
+  // The switch follows the local receipt. Keep it disabled until the SDK
+  // also acknowledges this choice, including a compensating opt-out.
+  void _publishSavedChoice(bool enabled) {
+    if (_analyticsEnabled == enabled) return;
+    _analyticsEnabled = enabled;
+    if (mounted) setState(() {});
+  }
+
   Future<void> _saveConsent(bool enabled) async {
     final restoring = _restoringAnalytics;
     final choice = _analyticsAvailable && enabled;
     await _store.write(SettingsKeys.legalConsent, _receipt(choice));
-    _analyticsEnabled = choice;
+    _publishSavedChoice(choice);
     if (restoring != null) {
       // Commit opt-out immediately, then serialize the stop behind any
       // in-flight SDK call. The checkpoint must observe this whole operation.
-      if (mounted) setState(() {});
       await restoring;
       _analyticsError = null;
     }
@@ -255,7 +262,7 @@ class _LegalConsentGateState extends State<LegalConsentGate>
       if (enabled) {
         try {
           await _store.write(SettingsKeys.legalConsent, _withoutAnalytics);
-          _analyticsEnabled = false;
+          _publishSavedChoice(false);
           _analyticsError = '未能更新 Firebase 分析，请重试。';
         } catch (_) {
           _analyticsError = '分析开启失败，未能保存关闭选择。请重新关闭。';

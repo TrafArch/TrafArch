@@ -300,6 +300,10 @@ extension _GalleryInspection on _GalleryViewState {
                 ? '用于识别读卡结果中的城市、线路与站点。\n当前读取使用本机已校验的 TU／CU 发布包，两个体系独立统计。'
                 : '用于识别读卡结果中的城市、线路与站点。\n数据快照 ${c.data.knowledge['captured']}，两个体系独立统计。',
           ),
+          if (data['userStationIssue'] == true) ...[
+            _gap(8),
+            _caption('本机站点修正未完整载入，读卡时可能显示资料包中的原名。', color: t.warn),
+          ],
         ]),
         color: t.tone,
         border: false,
@@ -906,6 +910,7 @@ extension _GalleryInspection on _GalleryViewState {
           'live-qr:time',
           '时间信息',
           () => [
+            if (capturedAt != null) _kv('获取时间', _qrClock(capturedAt)),
             _kv('授权过期时间', _qrClock(qr.authorizationExpiryUtc)),
             _kv('二维码有效时间', '${qr.qrValiditySeconds} 秒'),
             _kv('二维码生成时间', _qrClock(qr.generationTimeUtc)),
@@ -954,7 +959,14 @@ extension _GalleryInspection on _GalleryViewState {
         _expandLazy(
           'live-qr:failed-raw',
           '原始数据（${raw.length} 字节）',
-          () => [_hexBox(hexBytes(raw))],
+          () => [
+            if (capturedAt == null)
+              _caption('获取时间未记录')
+            else
+              _kv('获取时间', _qrClock(capturedAt)),
+            _gap(8),
+            _hexBox(hexBytes(raw)),
+          ],
           initiallyOpen: true,
           surface: false,
         )
@@ -967,7 +979,12 @@ extension _GalleryInspection on _GalleryViewState {
           app.qrAcquiring
               ? null
               : () async {
-                  final feedback = GalleryFeedbackHost.messengerOf(context);
+                  // The next parse or clear supersedes this failure even if
+                  // the same bytes are scanned again before the banner appears.
+                  final feedback = GalleryFeedbackHost.messengerOf(
+                    context,
+                    owner: app.qr,
+                  );
                   await app.clearQr(
                     onFailure: () => feedback(
                       '清除乘车码失败，请重试。',

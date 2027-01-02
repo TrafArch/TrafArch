@@ -65,20 +65,89 @@ class _Reader implements NfcChannel, FelicaChannel {
   Future<void> stopScan() async {}
 }
 
+enum _Probe { mismatched8008, missing090f, denied0117 }
+
+class _ProbeReader extends _Reader {
+  _ProbeReader(this.probe) : super(0, null);
+  final _Probe probe;
+
+  @override
+  String get system => probe == _Probe.missing090f ? '0003' : 'FFFF';
+
+  @override
+  Future<List<int>> transceive(List<int> command) async {
+    const octopus = [1, 1, 3, 4, 5, 6, 7, 8];
+    return switch (command) {
+      [6, 0, 0xFF, 0xFF, 0, 0] || [6, 0, 0, 3, 0, 0] => pollReply(sampleIdm),
+      [10, 12, ...] => systemsReply(sampleIdm, [
+        probe == _Probe.missing090f ? 3 : 0x8008,
+      ]),
+      [6, 0, 0x80, 8, 1, 0] => pollReply(
+        octopus,
+        ic: 0x043B,
+        system: probe == _Probe.mismatched8008 ? 3 : 0x8008,
+      ),
+      [13, 2, ..., 1, 0x0F, 9] => felicaFrame([3, ...sampleIdm, 1, 255, 255]),
+      [16, 6, ..., 1, 0x17, 1, 1, 0x80, 0] => felicaFrame([
+        7,
+        ...octopus,
+        1,
+        0xA1,
+      ]),
+      _ => fail('意外命令 $command'),
+    };
+  }
+}
+
 class _SuicaReader extends _Reader {
-  _SuicaReader({required bool withAic})
-    : super(0x78, withAic ? amusementIcSamples.first.encrypted : null);
+  _SuicaReader({
+    bool withAic = false,
+    this.octopusIc,
+    this.octopusBytes,
+    this.denyPurse = false,
+    this.denyHistory = false,
+  }) : super(0x78, withAic ? amusementIcSamples.first.encrypted : null);
+
+  final int? octopusIc;
+  final List<int>? octopusBytes;
+  final bool denyPurse;
+  final bool denyHistory;
+  int scans = 0;
+  int exchanges = 0;
+
+  @override
+  Future<NfcScanResult> scanOnce() {
+    scans++;
+    return super.scanOnce();
+  }
 
   @override
   String get system => '0003';
 
   @override
   Future<List<int>> transceive(List<int> command) async {
+    exchanges++;
     const idm = [1, 2, 3, 4, 5, 6, 7, 8];
+    const octopus = [1, 1, 3, 4, 5, 6, 7, 8];
     return switch (command[1]) {
       0 when command[2] == 0 => pollReply(idm),
-      12 => systemsReply(idm, [3, if (block != null) 0x88B4]),
+      0 when command[2] == 0x80 => pollReply(
+        octopus,
+        ic: octopusIc!,
+        system: 0x8008,
+      ),
+      12 => systemsReply(idm, [
+        3,
+        if (octopusIc != null) 0x8008,
+        if (block != null) 0x88B4,
+      ]),
       2 => serviceReply(idm),
+      6 when command[11] == 0x17 =>
+        denyPurse
+            ? felicaFrame([7, ...octopus, 1, 0xA1])
+            : blocksReply(octopus, [octopusBytes ?? octopusBlock(350)]),
+      6 when command[11] == 0x0F && denyHistory && command[15] > 0 =>
+        felicaFrame([7, ...idm, 1, 0xA1]),
       6 when command[11] == 0x0F => blocksReply(idm, [
         for (var i = 0; i < command[13]; i++)
           command[15 + 2 * i] == 0
@@ -130,6 +199,46 @@ Future<void> _close(WidgetTester tester, AppDependencies app) async {
   await tester.pumpWidget(const SizedBox.shrink());
   await tester.pump();
   app.dispose();
+}
+
+Future<void> _checkProbeDisplay(WidgetTester tester, _Probe probe) async {
+  final confirmed = probe == _Probe.denied0117;
+  void checkCurrency(String label) {
+    final row = find
+        .ancestor(of: find.text(label), matching: find.byType(Row))
+        .first;
+    expect(
+      find.descendant(of: row, matching: find.text(confirmed ? 'HKD' : '未知')),
+      findsOneWidget,
+    );
+  }
+
+  final status = confirmed ? '港币余额未读取' : '余额未知';
+  expect(find.text(status), findsWidgets);
+  expect(
+    find.bySemanticsLabel('八达通 Octopus'),
+    confirmed ? findsWidgets : findsNothing,
+  );
+  if (!confirmed) expect(find.textContaining('港币'), findsNothing);
+  await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+  if (probe != _Probe.missing090f) {
+    expect(
+      find.textContaining(confirmed ? '余额块拒绝读取' : '应答未确认八达通系统'),
+      findsWidgets,
+    );
+  }
+  checkCurrency('货币');
+  await tester.tapAndSettle(find.text('交通数据解析'));
+  checkCurrency('币种');
+  expect(find.text(status), findsWidgets);
+}
+
+Future<void> _openOctopusSystem(WidgetTester tester) async {
+  await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+  final header = find.textContaining('FeliCa 8008');
+  await tester.ensureVisibleAndSettle(header);
+  await tester.tapAndSettle(header);
+  expect(find.text('八达通钱包 · HKD'), findsOneWidget);
 }
 
 void main() {
@@ -307,9 +416,9 @@ void main() {
     await tester.pumpAndSettle();
     final design = find.byKey(const ValueKey('aic-face-Aime'));
     expect(design, findsOneWidget);
-    await tester.ensureVisibleAndSettle(find.text('暖铜'));
-    await tester.tapAndSettle(find.text('暖铜'));
+    await tester.enterFaceHex('#CF9758');
     expect(design, findsNothing);
+    await tester.ensureVisibleAndSettle(find.text('品牌'));
     await tester.tapAndSettle(find.text('品牌'));
     expect(design, findsOneWidget);
     await tester.ensureVisibleAndSettle(find.text('完成'));
@@ -464,6 +573,352 @@ void main() {
     expect(find.text('保存卡片'), findsNothing);
     expect(reader.commands, hasLength(3));
     await _close(tester, restored);
+  });
+
+  for (final probe in _Probe.values) {
+    testWidgets('FeliCa 恢复后保留确认状态和探测结果 ${probe.name}', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final db = testDatabase();
+      final memory = ArchiveRecovery();
+      final first = await _launch(
+        tester,
+        db,
+        reader: _ProbeReader(probe),
+        memory: memory,
+      );
+      await _read(tester);
+      final confirmed = probe == _Probe.denied0117;
+      final application = first.applications.single;
+      expect(application.probed, probe != _Probe.missing090f);
+      expect(application.confirmed, confirmed);
+      expect(first.currentOctopusResult, isNull);
+      if (probe == _Probe.missing090f) {
+        expect(first.felicaResult!.frames.last.response!.sublist(10), [
+          1,
+          255,
+          255,
+        ]);
+      } else {
+        expect(application.readError, isNotNull);
+      }
+      expect(
+        await tester.runAsync(() => first.handleMemoryPressure(true)),
+        isTrue,
+      );
+      await _close(tester, first);
+      final restored = await _launch(tester, db, memory: memory);
+      final capture = restored.recoveredCapture!;
+      expect(capture.frames, isNotEmpty);
+      expect(capture.summary['balanceText'], confirmed ? '港币余额未读取' : null);
+      await _checkProbeDisplay(tester, probe);
+      await _close(tester, restored);
+    });
+
+    testWidgets('FeliCa 首页和专家按确认结果显示品牌和币种 ${probe.name}', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final app = await _launch(
+        tester,
+        testDatabase(),
+        reader: _ProbeReader(probe),
+      );
+      await _read(tester);
+      await _checkProbeDisplay(tester, probe);
+      await _close(tester, app);
+    });
+  }
+
+  testWidgets('FeliCa 未确认卡种时旧现场遗留的港币提示不能成为钱包依据', (tester) async {
+    tester.useGallerySize(const Size(412, 892));
+    final db = testDatabase();
+    final memory = ArchiveRecovery();
+    final app = await _launch(
+      tester,
+      db,
+      reader: _ProbeReader(_Probe.mismatched8008),
+      memory: memory,
+    );
+    await _read(tester);
+    expect(await tester.runAsync(() => app.handleMemoryPressure(true)), isTrue);
+    await _close(tester, app);
+    final stored = jsonDecode((await memory.readRecovery())!) as Map;
+    stored['capture']['summary']['balanceText'] = '港币余额未读取';
+    await memory.writeRecovery(jsonEncode(stored));
+    final restored = await _launch(tester, db, memory: memory);
+    await _checkProbeDisplay(tester, _Probe.mismatched8008);
+    await _close(tester, restored);
+  });
+
+  for (final partial in [false, true]) {
+    testWidgets('单系统 Suica 恢复后专家信息保持当次 IDm、系统码和状态，部分读取=$partial', (
+      tester,
+    ) async {
+      tester.useGallerySize(const Size(412, 892));
+      final db = testDatabase();
+      final memory = ArchiveRecovery();
+      final reader = _SuicaReader(denyHistory: partial);
+      final app = await _launch(tester, db, reader: reader, memory: memory);
+      await _read(tester);
+      expect(app.felicaResult!.systemResults, isEmpty);
+      final before = (reader.scans, reader.exchanges);
+      Future<void> checkExpert() async {
+        await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+        expect(find.text('FeliCa'), findsOneWidget);
+        expect(find.text('0102030405060708'), findsOneWidget);
+        expect(find.text('0x0003'), findsOneWidget);
+        expect(find.text(partial ? '部分成功' : '成功'), findsOneWidget);
+        expect(find.textContaining('FeliCa 88B4'), findsNothing);
+      }
+
+      await checkExpert();
+      await tester.tapAndSettle(find.byKey(const ValueKey('nav-home')));
+      expect(
+        await tester.runAsync(() => app.handleMemoryPressure(true)),
+        isTrue,
+      );
+      await _close(tester, app);
+      final stored = jsonDecode((await memory.readRecovery())!) as Map;
+      final capture = stored['capture'] as Map;
+      if (partial) {
+        // A later complete read of the same Suica includes a second system.
+        final later = _SuicaReader(withAic: true)
+          ..readAt = reader.readAt.add(const Duration(days: 1));
+        final next = await _launch(tester, db, reader: later);
+        await _read(tester);
+        await tester.tap(find.text('保存到卡包'));
+        await tester.waitForText('已保存', '保存同卡较新批次');
+        await _close(tester, next);
+      }
+      final restored = await _launch(
+        tester,
+        db,
+        reader: reader,
+        memory: memory,
+      );
+      expect(restored.felicaResult, isNull);
+      await checkExpert();
+      expect((reader.scans, reader.exchanges), before);
+      expect(restored.recoveredCapture!.frames, capture['frames']);
+      expect(restored.recoveredCapture!.snapshotJson, capture['snapshotJson']);
+      await _close(tester, restored);
+    });
+  }
+
+  testWidgets('单系统 Suica 恢复时校对摘要身份，保留快照原文和缺失状态', (tester) async {
+    tester.useGallerySize(const Size(412, 892));
+    final db = testDatabase();
+    final memory = ArchiveRecovery();
+    final reader = _SuicaReader();
+    final first = await _launch(tester, db, reader: reader, memory: memory);
+    await _read(tester);
+    expect(
+      await tester.runAsync(() => first.handleMemoryPressure(true)),
+      isTrue,
+    );
+    await _close(tester, first);
+    final original = (await memory.readRecovery())!;
+    final before = (reader.scans, reader.exchanges);
+    for (final decodedOnly in [false, true]) {
+      final state = jsonDecode(original) as Map;
+      final capture = state['capture'] as Map;
+      if (decodedOnly) {
+        capture.remove('pending');
+        capture.remove('snapshotJson');
+        capture['canSave'] = false;
+      } else {
+        final decoded = capture['summary']['decoded'] as Map;
+        decoded['idm'] = '0909090909090909';
+        decoded['stateText'] = '读取失败';
+      }
+      await memory.writeRecovery(jsonEncode(state));
+      final app = await _launch(tester, db, reader: reader, memory: memory);
+      await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+      expect(find.text('0102030405060708'), findsOneWidget);
+      expect(find.text('0x0003'), findsOneWidget);
+      expect(find.text('0909090909090909'), findsNothing);
+      expect(find.text('读取失败'), findsNothing);
+      expect(find.text('成功'), decodedOnly ? findsOneWidget : findsNothing);
+      expect((reader.scans, reader.exchanges), before);
+      await _close(tester, app);
+    }
+  });
+
+  for (final restored in [false, true]) {
+    testWidgets('Suica 主卡和 8008 钱包独立显示，透支设置仅切换港币，恢复=$restored', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final db = testDatabase();
+      final memory = ArchiveRecovery();
+      var app = await _launch(
+        tester,
+        db,
+        reader: _SuicaReader(octopusIc: 0x043B),
+        memory: memory,
+      );
+      await _read(tester);
+      expect(app.pendingCardSave?.balanceFen, 500);
+      expect(app.currentOctopusResult?.balanceMinor, 0);
+      if (restored) {
+        expect(
+          await tester.runAsync(() => app.handleMemoryPressure(true)),
+          isTrue,
+        );
+        await _close(tester, app);
+        app = await _launch(tester, db, memory: memory);
+        expect(app.recoveredCapture, isNotNull);
+      }
+      await _openOctopusSystem(tester);
+      expect(find.text('0101030405060708'), findsWidgets);
+      expect(find.text('JP￥500'), findsNothing);
+      expect(find.text(r'HK$0.00'), findsOneWidget);
+      await app.setIncludeOctopusOverdraft(true);
+      await tester.pumpAndSettle();
+      expect(find.text(r'HK$35.00'), findsOneWidget);
+      expect(find.text(r'HK$0.00'), findsNothing);
+      final suica = find.textContaining('FeliCa 0003');
+      await tester.ensureVisibleAndSettle(suica);
+      await tester.tapAndSettle(suica);
+      expect(find.text('JP￥500'), findsOneWidget);
+      expect(find.text('Suica 电子货币 · JPY'), findsOneWidget);
+      expect(find.text(r'HK$35.00'), findsOneWidget);
+      await _close(tester, app);
+    });
+  }
+
+  for (final (name, fill, missing) in [
+    ('全 00', 0, false),
+    ('全 FF', 0xFF, false),
+    ('前四字节为零但有计数', null, false),
+    ('仅另一系统存有填充块', null, true),
+  ]) {
+    testWidgets('Suica 附属 8008 旧现场核对完整余额块，$name', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final db = testDatabase();
+      final memory = ArchiveRecovery();
+      final raw = fill == 0xFF ? 0xFFFFFFFF : 0;
+      final reader = _SuicaReader(
+        octopusIc: 0x043B,
+        octopusBytes: octopusBlock(raw, counter: 1),
+      );
+      final first = await _launch(tester, db, reader: reader, memory: memory);
+      await _read(tester);
+      expect(first.currentOctopusResult?.purseValue.raw, raw);
+      expect(
+        await tester.runAsync(() => first.handleMemoryPressure(true)),
+        isTrue,
+      );
+      await _close(tester, first);
+      final stored = jsonDecode((await memory.readRecovery())!) as Map;
+      final capture = stored['capture'] as Map;
+      final snapshot = jsonDecode(capture['snapshotJson'] as String) as Map;
+      expect(snapshot, isNot(contains('octopusPurse')));
+      // Old readers marked a complete fill pattern as a successful amount.
+      // Preserve that frozen interpretation, varying only the block evidence.
+      for (final systems in [
+        snapshot['felicaSystems'],
+        capture['summary']['decoded']['systemResults'],
+      ]) {
+        final system = systems['8008'] as Map;
+        final block = (system['rawBlocks'] as List).single;
+        expect(block['label'], '0117 / 0');
+        if (missing) {
+          system.remove('rawBlocks');
+          systems['0003']['rawBlocks'] = [
+            {'label': '0117 / 0', 'bytes': List.filled(16, 0)},
+          ];
+        } else if (fill != null) {
+          block['bytes'] = List.filled(16, fill);
+        }
+      }
+      capture['snapshotJson'] = jsonEncode(snapshot);
+      await memory.writeRecovery(jsonEncode(stored));
+      final before = (reader.scans, reader.exchanges);
+      final restored = await _launch(
+        tester,
+        db,
+        reader: reader,
+        memory: memory,
+      );
+      await _openOctopusSystem(tester);
+      for (final include in [false, true]) {
+        await restored.setIncludeOctopusOverdraft(include);
+        await tester.pumpAndSettle();
+        if (fill == null) {
+          expect(
+            find.text(include ? r'HK$0.00' : r'HK$-35.00'),
+            findsOneWidget,
+          );
+        } else {
+          expect(find.text('港币余额未读取'), findsOneWidget);
+          expect(find.textContaining(r'HK$'), findsNothing);
+        }
+      }
+      expect((reader.scans, reader.exchanges), before);
+      expect(restored.recoveredCapture!.snapshotJson, capture['snapshotJson']);
+      await _close(tester, restored);
+    });
+  }
+
+  for (final denied in [false, true]) {
+    testWidgets('Suica 附属 8008 卡类未知或钱包拒读仍保留港币状态，拒读=$denied', (tester) async {
+      tester.useGallerySize(const Size(412, 892));
+      final app = await _launch(
+        tester,
+        testDatabase(),
+        reader: _SuicaReader(octopusIc: 0, denyPurse: denied),
+      );
+      await _read(tester);
+      await _openOctopusSystem(tester);
+      final status = denied ? '余额块拒绝读取' : '卡类未确认';
+      expect(find.textContaining(status), findsWidgets);
+      expect(find.text('JP￥500'), findsNothing);
+      await app.setIncludeOctopusOverdraft(true);
+      await tester.pumpAndSettle();
+      expect(find.text(r'HK$35.00'), denied ? findsNothing : findsOneWidget);
+      if (denied) expect(find.textContaining(status), findsWidgets);
+      await _close(tester, app);
+    });
+  }
+
+  testWidgets('Suica 恢复时附属 8008 的 IDm 冲突或缺少钱包时不借用金额', (tester) async {
+    tester.useGallerySize(const Size(412, 892));
+    final db = testDatabase();
+    final memory = ArchiveRecovery();
+    final first = await _launch(
+      tester,
+      db,
+      reader: _SuicaReader(octopusIc: 0x043B),
+      memory: memory,
+    );
+    await _read(tester);
+    expect(
+      await tester.runAsync(() => first.handleMemoryPressure(true)),
+      isTrue,
+    );
+    await _close(tester, first);
+    final original = (await memory.readRecovery())!;
+    for (final missing in [false, true]) {
+      final stored = jsonDecode(original) as Map;
+      final capture = stored['capture'] as Map;
+      final snapshot = jsonDecode(capture['snapshotJson'] as String) as Map;
+      final system = snapshot['felicaSystems']['8008'] as Map;
+      if (missing) {
+        system.remove('wallets');
+      } else {
+        system['idm'] = '0101090909090909';
+      }
+      capture['snapshotJson'] = jsonEncode(snapshot);
+      await memory.writeRecovery(jsonEncode(stored));
+      final app = await _launch(tester, db, memory: memory);
+      await app.setIncludeOctopusOverdraft(true);
+      await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+      final header = find.textContaining('FeliCa 8008');
+      await tester.ensureVisibleAndSettle(header);
+      await tester.tapAndSettle(header);
+      expect(find.text('八达通钱包 · HKD'), missing ? findsNothing : findsOneWidget);
+      if (!missing) expect(find.text('港币余额未读取'), findsOneWidget);
+      expect(find.text('JP￥500'), findsNothing);
+      expect(find.textContaining(r'HK$'), findsNothing);
+      await _close(tester, app);
+    }
   });
 
   for (final withAic in [false, true]) {

@@ -4,12 +4,16 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_updates.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_database.dart';
 
 import 'support/online_reference_fixture.dart';
+import 'support/reference_storage.dart';
+import 'support/test_database.dart' show MissingTestAssets;
+import 'support/tu_scenario.dart';
 
 final class _DirectoryAccess extends IOOverrides {
   final created = Completer<void>();
@@ -101,6 +105,113 @@ void main() {
     } finally {
       restart.dispose();
     }
+  });
+
+  Future<void> withUserStoreLocked(Future<void> Function() check) async {
+    final db = sqlite3.open('${support.path}/reference_user.sqlite');
+    try {
+      db.execute('BEGIN EXCLUSIVE');
+      await check();
+    } finally {
+      db.close();
+    }
+  }
+
+  Uint8List stationPackage(String name) => stationScenario((data) {
+    data.add('1000', '1000010001', 'M0.i0.a', '1号线', name);
+  }).tu;
+
+  String? stationName(ReferenceDataController controller) => controller
+      .knowledge!
+      .tuLookup!
+      .resolveRailKey(city: '1000', key: '1000010001')
+      .stationName;
+
+  Future<void> installCorrection(ReferenceDataController controller) async {
+    await installStations(controller, 'TU', 1, stationPackage('原站名'));
+    controller.knowledge!.tuStations!.upsertOverride(
+      regionCode: '1000',
+      sourceKey: '1000010001',
+      sourceField: 'M0.i0.a',
+      stationName: '修正站名',
+      transportType: 'metro',
+    );
+    expect(stationName(controller), '修正站名');
+  }
+
+  for (final protocol in ['TU', 'CU']) {
+    test('更新 $protocol 时无法重开用户站点库，保留原资料和纠错，解锁后可重试', () async {
+      final controller = testReferences(MissingTestAssets());
+      await installCorrection(controller);
+      final previous = controller.knowledge;
+      final bytes = protocol == 'TU' ? stationPackage('资料新站名') : fixture.cu;
+      await withUserStoreLocked(() async {
+        await expectLater(
+          installStations(controller, protocol, 2, bytes),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              isNot(contains(support.path)),
+            ),
+          ),
+        );
+      });
+      expect(controller.knowledge, same(previous));
+      expect(stationName(controller), '修正站名');
+      await installStations(controller, protocol, 2, bytes);
+      expect(controller.loadedStationRevision(protocol), 2);
+      expect(stationName(controller), '修正站名');
+    });
+  }
+
+  test('冷启动无法打开用户站点库时可查基础站名，解锁后在当前会话恢复用户修正', () async {
+    final first = ReferenceDataController(MissingTestAssets());
+    try {
+      await installCorrection(first);
+    } finally {
+      first.dispose();
+    }
+    final controller = testReferences(MissingTestAssets());
+    await withUserStoreLocked(() async {
+      await controller.initialize();
+      final partial = controller.knowledge!;
+      expect(partial.loadIssues, contains('user_data'));
+      expect(stationName(controller), '原站名');
+      await controller.initialize();
+      expect(controller.knowledge, same(partial));
+    });
+    await controller.initialize();
+    expect(stationName(controller), '修正站名');
+    expect(controller.knowledge!.loadIssues, isNot(contains('user_data')));
+  });
+
+  test('首次启用 TU 时用户站点库暂不可用，保留基础资料并在解锁后重试', () async {
+    final controller = testReferences(MissingTestAssets());
+    await installStations(controller, 'CU', 1, fixture.cu);
+    await withUserStoreLocked(() async {
+      await installStations(controller, 'TU', 1, stationPackage('原站名'));
+      expect(controller.knowledge!.loadIssues, contains('user_data'));
+      expect(stationName(controller), '原站名');
+      expect(controller.cuCityNameOf('0009'), '测试城市');
+    });
+    await controller.initialize();
+    expect(controller.knowledge!.loadIssues, isNot(contains('user_data')));
+    expect(stationName(controller), '原站名');
+  });
+
+  test('旧用户站点库迁移失败时新库仍可加载修正，正常更新不受阻', () async {
+    final controller = testReferences(MissingTestAssets());
+    await installCorrection(controller);
+    final legacy = File(
+      '${support.path}/trafarch_db/trafarch_database_tu.sqlite',
+    );
+    await legacy.parent.create(recursive: true);
+    await legacy.writeAsString('invalid legacy fixture');
+    await installStations(controller, 'CU', 1, fixture.cu);
+    expect(controller.knowledge!.loadIssues, contains('user_data'));
+    expect(controller.cuCityNameOf('0009'), '测试城市');
+    expect(stationName(controller), '修正站名');
   });
 
   test('未提供 TU 时不访问用户目录，仍返回原有的未安装状态', () async {

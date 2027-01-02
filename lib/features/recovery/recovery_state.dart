@@ -1,10 +1,15 @@
 import 'dart:convert';
 
+import '../../protocols/transit/card_parser.dart';
+import '../../protocols/transit/multiapp/application_evidence.dart';
+import '../../protocols/transit/tunion/tunion_models.dart';
+import '../archive/application/archive_card_expiry.dart';
 import '../archive/domain/captured_archive_time.dart';
 import '../archive/domain/card_archive_identity.dart';
+import '../archive/domain/card_fingerprint.dart';
 import '../archive/domain/card_session_snapshot.dart';
+import '../archive/domain/card_types.dart';
 import '../archive/domain/pending_card_save.dart';
-import '../../protocols/transit/multiapp/application_evidence.dart';
 
 /// Temporary continuation data. Captured JSON is never reparsed by a protocol
 /// reader, migrated, imported, or silently committed to the card archive.
@@ -138,7 +143,8 @@ class RecoveryCapture {
     final matchingPending =
         pending != null &&
             pending.readAt?.isAtSameMomentAs(captureTime) == true &&
-            (attempt == null || attempt == pending.pendingSaveId)
+            (attempt == null || attempt == pending.pendingSaveId) &&
+            _matchesCapturedIdentity(pending, decoded)
         ? pending
         : null;
     final disposition = CaptureSaveDisposition.values
@@ -177,6 +183,156 @@ class RecoveryCapture {
       },
     );
   }
+
+  // Some older snapshots have only one of these two identity fields.
+  static Set<String> _octopusIdms(CardSessionSnapshot snapshot) {
+    final fields = snapshot.extensions;
+    String normalize(String idm) => idm.replaceAll(' ', '').toUpperCase();
+    return {
+      if (fields['felicaSystems'] case {'8008': {'idm': final String idm}})
+        normalize(idm),
+      if (fields['octopusPurse'] case {'idm': final String idm}) normalize(idm),
+    };
+  }
+
+  static bool hasConflictingOctopusIds(CardSessionSnapshot? snapshot) =>
+      snapshot != null && _octopusIdms(snapshot).length > 1;
+
+  static bool _matchesTransitFingerprint(
+    String fingerprint,
+    CardSessionSnapshot snapshot,
+  ) {
+    final system = snapshot.context.systemId;
+    final aid = snapshot.context.applicationId
+        ?.replaceAll(' ', '')
+        .toUpperCase();
+    final legacyDual =
+        system == CardParserIds.shanghaiTunion ||
+        system == CardParserIds.harbinTunion;
+    // If the issuer was not captured we can only check the namespace and
+    // serial. An explicitly empty issuer, however, must match the empty key.
+    bool matches(String family, String? number, String? issuer, bool known) {
+      final parts = fingerprint.split(':');
+      return parts.length == 3 &&
+          fingerprint ==
+              CardFingerprint.build(
+                system: family,
+                issuerId: known ? issuer : parts[1],
+                cardNumber: number,
+              );
+    }
+
+    if (system != null && CardParserIds.isLocalWalletPrimary(system)) {
+      // Local applications keep their original number, including leading
+      // zeroes. The printed number and other wallets can be different.
+      final wallet = switch (system) {
+        CardParserIds.beijingBmac => snapshot.extensions['beijingBmac'],
+        CardParserIds.lingnanTong => snapshot.extensions['lingnanTong'],
+        _ =>
+          snapshot.extensions['macauPass'] ??
+              snapshot.extensions['localCardTrips'],
+      };
+      final raw = snapshot.recordProvenance['rawApplicationSerial'];
+      final number = wallet is Map ? wallet['cardNumber'] : null;
+      final serial = raw is String && raw.isNotEmpty ? raw : number;
+      if (serial is! String || serial.isEmpty) return true;
+      if (number is String && number.isNotEmpty && number != serial) {
+        return false;
+      }
+      if (system != CardParserIds.lingnanTong) {
+        return matches(system, serial, null, true);
+      }
+      final issuer = wallet is Map ? wallet['issuerCode'] : null;
+      if (issuer != null && issuer is! String) return false;
+      return matches(
+        system,
+        serial,
+        issuer as String?,
+        wallet is Map && wallet.containsKey('issuerCode'),
+      );
+    }
+    if (system == CardParserIds.cityUnion ||
+        (legacyDual && aid == 'A00000000386980701')) {
+      // CU display numbers can differ from the original serial bytes.
+      for (final file in snapshot.rawEvidence) {
+        if (file['kind'] != 'cu_file' ||
+            file['parserId'] != system ||
+            file['sfi'] != '0x15') {
+          continue;
+        }
+        final fields = file['fields'];
+        if (fields is! List) continue;
+        final serial = fields
+            .whereType<Map>()
+            .where((f) => f['key'] == 'applicationSerialNumber')
+            .singleOrNull?['rawHex'];
+        if (serial is! String) continue;
+        final issuer = file['issuerCode'];
+        if (issuer != null && issuer is! String) return false;
+        return matches(
+          CardParserIds.cityUnion,
+          serial,
+          issuer as String?,
+          file.containsKey('issuerCode'),
+        );
+      }
+    } else if (CardParserIds.isTUnionFamily(system)) {
+      final raw = snapshot.recordProvenance['rawApplicationSerial'];
+      final info = capturedTUnionPublicInfo(snapshot);
+      final serial = raw is String && raw.isNotEmpty
+          ? raw
+          : info?.applicationSerial;
+      if (serial == null) return true;
+      if (info?.applicationSerial case final String observed
+          when observed != serial) {
+        return false;
+      }
+      return matches(
+        CardParserIds.tunion,
+        TUnionCardInfo(applicationSerial: serial).displayCardNumber,
+        info?.issuerId,
+        info?.applicationSerial != null,
+      );
+    }
+    return true;
+  }
+
+  // Only compare a primary wallet's own frozen identity. A dual application
+  // TU capture may include the Octopus purse without using its IDm as a key.
+  static bool _matchesCapturedIdentity(
+    PendingCardSave item,
+    CardSessionSnapshot? snapshot,
+  ) {
+    if (snapshot == null) return true;
+    final fields = snapshot.extensions;
+    switch (snapshot.context.systemId) {
+      case 'felica_suica':
+        if (fields['suica'] case {'version': 1, 'idm': final String idm}) {
+          return item.identity.cardType == CardTypes.suica &&
+              !CardFingerprint.isPlaceholderIdm(idm) &&
+              item.fingerprint == CardFingerprint.buildSuica(idm);
+        }
+      case 'felica_amusement_ic':
+        if (fields['amusementIc'] case {
+          'version': 1,
+          'data': {'accessCode': final String code},
+        }) {
+          return item.identity.cardType == CardTypes.amusementIc &&
+              item.fingerprint == CardFingerprint.buildAmusementIc(code);
+        }
+      case 'felica_octopus':
+        final ids = _octopusIdms(snapshot);
+        if (ids.isNotEmpty) {
+          final hex = ids.singleOrNull;
+          return item.identity.cardType == CardTypes.octopus &&
+              hex != null &&
+              !CardFingerprint.isPlaceholderIdm(hex) &&
+              item.fingerprint == 'felica:octopus:idm:$hex';
+        }
+    }
+    // Older checkpoints may have no application identity section.
+    return _matchesTransitFingerprint(item.fingerprint, snapshot);
+  }
 }
 
 class RecoveryState {
@@ -186,6 +342,7 @@ class RecoveryState {
     this.route,
     this.capture,
     this.captureRejected = false,
+    this.pendingRejected = false,
     this.qrBytes,
     this.qrCapturedAt,
     this.filters = const {},
@@ -198,6 +355,7 @@ class RecoveryState {
   final RecoveryCapture? capture;
   // Describes this decode only. Do not carry a stale warning into a new file.
   final bool captureRejected;
+  final bool pendingRejected;
   final List<int>? qrBytes;
   final DateTime? qrCapturedAt;
   final Map<String, List<String>> filters;
@@ -274,6 +432,13 @@ class RecoveryState {
       route: _restoreRoute(data['route']),
       capture: capture,
       captureRejected: rawCapture != null && capture == null,
+      pendingRejected:
+          capture != null &&
+          !capture.interrupted &&
+          capture.saveDisposition == null &&
+          capture.pending == null &&
+          rawCapture is Map &&
+          rawCapture['canSave'] == true,
       qrBytes: qr,
       qrCapturedAt: qr == null
           ? null

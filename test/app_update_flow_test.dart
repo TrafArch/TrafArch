@@ -53,12 +53,14 @@ void main() {
   late Uint8List body;
   late Completer<void> verified;
   late Completer<void> fetch;
+  Completer<void>? deviceRead;
   Completer<bool>? permissionResponse;
   Completer<void>? writing;
   Completer<String>? installer;
   String? installerError;
   String? confirmationError;
   String? stateAfterSubmitError;
+  bool deviceUnavailable = false;
   bool statusUnavailable = false;
   bool cancelFails = false;
   String? verificationError;
@@ -70,12 +72,14 @@ void main() {
   bool firstEngine = true;
   setUp(() {
     firstEngine = true;
+    deviceRead = null;
     permissionResponse = null;
     writing = null;
     installer = null;
     installerError = null;
     confirmationError = null;
     stateAfterSubmitError = null;
+    deviceUnavailable = false;
     statusUnavailable = false;
     cancelFails = false;
     verificationError = null;
@@ -107,6 +111,8 @@ void main() {
         case 'openPlayStoreDetails':
           return 'store';
         case 'device':
+          if (deviceRead != null) await deviceRead!.future;
+          if (deviceUnavailable) throw PlatformException(code: 'busy');
           return {
             'build': installed,
             'version': '2.0.0-beta.5',
@@ -679,6 +685,121 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
   }
 
+  testWidgets('更新遮罩只收起已开始的任务，下载不中断且可重新查看进度', (tester) async {
+    await tester.mountAndSettle(app());
+    const outside = Offset(4, 4);
+    await tester.tapAt(outside);
+    await tester.pumpAndSettle();
+    expect(find.text('发现新版本'), findsOneWidget);
+    await tester.tap(find.text('下载更新'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(inDialog(find.textContaining('50%')), findsOneWidget);
+    await tester.tapAt(outside);
+    await tester.pumpAndSettle();
+    expect(find.text('取消下载'), findsNothing);
+    expect(transfer.done.isCompleted, isFalse);
+    await tester.tapAndSettle(find.text('查看进度'));
+    expect(inDialog(find.textContaining('50%')), findsOneWidget);
+    await tester.tapAndSettle(find.text('取消下载'));
+    expect(transfer.done.isCompleted, isTrue);
+    await tester.tapAt(outside);
+    await tester.pumpAndSettle();
+    expect(find.text('下载更新'), findsOneWidget);
+    await tester.tapAndSettle(find.text('暂不更新'));
+    expect(requests, 1);
+  });
+
+  testWidgets('设备查询失败后仍能查看和取消收起的下载', (tester) async {
+    await startDownload(tester);
+    await tester.tapAndSettle(inDialog(find.text('收起')));
+    deviceUnavailable = true;
+    await tester.tapAndSettle(find.text('检查更新'));
+    expect(controller.device, isNull);
+    expect(controller.transferring, isTrue);
+    expect(find.text('查看进度'), findsOneWidget);
+    expect(find.textContaining('50%'), findsOneWidget);
+    await tester.tapAndSettle(find.text('查看进度'));
+    expect(inDialog(find.text('50%')), findsOneWidget);
+    await tester.tapAndSettle(inDialog(find.text('取消下载')));
+    expect(controller.transferring, isFalse);
+    expect(calls.where((call) => call == 'cancelDownload'), hasLength(1));
+    expect(calls.where((call) => call == 'device'), hasLength(2));
+    expect(requests, 1);
+  });
+
+  Future<void> failDeviceReadWithProgressOpen(WidgetTester tester) async {
+    await startDownload(tester);
+    await tester.tapAndSettle(inDialog(find.text('收起')));
+    deviceRead = Completer<void>();
+    await tester.tap(find.text('检查更新'));
+    await tester.pump();
+    expect(controller.checking, isTrue);
+    await tester.tap(find.text('查看进度'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    deviceUnavailable = true;
+    deviceRead!.complete();
+    await tester.pumpAndSettle();
+    expect(controller.device, isNull);
+    expect(inDialog(find.text('取消下载')), findsOneWidget);
+  }
+
+  testWidgets('设备查询失败前已打开进度，取消后可重试识别渠道，成功后再主动下载', (tester) async {
+    await failDeviceReadWithProgressOpen(tester);
+    await tester.tapAndSettle(inDialog(find.text('取消下载')));
+    expect(inDialog(find.text('下载更新')), findsNothing);
+    expect(inDialog(find.text('查看发布页')), findsNothing);
+    expect(inDialog(find.textContaining('无法识别发行渠道')), findsOneWidget);
+    final retry = inDialog(find.text('重试识别'));
+    await tester.tapAndSettle(retry);
+    expect(controller.device, isNull);
+    expect(retry, findsOneWidget);
+    expect(calls.where((call) => call == 'device'), hasLength(3));
+    deviceUnavailable = false;
+    deviceRead = Completer<void>();
+    await tester.tap(retry);
+    await tester.pump();
+    final busy = find.widgetWithText(FilledButton, '正在识别…');
+    expect(tester.widget<FilledButton>(busy).onPressed, isNull);
+    deviceRead!.complete();
+    await tester.pumpAndSettle();
+    expect(inDialog(find.text('下载更新')), findsOneWidget);
+    expect(calls.where((call) => call == 'prepare'), hasLength(1));
+    expect(requests, 1);
+    transfer = _Transfer();
+    await tester.tapAndSettle(inDialog(find.text('下载更新')));
+    expect(controller.transferring, isTrue);
+    expect(calls.where((call) => call == 'prepare'), hasLength(2));
+    await tester.tapAndSettle(inDialog(find.text('取消下载')));
+  });
+
+  for (final channel in ['googlePlay', 'unknown']) {
+    testWidgets('设备查询失败后下载完成，重试识别为 $channel 时不恢复安装或发布页', (tester) async {
+      await failDeviceReadWithProgressOpen(tester);
+      transfer.done.complete();
+      verified.complete();
+      await tester.pumpAndSettle();
+      expect(controller.stage, UpdateStage.ready);
+      expect(inDialog(find.text('安装')), findsNothing);
+      deviceUnavailable = false;
+      distributionChannel = channel;
+      await tester.tapAndSettle(inDialog(find.text('重试识别')));
+      expect(inDialog(find.text('重试识别')), findsNothing);
+      expect(inDialog(find.text('安装')), findsNothing);
+      expect(inDialog(find.text('查看发布页')), findsNothing);
+      await tester.tapAndSettle(inDialog(find.text('关闭')));
+      expect(find.text('继续安装'), findsNothing);
+      expect(find.text('查看进度'), findsNothing);
+      expectNoCalls([
+        'prepareInstaller',
+        'openInstaller',
+        'openPlayStoreDetails',
+      ]);
+      expect(requests, 1);
+    });
+  }
+
   for (final cancel in [true, false]) {
     testWidgets('检查新发布期间仍能查看和取消下载，关闭后迟到的检查不重开弹窗 cancel=$cancel', (
       tester,
@@ -1050,6 +1171,54 @@ void main() {
       await pending;
       expect(calls, contains('cancelInstall'));
       expectNoCalls(['submit', 'discard']);
+    });
+  }
+
+  for (final cancel in [true, false]) {
+    test('查到新版后设备查询失败，旧包${cancel ? '取消' : '中断'}仍能结束并在恢复后重试', () async {
+      abis = ['x86_64'];
+      await controller.check();
+      controller.toggleUniversal();
+      final pending = controller.startDownload();
+      await Future<void>.delayed(Duration.zero);
+      expect(transfer.selected.abi, 'universal');
+      body = newerRelease();
+      expect(await controller.check(), UpdateCheck.task);
+      deviceUnavailable = true;
+      await expectLater(controller.check(), throwsA(isA<UpdateFailure>()));
+      expect(controller.device, isNull);
+      expect(requests, 2);
+
+      if (cancel) {
+        controller.cancelDownload();
+      } else {
+        transfer.done.completeError(const UpdateFailure('下载中断'));
+      }
+      await pending;
+      expect(
+        controller.stage,
+        cancel ? UpdateStage.available : UpdateStage.failed,
+      );
+      expect(controller.working, isFalse);
+      expect(controller.received, 0);
+      expect(controller.manifest!.build, 2339);
+      expect(controller.target!.build, 2339);
+      expect(controller.target!.abi, 'x86_64');
+      expect(controller.recommended, same(controller.target));
+      if (!cancel) expect(controller.message, contains('2339'));
+      expect(calls.where((call) => call == 'cancelDownload'), hasLength(1));
+
+      await controller.startDownload();
+      expect(calls.where((call) => call == 'prepare'), hasLength(1));
+      deviceUnavailable = false;
+      expect(await controller.check(), UpdateCheck.available);
+      transfer = _Transfer();
+      final retry = controller.startDownload();
+      await Future<void>.delayed(Duration.zero);
+      expect(transfer.selected.build, 2339);
+      expect(transfer.selected.abi, 'x86_64');
+      controller.cancelDownload();
+      await retry;
     });
   }
 

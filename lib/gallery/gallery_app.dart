@@ -112,6 +112,8 @@ import '../protocols/felica/models/amusement_ic_data.dart';
 import '../protocols/felica/models/felica_card_type.dart';
 import '../protocols/felica/models/felica_capture.dart';
 import '../protocols/felica/models/jpy_amount_formatter.dart';
+import '../protocols/octopus/octopus_balance.dart';
+import '../protocols/octopus/octopus_balance_reader.dart';
 import '../protocols/transit/card_parser.dart';
 import '../protocols/transit/city_union/city_union_file_parser.dart'
     show CityUnionFileParser;
@@ -127,10 +129,12 @@ import '../shared/domain/archive_conflict_policy.dart';
 import '../shared/domain/tft_balance_source.dart';
 import 'annual_letter.dart';
 import 'annual_letter_export.dart';
+import 'gallery_appearance.dart';
 import 'gallery_controller.dart';
 import 'gallery_balance_presentation.dart';
 import 'gallery_chart_palette.dart';
 import 'gallery_color_engine.dart';
+import 'gallery_color_space.dart';
 import 'gallery_contributors.dart';
 import 'gallery_data.dart';
 import 'gallery_theme.dart';
@@ -150,6 +154,8 @@ import 'gallery_system_gesture.dart';
 import 'gallery_archive_spending.dart';
 
 part 'gallery_components.dart';
+part 'gallery_surfaces.dart';
+part 'gallery_appearance_settings.dart';
 part 'gallery_amusement_card.dart';
 part 'gallery_pages.dart';
 part 'gallery_rail_line_badge.dart';
@@ -175,6 +181,8 @@ part 'gallery_archive_pages.dart';
 part 'gallery_archive_batches.dart';
 part 'gallery_detail.dart';
 part 'gallery_face_crop.dart';
+part 'gallery_local_photo.dart';
+part 'gallery_face_palette.dart';
 part 'gallery_card_scrim.dart';
 part 'gallery_live_read.dart';
 part 'gallery_annual_archive.dart';
@@ -228,8 +236,10 @@ class _GalleryAppState extends State<GalleryApp> {
   // Null while bootstrapping or when there is no live preference listener.
   bool? _monetEnabled;
 
-  /// The encoded palette persisted by an earlier run; `null` until it is read.
+  /// Last palette read from storage or written successfully.
   String? _cachedMonet;
+  bool _writingMonet = false;
+  String? _pendingMonet;
   final _appearance = _GalleryAppearance();
   final _rootBackStack = _GalleryBackStack();
   late final _rootObservers = <NavigatorObserver>[_rootBackStack];
@@ -307,7 +317,7 @@ class _GalleryAppState extends State<GalleryApp> {
     _refreshSystemMonet(initial: earlyColors);
     _preferences = widget.preferences ?? GalleryPreferences();
     _ready = _createController().then((controller) {
-      if (mounted) _appearance.watch(controller);
+      if (mounted) _appearance.watch(controller, _preferences.appearance);
       return controller;
     });
   }
@@ -431,13 +441,29 @@ class _GalleryAppState extends State<GalleryApp> {
     GalleryMonetColors? monet,
   ) async {
     if (!app.monetEnabled) return;
-    final encoded = monet == null ? '' : encodeGalleryMonetColors(monet);
-    if (encoded == (_cachedMonet ?? '')) return;
-    _cachedMonet = encoded;
-    try {
-      await app.settings.store.write(SettingsKeys.galleryMonetPalette, encoded);
-    } catch (_) {
-      // A failed cache write only costs the next launch its first frame.
+    var encoded = monet == null ? '' : encodeGalleryMonetColors(monet);
+    if (_writingMonet) {
+      // Keep only the latest request, even if it restores the previous color.
+      _pendingMonet = encoded;
+      return;
+    }
+    while (encoded != (_cachedMonet ?? '')) {
+      _writingMonet = true;
+      try {
+        await app.settings.store.write(
+          SettingsKeys.galleryMonetPalette,
+          encoded,
+        );
+        _cachedMonet = encoded;
+      } catch (_) {
+        // The next refresh can retry the same palette without blocking paint.
+      } finally {
+        _writingMonet = false;
+      }
+      final next = _pendingMonet;
+      _pendingMonet = null;
+      if (next == null || !mounted || !app.monetEnabled) return;
+      encoded = next;
     }
   }
 
@@ -543,7 +569,10 @@ class _GalleryAppState extends State<GalleryApp> {
                         ),
                       ),
                     ),
-                child: child!,
+                child: _AppearanceScope(
+                  notifier: _preferences.appearance,
+                  child: child!,
+                ),
               ),
               home: updates != null && claimStartupUpdate != null
                   ? UpdatePrompt(
@@ -575,12 +604,24 @@ class _GalleryAppState extends State<GalleryApp> {
 /// routes and update prompt listen to their own data and navigation changes.
 class _GalleryAppearance extends ChangeNotifier {
   (String, GalleryMonetColors?)? _source;
-  final _themes = <(bool, bool), ThemeData>{};
+  late final GalleryAppearancePreferences _surfaces;
+  bool get _tinted => _surfaces.material != GalleryMaterial.none;
+  final _themes = <(bool, bool, bool), ThemeData>{};
   VoidCallback? _unwatch;
 
-  void watch(GalleryController c) {
-    (int, ThemeMode, bool, String, bool, bool) current() =>
-        (c.generation, c.themeMode, c.monet, c.palette, c.docked, c.isMainPage);
+  void watch(GalleryController c, GalleryAppearancePreferences surfaces) {
+    _surfaces = surfaces;
+    // Only crossing between plain and tinted surfaces changes text roles.
+    // Dragging opacity or switching finish must not rebuild the navigator.
+    (int, ThemeMode, bool, String, bool, bool, bool) current() => (
+      c.generation,
+      c.themeMode,
+      c.monet,
+      c.palette,
+      c.docked,
+      c.isMainPage,
+      _tinted,
+    );
     var previous = current();
     void changed() {
       final next = current();
@@ -589,8 +630,9 @@ class _GalleryAppearance extends ChangeNotifier {
       notifyListeners();
     }
 
-    c.addListener(changed);
-    _unwatch = () => c.removeListener(changed);
+    final changes = Listenable.merge([c, surfaces]);
+    changes.addListener(changed);
+    _unwatch = () => changes.removeListener(changed);
   }
 
   @override
@@ -619,13 +661,15 @@ class _GalleryAppearance extends ChangeNotifier {
       _themes.clear();
       _source = source;
     }
+    final tinted = _tinted && !highContrast;
     return _themes.putIfAbsent(
-      (dark, highContrast),
+      (dark, highContrast, tinted),
       () => GalleryTokens.forPalette(
         palette,
         dark: dark,
         monet: monet,
         highContrast: highContrast,
+        tintedSurfaces: tinted,
       ).theme(),
     );
   }
@@ -771,6 +815,11 @@ class _GalleryViewState extends State<_GalleryView>
   String? _openingLink;
   String? _linkError;
   bool _pickingFaceImage = false;
+  bool _pickingBackground = false;
+  String? _backgroundImageError;
+  String? _draftFace;
+  bool _invalidFaceColor = false;
+  int _paletteRevision = 0;
   bool _checkingLiveSave = false;
   bool _confirmingCardDeletion = false;
   String? _faceImageError;
@@ -829,7 +878,7 @@ class _GalleryViewState extends State<_GalleryView>
     final card = _activeFaceTarget;
     if (card == null) return;
     final generation = c.generation;
-    // The editor, preset list and picker share a route. Keep the user's
+    // The editor, palette and picker share a route. Keep the user's
     // latest choice even if copying or decoding a previous image finishes late.
     final edit = c.faceEditRevision;
 
@@ -842,68 +891,25 @@ class _GalleryViewState extends State<_GalleryView>
       _pickingFaceImage = true;
       _faceImageError = null;
     });
-    String? path;
-    const maxMiB = 20;
     try {
-      const maxBytes = maxMiB * 1024 * 1024;
-      path = await pickQrImageFromGallery(maxBytes: maxBytes);
-      if (path == null || !active()) return;
-      final file = File(path);
-      if (await file.length() > maxBytes) {
-        if (active()) {
-          setState(() => _faceImageError = '图片过大，请选择不超过 $maxMiB MiB 的图片');
-        }
-        return;
-      }
-      if (!active()) return;
-      final frame = await _decodeFaceImage(file);
-      try {
-        final data = await frame.image.toByteData(format: ImageByteFormat.png);
-        if (data != null && active()) {
-          // The bytes stay in a crop session until the sheet's 完成 commits
-          // them (spec 2.4 §8.2).
-          c.beginFaceCrop(
-            card.id,
-            data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-            Size(frame.image.width.toDouble(), frame.image.height.toDouble()),
-          );
-        }
-      } finally {
-        frame.image.dispose();
-      }
+      final photo = await _pickLocalPhoto(active, longestEdge: 1200);
+      if (photo == null || !active()) return;
+      _draftFace = null;
+      _invalidFaceColor = false;
+      _paletteRevision++;
+      // The image stays in the crop session until the outer sheet commits it.
+      c.beginFaceCrop(card.id, photo.bytes, photo.size);
     } catch (error) {
       if (active()) {
         setState(
           () => _faceImageError = imagePickerFailureMessage(
             error,
-            maxMiB: maxMiB,
+            maxMiB: _photoLimitMiB,
           ),
         );
       }
     } finally {
-      await releasePickedImage(path);
       if (mounted) setState(() => _pickingFaceImage = false);
-    }
-  }
-
-  Future<ui.FrameInfo> _decodeFaceImage(File file) async {
-    final buffer = await ImmutableBuffer.fromUint8List(
-      await file.readAsBytes(),
-    );
-    try {
-      final descriptor = await ImageDescriptor.encoded(buffer);
-      try {
-        final codec = await _scaledFaceCodec(descriptor, 1200);
-        try {
-          return await codec.getNextFrame();
-        } finally {
-          codec.dispose();
-        }
-      } finally {
-        descriptor.dispose();
-      }
-    } finally {
-      buffer.dispose();
     }
   }
 
@@ -1163,11 +1169,7 @@ class _GalleryViewState extends State<_GalleryView>
               },
             ),
           },
-          child: Scaffold(
-            backgroundColor: _entry.overlay != null
-                ? Colors.transparent
-                : t.canvas,
-            resizeToAvoidBottomInset: true,
+          child: _GalleryPageScaffold(
             body: SafeArea(
               top: !_edgeHeader,
               left: !_isMain,

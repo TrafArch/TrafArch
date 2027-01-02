@@ -439,6 +439,8 @@ replies. This does not change the separate debug-only ISO-DEP trace.
 On API 29+, writing the stream alone does not complete the export. Clearing
 `IS_PENDING` must update the inserted item. A failed write or publication
 returns `EXPORT_FAILED` and attempts to discard only that pending item.
+Once published, the optional name lookup waits at most 500 ms. A blocked
+provider leaves the download intact and the channel returns `Download/`.
 Check cancellation before opening the stream and again after closing it,
 before clearing `IS_PENDING`. Disposal or interruption before that final
 check discards the pending item. Publication already in progress remains
@@ -447,6 +449,10 @@ subject to the system I/O boundary below.
 Permission request codes remain storage **1001**, image picker **1002**. API 29+
 uses MediaStore Downloads; older supported Android requests the existing
 `WRITE_EXTERNAL_STORAGE` permission. Photo picker/GET_CONTENT fallback is retained.
+For the photo picker and SAF documents, cancellation still returns null.
+A confirmed selection without a URI releases the request and reports
+`IMAGE_READ_FAILED`, `DOCUMENT_READ_FAILED` or `DOCUMENT_WRITE_FAILED`
+according to the operation. The user can immediately retry.
 On API 26–28 the export is staged in a hidden temporary file in the same
 directory. The worker checks cancellation, reserves an unused name, then
 moves the complete file into place. On cancellation or a failed move it

@@ -710,6 +710,57 @@ void main() {
     });
   }
 
+  for (final (excluded, label) in [
+    (null, '整批预览'),
+    ('unselected', '仅补导已有来源'),
+    ('card-fixture', '仅新增其他来源'),
+  ]) {
+    test('预览期间撤回同源旧卡，仅在补导目标不再唯一时阻止提交，$label', () async {
+      final original = await linkPhysicalCard();
+      final deletion = (await repository.deleteCardWithUndo(original.card.id))!;
+      await importOne();
+      final local = await singleDocument();
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        zeroFare: true,
+        secondTransaction: true,
+      );
+      final preview = excluded == null
+          ? (await transfer.pickImport())!
+          : await previewOne(excluded);
+      expect(preview.result.addedRecords, excluded == null ? 2 : 1);
+      expect(preview.result.mergedCards, excluded == 'card-fixture' ? 0 : 1);
+      expect(
+        await repository.undoCardDeletion(deletion, keepBothSources: true),
+        isTrue,
+      );
+
+      var ready = preview;
+      if (excluded != 'card-fixture') {
+        await expectLater(
+          transfer.confirmImport(preview),
+          throwsA(
+            isA<StateError>().having((e) => e.message, '原因', contains('重新预览')),
+          ),
+        );
+        final unchanged = await repository.exportDocuments();
+        expect(unchanged, hasLength(2));
+        expectUnchanged(unchanged, original);
+        expectUnchanged(unchanged, local);
+        ready = (await transfer.pickImport())!;
+        expect(ready.tuReaderPlan!.blockedCards, 1);
+        expect(ready.result.mergedCards, 0);
+      }
+      final result = await transfer.confirmImport(ready);
+      expect(result.insertedCards, 1);
+      expect(result.addedRecords, 1);
+      final saved = await repository.exportDocuments();
+      expect(saved, hasLength(3));
+      expectUnchanged(saved, original);
+      expectUnchanged(saved, local);
+    });
+  }
+
   test('行旅录来源已有多个档案时仅跳过该卡，其他来源仍能预览和导入', () async {
     final original = await linkPhysicalCard();
     final deletion = (await repository.deleteCardWithUndo(original.card.id))!;
@@ -1113,6 +1164,175 @@ void main() {
     },
   );
 
+  Future<CardArchiveDocument> renamedImport() async {
+    picker.file = cardFixture();
+    await importOne(exclude: 'card-fixture');
+    final id = (await singleDocument()).card.id;
+    await repository.renameCard(id, '我的卡');
+    final edited = await singleDocument();
+    // The backup was renamed on a device whose clock was ahead of this read.
+    final renamed = edited.copyWith(
+      card: edited.card.copyWith(updatedAt: edited.card.createdAt + 3000),
+    );
+    await restore(id, renamed);
+    return renamed;
+  }
+
+  Future<void> saveNamed(
+    String fingerprint,
+    int time,
+    String name, [
+    String source = CardIdentificationSources.cardCatalog,
+  ]) => repository.saveIdentity(
+    fingerprint: fingerprint,
+    readAt: DateTime.fromMillisecondsSinceEpoch(time),
+    identity: CardArchiveIdentity(
+      cardType: CardTypes.chinaTunion,
+      officialName: name,
+      identificationSource: source,
+      confidence: 0.9,
+    ),
+  );
+
+  for (final reimport in [false, true]) {
+    test('补存早于改名的行旅录首次贴卡只按实读时间更新识别，重复恢复=$reimport', () async {
+      final pending = await renamedImport();
+      if (reimport) {
+        // Merging unbound backups also persists the inferred field times.
+        await repository.importDocuments([pending]);
+      }
+      final fingerprint = tuReaderCardFingerprints(pending.cardExtensions)
+          .single;
+      final at = pending.card.createdAt + 1000;
+      await saveNamed(fingerprint, at, '实卡名称');
+      final first = await singleDocument();
+      expect(first.card.id, pending.card.id);
+      expect(first.card.cardFingerprint, fingerprint);
+      expect(first.card.customName, '我的卡');
+      expect(first.card.officialName, '实卡名称');
+      expect(
+        first.card.identificationSource,
+        CardIdentificationSources.cardCatalog,
+      );
+      expect(first.card.identificationConfidence, 0.9);
+      expect(first.card.lastReadAt, at);
+      expect(first.card.updatedAt, pending.card.updatedAt);
+      expect(first.fieldObservationTimes['officialName'], at);
+      expect(first.fieldObservationTimes['identity'], at);
+
+      await saveNamed(
+        fingerprint,
+        at + 1000,
+        '新名称',
+        CardIdentificationSources.cityCode,
+      );
+      await saveNamed(fingerprint, at + 500, '迟到的旧名称');
+      final latest = await singleDocument();
+      expect(latest.card.customName, '我的卡');
+      expect(latest.card.officialName, '新名称');
+      expect(
+        latest.card.identificationSource,
+        CardIdentificationSources.cityCode,
+      );
+      expect(latest.fieldObservationTimes['officialName'], at + 1000);
+      expect(latest.fieldObservationTimes['identity'], at + 1000);
+    });
+  }
+
+  test('补存首次贴卡只有卡种时保留导入名和来源，后续实读可补全', () async {
+    final pending = await renamedImport();
+    final fingerprint = tuReaderCardFingerprints(pending.cardExtensions).single;
+    final at = pending.card.createdAt + 1000;
+    await repository.saveIdentity(
+      fingerprint: fingerprint,
+      readAt: DateTime.fromMillisecondsSinceEpoch(at),
+      identity: const CardArchiveIdentity(
+        cardType: CardTypes.chinaTunion,
+        identificationSource: CardIdentificationSources.parserOnly,
+      ),
+    );
+    final partial = await singleDocument();
+    expect(partial.card.cardFingerprint, fingerprint);
+    expect(partial.card.officialName, pending.card.officialName);
+    expect(partial.card.identificationSource, 'tu_reader');
+    expect(partial.card.customName, '我的卡');
+
+    await saveNamed(fingerprint, at + 500, '补全的名称');
+    final known = await singleDocument();
+    expect(known.card.officialName, '补全的名称');
+    expect(
+      known.card.identificationSource,
+      CardIdentificationSources.cardCatalog,
+    );
+    expect(known.fieldObservationTimes['officialName'], at + 500);
+    expect(known.fieldObservationTimes['identity'], at + 500);
+  });
+
+  test('未绑定行旅录缺少应用证据时首次贴卡另存，保留原档案', () async {
+    final pending = await renamedImport();
+    final fingerprint = tuReaderCardFingerprints(pending.cardExtensions).single;
+    final missing = pending.copyWith(cardExtensions: const {});
+    await restore(pending.card.id, missing);
+    await saveNamed(fingerprint, pending.card.createdAt + 1000, '实卡名称');
+    final cards = await repository.exportDocuments();
+    expect(cards, hasLength(2));
+    expectUnchanged(cards, missing);
+  });
+
+  for (final pendingLocal in [true, false]) {
+    test('行旅录改名时间不覆盖首次贴卡的识别结果，未贴卡档案在本机=$pendingLocal', () async {
+      picker.file = cardFixture();
+      await importOne(exclude: 'card-fixture');
+      final pending = await singleDocument();
+      final id = pending.card.id;
+      final fingerprint = tuReaderCardFingerprints(pending.cardExtensions)
+          .single;
+      final at = pending.card.createdAt + 1000;
+      await saveNamed(fingerprint, at, '实卡名称');
+      final first = await singleDocument();
+      await saveNamed(
+        fingerprint,
+        at + 1000,
+        '更新名称',
+        CardIdentificationSources.cityCode,
+      );
+      final newer = await singleDocument();
+
+      await restore(id, pending);
+      await repository.renameCard(id, '我的卡');
+      if (!pendingLocal) await repository.renameCard(id, null);
+      final edited = await singleDocument();
+      // The unbound copy was edited on a second device after both reads.
+      final renamed = edited.copyWith(
+        card: edited.card.copyWith(updatedAt: at + 2000),
+      );
+      await restore(id, pendingLocal ? renamed : first);
+      picker.file = fullBackup([pendingLocal ? first : renamed]);
+      await transfer.confirmImport((await transfer.pickImport())!);
+      final merged = await singleDocument();
+      expect(merged.card.customName, pendingLocal ? '我的卡' : isNull);
+      expect(merged.card.cardFingerprint, fingerprint);
+      expect(merged.batches, first.batches);
+      expect(merged.card.officialName, '实卡名称');
+      expect(
+        merged.card.identificationSource,
+        CardIdentificationSources.cardCatalog,
+      );
+      expect(merged.card.identificationConfidence, 0.9);
+      expect(merged.fieldObservationTimes['officialName'], at);
+      expect(merged.fieldObservationTimes['identity'], at);
+
+      await repository.importDocuments([newer]);
+      final updated = await singleDocument();
+      expect(updated.card.officialName, '更新名称');
+      expect(
+        updated.card.identificationSource,
+        CardIdentificationSources.cityCode,
+      );
+      expect(updated.card.customName, pendingLocal ? '我的卡' : isNull);
+    });
+  }
+
   test('uses a downloaded CU terminal index, then applies a rematch on confirmation', () async {
     picker.file = _createFixture(temp);
     final preview = (await transfer.pickImport())!;
@@ -1432,6 +1652,77 @@ void main() {
 
   const publicInfo =
       '020029000000000001010310477001234567890120240828203111160000';
+  for (final (protocol, aid, body, city) in [
+    ('TU', 'A000000632010105', publicInfo, '示例城市'),
+    (
+      'CU',
+      'A00000000386980701',
+      publicInfo.replaceRange(0, 8, '86980009'),
+      '测试城市',
+    ),
+  ]) {
+    final newCity = protocol == 'CU' ? body.replaceRange(4, 8, '1000') : body;
+    for (final (change, hex, cityChanged) in [
+      ('缺少公共信息', null, false),
+      ('公共信息全空', 'FF' * 30, false),
+      ('城市码改变', newCity, true),
+    ]) {
+      test('行旅录 $protocol 缺包时保留同一身份的匹配，较新应用$change时不沿用旧资料', () async {
+        knowledge = await cityReference();
+        final stored = await seedExtended(publicAid: aid, publicHex: body);
+        final matched = stored.readerApps.single;
+        expect(matched['cityName'], city);
+        if (protocol == 'CU') expect(matched['officialName'], '示例交通卡');
+        expect(matched['referenceVersion'], isNotNull);
+        knowledge!.close();
+        knowledge = protocol == 'TU' ? null : KnowledgeBase.empty();
+
+        Future<CardArchiveDocument> add(PickedArchiveFile file) async {
+          picker.file = file;
+          await importOne(exclude: 'card-fixture');
+          return singleDocument();
+        }
+
+        final older = await add(
+          cardFixture(aid: aid, readAt: 1, publicFile: false),
+        );
+        expect(older.readerApps.single, matched);
+        final same = await add(
+          cardFixture(aid: aid, readAt: 3, hex: '${body}9000'),
+        );
+        expect(same.readerApps.single, matched);
+        final changed = await add(
+          _createFixture(
+            temp.createTempSync(),
+            cardInfo: true,
+            appReadAt: 4,
+            publicAid: aid,
+            publicFile: hex != null,
+            publicHex: hex,
+            managementCity: cityChanged ? '1000' : '2900',
+          ),
+        );
+        final info = changed.readerApps.single;
+        expect(changed.readerHistory, hasLength(4));
+        expect(info['unknown'], {'note': '春游'});
+        if (cityChanged) {
+          expect(info['serial'], matched['serial']);
+          expect(info['cityCode'], '1000');
+        } else {
+          expect(info['serial'], isNull);
+        }
+        expect(info['cityName'], isNull);
+        expect(info['officialName'], isNull);
+        expect(
+          info['identificationSource'],
+          cityChanged ? CardIdentificationSources.parserOnly : isNull,
+        );
+        expect(info['referenceVersion'], isNull);
+        expect(info['referenceHash'], isNull);
+      });
+    }
+  }
+
   for (final (aid, body, start, length, issuer) in [
     ('A000000632010105', publicInfo, 0, 16, '0200300000000000'),
     ('A00000000386980701', publicInfo, 0, 4, '0400'),
@@ -1823,6 +2114,7 @@ PickedArchiveFile _createFixture(
   bool publicFile = true,
   String publicAid = 'A000000632010105',
   String? publicHex,
+  String managementCity = '2900',
   int appReadAt = 2,
   int firstLastSeen = 2,
   int firstRowId = 1,
@@ -1893,7 +2185,10 @@ PickedArchiveFile _createFixture(
           (2,2,'0x15',?1,0,'test-hash',1,2),
           (3,2,'0x17',?2,0,'test-hash',1,2);
       """,
-          [publicHex ?? public, '0000000000002900000100${'00' * 49}'],
+          [
+            publicHex ?? public,
+            '000000000000${managementCity}000100${'00' * 49}',
+          ],
         );
       }
     }

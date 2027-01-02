@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'station_codes.dart';
+import 'tu_station_models.dart' show TuStationOverride;
 import 'tunion_bus_caller.dart';
 
 /// Offline inputs with separate namespaces for rail keys and local terminals.
@@ -47,16 +48,28 @@ class TuLookupValue {
   final String sourceKey;
   final Object? rawValue;
   final StationCodeEntry? sourceEntry;
+  final TuStationOverride? processOverride;
 
   const TuLookupValue(
     this.sourceField,
     this.sourceKey,
     this.rawValue, {
     this.sourceEntry,
+    this.processOverride,
   });
 
-  /// A rail prefix can have an extra column; process terminals require
-  /// exactly three labels or preserve their original row.
+  /// Rail prefixes allow trailing columns. Keep the complete value for
+  /// evidence, and do not apply this rule to process-terminal triples.
+  (String, String, String)? get railLabels => switch (rawValue) {
+    [String type, String line, String station, ...] => (type, line, station),
+    _ => null,
+  };
+
+  String? get railPrefixLine => switch (railLabels) {
+    (_, final line, '') when line.trim().isNotEmpty => line,
+    _ => null,
+  };
+
   StationCodeEntry asEntry(String? type, String? line, String? station) =>
       StationCodeEntry(
         code: sourceKey,
@@ -72,7 +85,7 @@ class TuLookupValue {
       );
 
   String? get intercityLine {
-    if (rawValue case [_, String line, '']
+    if (railPrefixLine case final line?
         when line.contains('城际') &&
             RegExp(r'^\d{4}[0-9A-F]{2}(?:[0-9A-F]{2})?$').hasMatch(sourceKey)) {
       return line;
@@ -139,6 +152,22 @@ class TuLookupService {
     required String city,
     required DateTime time,
     required bool wallClockUsesUtcCarrier,
+  }) =>
+      datedRailStation(
+        row,
+        city: city,
+        time: time,
+        wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
+      ).entry ??
+      row;
+
+  /// Apply the indexed history of an already confirmed source row. A cycle
+  /// completion also needs the history evidence and any lookup failure.
+  StationMatch datedRailStation(
+    StationCodeEntry row, {
+    required String city,
+    required DateTime time,
+    bool wallClockUsesUtcCarrier = false,
   }) {
     final key = row.sourceKey;
     if (row.userOverride ||
@@ -147,15 +176,14 @@ class TuLookupService {
         row.sourceField == null ||
         row.sourceField!.isEmpty ||
         StationCodeTable.longestTuRailCandidates(city, key, [row]).isEmpty) {
-      return row;
+      return StationMatch.fromCandidates([row]);
     }
     return _datedRailMatch(
-          [row],
-          key,
-          time,
-          wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
-        ).entry ??
-        row;
+      [row],
+      key,
+      time,
+      wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
+    );
   }
 
   StationMatch _datedRailMatch(
@@ -271,9 +299,19 @@ class TuLookupService {
     final rows = source.processTerminalCandidates(city!, q);
     if (source.queryIssue != null) return StationMatch.unavailable;
     if (rows.isEmpty) return _miss;
-    return StationMatch.fromCandidates(
+    final original = StationMatch.fromCandidates(
       [for (final row in rows) _localPresentationRow(row)],
       evidence: [for (final row in rows) row.evidence],
+    );
+    // All rows share one city, terminal and source. A shared edit cannot
+    // disambiguate conflicting originals or replace their raw evidence.
+    final edit = rows.first.processOverride;
+    if (edit == null || original.confidence != StationMatchConfidence.exact) {
+      return original;
+    }
+    return StationMatch.fromCandidates(
+      original.candidates.map((row) => edit.toEntry(original: row)),
+      evidence: rows.map((row) => row.evidence),
     );
   }
 

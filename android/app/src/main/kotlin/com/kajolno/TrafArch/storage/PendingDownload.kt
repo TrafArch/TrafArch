@@ -3,16 +3,12 @@ package com.kajolno.TrafArch.storage
 import java.io.IOException
 import java.io.InterruptedIOException
 
+private val names = DisplayNameQuery("TrafArch-download-name")
+
 // MediaStore may rename a duplicate. Once published, a metadata error cannot
 // undo the export and the requested name need not be the actual name.
-internal inline fun publishedDownloadPath(readName: () -> String?): String {
-    val name = try {
-        readName()?.takeIf { it.isNotBlank() }
-    } catch (_: Exception) {
-        null
-    }
-    return "Download/${name.orEmpty()}"
-}
+internal fun publishedDownloadPath(readName: () -> String?): String =
+    "Download/${names.read(readName).orEmpty()}"
 
 internal inline fun ensureExportActive(cancelled: () -> Boolean) {
     if (cancelled() || Thread.currentThread().isInterrupted) {

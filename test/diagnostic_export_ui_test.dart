@@ -16,6 +16,40 @@ import 'support/gallery_actions.dart';
 import 'support/test_database.dart';
 
 void main() {
+  for (final clear in [false, true]) {
+    testWidgets('最近日志是扫码时默认操作首条，不误选屏幕外的旧读卡记录 clear=$clear', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 560);
+      addTearDown(tester.view.reset);
+      var at = DateTime(2026, 12, 15, 10);
+      final store = MemoryLogStore();
+      final logger = AppLogger(store: store, now: () => at)..enabled = true;
+      logger.startSession('older-card').end(DiagnosticOutcome.success);
+      for (var i = 1; i <= 8; i++) {
+        at = at.add(const Duration(minutes: 1));
+        logger
+            .startSession('qr-$i', kind: DiagnosticSessionKind.qr)
+            .end(DiagnosticOutcome.success);
+      }
+      final exporter = _Exporter();
+      await _mountManager(tester, logger, exporter: exporter, feedback: false);
+      final first = find.byType(CheckboxListTile).first;
+      expect(tester.widget<CheckboxListTile>(first).value, isTrue);
+      if (clear) {
+        await tester.tapAndSettle(find.text('清理所选'));
+        await tester.tapAndSettle(find.widgetWithText(FilledButton, '清理'));
+        expect(store.sessions, contains('older-card'));
+        expect(store.sessions, isNot(contains('qr-8')));
+        expect(store.sessions, hasLength(8));
+      } else {
+        await tester.tapAndSettle(find.widgetWithText(FilledButton, '导出'));
+        final rows = jsonDecode(exporter.content!)['sessions'] as List;
+        expect(rows.single['sessionId'], 'qr-8');
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final size in const [
     Size(360, 400),
     Size(320, 480),

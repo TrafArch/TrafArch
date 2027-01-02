@@ -142,6 +142,9 @@ void main() {
     expect(qr.parseQrBytes([0x80, 0, 1]), isFalse);
     final session = (await logger.readSessions()).single;
     expect(session.isQr, isTrue);
+    final issue = session.events.singleWhere((e) => e.type == 'parse_failure');
+    expect(issue.data['message'], startsWith('FormatException: '));
+    expect(qr.qrError, startsWith('二维码数据不完整'));
     final exported = jsonDecode(
       buildFullDiagnostics([session], DateTime.utc(2026)),
     )['sessions'][0];

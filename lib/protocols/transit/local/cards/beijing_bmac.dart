@@ -73,11 +73,14 @@ class BeijingBmac {
     final recharges = <Map<String, Object?>>[];
     extras.slots['bmac.recharges'] = recharges;
     for (var n = 1; n <= 3; n++) {
-      final raw = await read(
+      // A short, nonempty success belongs to this slot. Check its length
+      // here so a malformed entry cannot hide the remaining recharges.
+      final raw = await _apdu(
         TUnionApdu.readRecord(0x13, n, le: 23),
         'BMAC 充值 #$n',
+        records: records,
       );
-      if (raw == null) break;
+      if (raw == null || raw.isEmpty) break;
       final entry = <String, Object?>{
         'recordNumber': n,
         'rawHex': LocalHex.bytesToHex(raw),

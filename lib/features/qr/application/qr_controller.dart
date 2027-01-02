@@ -101,8 +101,10 @@ class QrController extends OwnedNotifier {
       return true;
     } catch (e) {
       _qrData = null;
-      _qrError = '$e';
-      _recordFailure(sink, _qrError!);
+      _qrError = e is FormatException && e.message.isNotEmpty
+          ? e.message
+          : '乘车码解析未完成，请重新扫描或从相册导入。';
+      _recordFailure(sink, '$e');
       notifyListeners();
       return false;
     }

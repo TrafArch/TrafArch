@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_location.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
@@ -9,11 +12,13 @@ import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_
 import 'package:transit_card_analyzer/features/trips/journey_transport_icon.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/archive_field_round_trip.dart';
 import 'support/gallery_actions.dart';
 import 'support/gallery_finders.dart';
 import 'support/gallery_async.dart';
@@ -30,14 +35,17 @@ TransitTrip _rail(
   String cityCode = '3100',
   String cityName = '上海市',
   String line = '2号线',
+  String? rawHex,
 }) => TransitTrip(
   time: time ?? DateTime(2026, 10, 27, 8, minute),
   amountFen: amount,
   overdraftLimitFen: 0,
   isConsume: true,
-  typeName: '消费',
+  typeName: rawHex == null ? '消费' : '复合消费',
+  isCompositeConsume: rawHex != null,
+  rawHex: rawHex,
   sequence: sequence,
-  terminalId: sequence.toString().padLeft(12, '0'),
+  terminalId: rawHex?.substring(20, 32) ?? sequence.toString().padLeft(12, '0'),
   cityCode: cityCode,
   cityName: cityName,
   lineLabel: line,
@@ -55,6 +63,7 @@ Future<AppDependencies> _openArchive(
   WidgetTester tester,
   List<TransitTrip> trips, {
   List<TransitRecord> rails = const [],
+  List<Map<String, dynamic>> readerRows = const [],
   DateTime Function() now = DateTime.now,
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -91,6 +100,31 @@ Future<AppDependencies> _openArchive(
       ).encode(),
       readAt: DateTime(2026, 10, 28),
     );
+    if (readerRows.isNotEmpty) {
+      final repo = app.cardRepository;
+      final doc = (await repo.exportDocuments()).single;
+      await repo.applyImportedRecordPreview(
+        [
+          doc.copyWith(
+            importedRecords: readerRows,
+            cardExtensions: {
+              'tuReaderDatabase': {
+                'night': [
+                  {
+                    'card': {'card_id': 'night'},
+                    'apps': [
+                      {'app_id': 1, 'selected_aid': 'A000000632010105'},
+                    ],
+                    'raw': [],
+                  },
+                ],
+              },
+            },
+          ),
+        ],
+        {doc.card.id: doc.encode()},
+      );
+    }
   });
   await tester.mountAndSettle(GalleryApp(liveApp: app, now: now));
   await tester.tap(find.byValueKey('nav-cards'));
@@ -278,6 +312,104 @@ void main() {
       expect(beforeLedger.rideCount, trips);
       expect(beforeLedger.total, summary.total);
       await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final (scenario, conflictingDay, both) in [
+    ('仅导入补票', null, false),
+    ('同时导入出站', null, true),
+    ('旧行旅录日期冲突且恰为出站日', '2026-10-27', false),
+    ('旧行旅录日期早于补票日', '2026-10-25', false),
+  ]) {
+    testWidgets('跨午夜补票按各自扣款日关联行旅录，$scenario', (tester) async {
+      const adjustment = '000B0000000000012C0900300001001120261026235000';
+      const exit = '000C000000000000C80900300001001220261027001000';
+      Map<String, dynamic> imported(String raw) => matchTuReaderLocation({
+        'tu_reader_originals': jsonEncode([
+          {
+            'cardId': 'night',
+            'selectedAid': 'A000000632010105',
+            'sfi': '0x18',
+            'hex': raw,
+            'data': {'app_id': 1, 'resolved_date': raw.substring(32, 40)},
+          },
+        ]),
+      }, null);
+      final reader = imported(adjustment);
+      expect(reader['time'], '2026-10-26T23:50:00');
+      expect(reader['tu_reader_amount_fen'], -300);
+      if (conflictingDay != null) reader['time'] = '${conflictingDay}T23:50:00';
+      final app = await _openArchive(
+        tester,
+        [
+          _rail(
+            '出站',
+            12,
+            10,
+            amount: 200,
+            station: '夜班终点',
+            time: DateTime(2026, 10, 27, 0, 10),
+            rawHex: exit,
+          ),
+          _rail(
+            '补票',
+            11,
+            50,
+            amount: 300,
+            station: '补票站',
+            time: DateTime(2026, 10, 26, 23, 50),
+            rawHex: adjustment,
+          ),
+        ],
+        readerRows: [reader, if (both) imported(exit)],
+        now: () => DateTime(2026, 10, 27, 2),
+      );
+      final controller = await tester
+          .widget<FutureBuilder<GalleryController>>(
+            find.byType(FutureBuilder<GalleryController>),
+          )
+          .future!;
+      final ledger = controller.ledger(controller.selectedCard);
+      final ticket = ledger.singleWhere((r) => r['fareAdjustment'] == true);
+      expect(ticket['isoDate'], '2026-10-27');
+      expect(ticket['dateRange'], '2026-10-26 至 2026-10-27');
+      expect(find.byValueKey('trip-endpoints'), findsOneWidget);
+      final repo = app.cardRepository;
+      final history = (await tester.runAsync(
+        () => ArchiveHistory(repo).load(controller.selectedCard.id),
+      ))!;
+      final summary = GalleryArchiveSpendingCache().summary(
+        history,
+        ledger,
+        const GallerySpendingSelection.all(),
+      );
+      final total = conflictingDay == null ? 500 : 800;
+      expect(summary.total, total);
+      if (conflictingDay == null) {
+        expect(ledger, hasLength(1));
+        expect(ticket['mergedTuReaderIndexes'], [0, if (both) 1]);
+        expect(ticket['tuReaderRaw'], [adjustment, if (both) exit].join('\n'));
+        expect(summary.rideCount, 1);
+        expect(summary.daily, {
+          DateTime.utc(2026, 10, 26): 300,
+          DateTime.utc(2026, 10, 27): 200,
+        });
+      } else {
+        expect(ledger, hasLength(2));
+        expect(ticket['mergedTuReaderIndexes'], isNull);
+      }
+      await tester.tapAndSettle(find.text('消费统计'));
+      expect(
+        find
+            .byValueKey('spending-overview')
+            .descendant(find.text('¥${total ~/ 100}.00')),
+        findsWidgets,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      final fields = await tester.runAsync(
+        () => reimportSavedArchiveFields(repo, history.card!.id),
+      );
+      expect(projectGalleryArchiveSpending(fields!).total, total);
     });
   }
 

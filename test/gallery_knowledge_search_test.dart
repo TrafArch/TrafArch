@@ -103,6 +103,35 @@ void main() {
     expect(controller.selectedKnowledgeCity!.code, last.city.code);
   });
 
+  testWidgets('TU 同码的线路前缀与站点结果分别定位到线路标题和站点行', (tester) async {
+    const key = '10000A';
+    final shared = gallerySearchFixture(
+      extraRows: (data) {
+        data.add('1000', key, 'M0.i0.a', '同码线', '同码站');
+        data.prefixes.add({
+          'source_field': 'M0.i0.a',
+          'source_key': key,
+          'raw_value': ['轨道', '同码线', '', '附加值'],
+        });
+      },
+    );
+    final controller = await openKnowledge(tester, () async => shared);
+    await tester.tapAndSettle(entry);
+    await submitQuery(tester, key);
+    expect(find.widgetWithText(ListTile, key), findsNWidgets(2));
+    final matched = find.text('匹配编码 $key');
+    final toggle = find.byValueKey('knowledge-line-toggle-TU:24');
+    final station = find.byValueKey('knowledge-city-station-TU:24:0');
+    await tester.tapAndSettle(find.textContaining('同码站 · M0.i0.a'));
+    expect(controller.knowledgeCityStation, '同码站');
+    expect(station.descendant(matched).hitTestable(), findsOneWidget);
+    await tester.popAndSettle();
+    await tester.tapAndSettle(find.textContaining('同码线 · M0.i0.a'));
+    expect(controller.knowledgeCityStation, isNull);
+    expect(toggle.descendant(matched).hitTestable(), findsOneWidget);
+    expect(station.descendant(matched), findsNothing);
+  });
+
   testWidgets('开启减少动态效果后，搜索远处站点直接定位且返回保留查询', (tester) async {
     tester.disableGalleryAnimations();
     final controller = await openKnowledge(tester, () async => index);
@@ -141,6 +170,95 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('手动开合线路保留搜索高亮和编码来源，不重复定位或自动展开', (tester) async {
+    await openKnowledge(tester, () async => index);
+    await tester.tapAndSettle(entry);
+    const code = '1000010001';
+    await submitQuery(tester, code);
+    await tester.tapAndSettle(find.widgetWithText(ListTile, code));
+    final first = find.byValueKey('knowledge-line-toggle-TU:0');
+    final second = find.byValueKey('knowledge-line-toggle-TU:1');
+    final row = find.byValueKey('knowledge-city-station-TU:0:0');
+    void expectMatch() {
+      expect(row.descendant(find.text('站1')), findsOneWidget);
+      expect(row.descendant(find.text('匹配编码 $code')), findsOneWidget);
+      expect(row.descendant(find.text('来源字段 M0.i0.a')), findsOneWidget);
+      final tokens = Theme.of(tester.element(row)).extension<GalleryTokens>()!;
+      expect(
+        (tester.widget<Container>(row).decoration! as BoxDecoration).color,
+        tokens.tone,
+      );
+    }
+
+    expectMatch();
+    final initial = tester.getTopLeft(first).dy;
+    await tester.dragAndSettle(second, const Offset(0, 120));
+    final moved = tester.getTopLeft(first).dy;
+    expect(moved, greaterThan(initial));
+    await tester.tapAndSettle(second);
+    expect(find.text('站2'), findsOneWidget);
+    expectMatch();
+    expect(tester.getTopLeft(first).dy, closeTo(moved, .1));
+
+    await tester.tapAndSettle(first);
+    await tester.tapAndSettle(second);
+    expect(row, findsNothing);
+    await tester.tapAndSettle(first);
+    expectMatch();
+    expect(tester.getTopLeft(first).dy, closeTo(moved, .1));
+  });
+
+  testWidgets('同城三层搜索各自保留开合、命中和滚动位置，正常重进仍记住外层展开', (tester) async {
+    final controller = await openKnowledge(tester, () async => index);
+    const code = '1000010001';
+    final first = find.byValueKey('knowledge-line-toggle-TU:0');
+    final second = find.byValueKey('knowledge-line-toggle-TU:1');
+    final match = find.text('匹配编码 $code');
+
+    Future<void> openMatch() async {
+      await tester.tapAndSettle(entry);
+      await submitQuery(tester, code);
+      await tester.tapAndSettle(find.widgetWithText(ListTile, code));
+      expect(match.hitTestable(), findsOneWidget);
+    }
+
+    Future<void> backThroughSearch() async {
+      await tester.popAndSettle();
+      expect(tester.widget<TextField>(input).controller!.text, code);
+      await tester.popAndSettle();
+    }
+
+    await openMatch();
+    final city = controller.selectedKnowledgeCity!;
+    final initialY = tester.getTopLeft(first).dy;
+    await tester.dragAndSettle(second, const Offset(0, 120));
+    final savedY = tester.getTopLeft(first).dy;
+    expect(savedY, greaterThan(initialY));
+    await openMatch();
+    await tester.tapAndSettle(first);
+    await tester.tapAndSettle(second);
+    expect(match, findsNothing);
+    expect(find.text('站2'), findsOneWidget);
+
+    await openMatch();
+    expect(find.text('站2'), findsOneWidget);
+    await backThroughSearch();
+    expect(match, findsNothing);
+    expect(find.text('站2'), findsOneWidget);
+    await backThroughSearch();
+    expect(match.hitTestable(), findsOneWidget);
+    expect(find.text('来源字段 M0.i0.a'), findsOneWidget);
+    expect(find.text('站2'), findsNothing);
+    expect(tester.getTopLeft(first).dy, closeTo(savedY, .1));
+
+    await backThroughSearch();
+    controller.openKnowledgeCity(city);
+    await tester.pumpAndSettle();
+    expect(find.text('站1'), findsOneWidget);
+    expect(find.text('站2'), findsNothing);
+    expect(match, findsNothing);
+  });
+
   testWidgets('nested knowledge cities retain their own route selection', (
     tester,
   ) async {
@@ -157,6 +275,21 @@ void main() {
     controller.openKnowledgeCity(GalleryKnowledgeCityView.fromCity(beijing));
     await tester.pumpAndSettle();
     expect(controller.selectedKnowledgeCity?.code, '1000');
+    final toggle = find.byValueKey('knowledge-line-toggle-TU:0');
+    await tester.tapAndSettle(toggle);
+    expect(find.text('站1'), findsOneWidget);
+    await tester.tapAndSettle(entry);
+    controller.openKnowledgeCity(
+      GalleryKnowledgeCityView.fromCity(shanghai.city),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('示例终点'), findsOneWidget);
+    await tester.tapAndSettle(toggle);
+    expect(find.text('示例终点'), findsNothing);
+    await tester.popAndSettle();
+    await tester.popAndSettle();
+    expect(controller.selectedKnowledgeCity?.code, '1000');
+    expect(find.text('站1'), findsOneWidget);
     await tester.popAndSettle();
     await tester.popAndSettle();
     expect(controller.selectedKnowledgeCity?.code, '2900');

@@ -192,6 +192,81 @@ CREATE TABLE regions(
     expect(resolve('3350', '41310623441800').isUnmatched, isTrue);
   });
 
+  const busKey = '112100010001';
+  const sharedField = '00010001000000';
+  StationMatch railCycle(StationCodeTable stations) => resolveTuCycleStation(
+    stations: stations,
+    lookup: lookup,
+    cityCode: '1121',
+    field: sharedField,
+    appType: 1,
+  );
+
+  for (final kind in ['bus', 'brt']) {
+    for (final live in [false, true]) {
+      test('rail fragments cannot reuse a $kind stop (live=$live)', () {
+        if (live) {
+          add('1121', busKey, '公交站', kind: kind, sourceField: 'M0.S.c');
+        }
+        final stations = live
+            ? StationCodeTable.empty.withLive(TuRegionLiveSource(repository))
+            : stationIndex(
+                'bus',
+                '1121',
+                busKey,
+                line: '公交线',
+                station: '公交站',
+                kind: kind,
+                source: 'M0.S.c',
+              );
+        expect(
+          stations
+              .matchBusLineStationField(cityCode: '1121', field: sharedField)
+              .stationName,
+          '公交站',
+        );
+        final rail = railCycle(stations);
+        expect(rail.confidence, StationMatchConfidence.unmatched);
+        expect(rail.lineName, isNull);
+        expect(rail.stationName, isNull);
+      });
+    }
+  }
+
+  test('a bus fragment cannot hide a live alternate rail source', () {
+    add('1121', '1121010001', '有轨站', kind: 'tram', sourceField: 'M0.i1.a');
+    final stations = stationIndex(
+      'bus',
+      '1121',
+      busKey,
+      line: '公交线',
+      station: '公交站',
+      kind: 'bus',
+      source: 'M0.S.c',
+    ).withLive(TuRegionLiveSource(repository));
+    final rail = railCycle(stations);
+    expect(rail.stationName, '有轨站');
+    expect(rail.entry?.sourceField, 'M0.i1.a');
+  });
+
+  test(
+    '1A rail fallback also rejects bus fragments with or without a line',
+    () {
+      add('1121', busKey, '公交站', kind: 'bus', sourceField: 'M0.S.c');
+      final stations = StationCodeTable.empty.withLive(
+        TuRegionLiveSource(repository),
+      );
+      for (final line in [1, null]) {
+        final match = stations.matchTuStationByCardId(
+          cityCode: '1121',
+          rawStationId: '0001',
+          lineValue: line,
+        );
+        expect(match.confidence, StationMatchConfidence.unmatched);
+      }
+    },
+  );
+
   test(
     'explicit tram and light-rail rows retain their rail transport kinds',
     () {

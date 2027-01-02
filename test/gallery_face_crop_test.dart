@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/gallery/gallery_feedback.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
 import 'support/gallery_actions.dart';
+import 'support/gallery_back_gesture.dart';
 import 'support/gallery_finders.dart';
 import 'support/gallery_fixture.dart';
 import 'support/picked_image_fixture.dart';
@@ -152,18 +153,20 @@ void main() {
     });
   }
 
-  testWidgets('连续更换卡面时先前预设的写入失败不误报为新预设失败', (tester) async {
+  testWidgets('连续更换卡面时先前颜色的写入失败不误报为新颜色失败', (tester) async {
     await mountFace(tester);
     final gate = store.failingWrite = Completer<void>();
-    await tester.tapAndSettle(find.text('青玉'));
-    expect(c.current.face, 'teal');
+    await tester.applyFaceHex('#51BCAC');
+    expect(c.current.face, '#51BCAC');
     store.failingWrite = null;
-    await tester.tapAndPump(find.text('暖铜'));
+    c.showOverlay(GalleryOverlay.face, card: c.current);
+    await tester.pumpAndSettle();
+    await tester.applyFaceHex('#CB9158');
     gate.complete();
     await tester.pumpAndSettle();
-    expect(store.values[c.current.id]?.preset, 'amber');
-    expect(c.current.face, 'amber');
-    expect(find.text('卡面预设未能保存到本机。'), findsNothing);
+    expect(store.values[c.current.id]?.preset, '#CB9158');
+    expect(c.current.face, '#CB9158');
+    expect(find.text('卡面样式未能保存到本机。'), findsNothing);
   });
 
   Finder cropCanvas(String key) =>
@@ -398,7 +401,7 @@ void main() {
     expect(store.values, isEmpty);
   });
 
-  for (final action in ['调整图片', '暖铜']) {
+  for (final action in ['调整图片', '卡面颜色', '未完成的色值']) {
     testWidgets('外层选图迟到不覆盖随后选择的$action', (tester) async {
       await mountFace(tester);
       if (action == '调整图片') {
@@ -414,13 +417,13 @@ void main() {
       await tester.runAsync(() async {
         await tester.tapAndSettle(choose);
         expect(find.text(picking), findsOneWidget);
-        final next = find.text(action);
-        await tester.ensureVisible(next);
-        await tester.tapAndSettle(next);
         if (action == '调整图片') {
+          final next = find.text(action);
+          await tester.ensureVisible(next);
+          await tester.tapAndSettle(next);
           expect(original!.editing, isTrue);
         } else {
-          expect(c.current.face, 'amber');
+          await tester.enterFaceHex(action == '卡面颜色' ? '#B95F28' : '#B95');
         }
         pick.complete(otherImagePath);
         await tester.waitForGalleryPicker();
@@ -428,6 +431,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(c.faceCrop, same(original));
       expect(c.current.image, isNull);
+      if (action == '未完成的色值') {
+        expect(
+          tester
+              .widget<TextField>(find.byValueKey('face-color-hex'))
+              .controller!
+              .text,
+          '#B95',
+        );
+      }
+      if (action == '卡面颜色') {
+        await tester.ensureVisibleAndSettle(find.text('完成'));
+        await tester.tapAndSettle(find.text('完成'));
+        expect(c.current.face, '#B95F28');
+      }
       expect(tester.takeException(), isNull);
     });
   }
@@ -647,6 +664,54 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final action in ['完成', '系统返回']) {
+    testWidgets('色值未输完时重新调整图片，$action后仍可保存原图和两套裁切', (tester) async {
+      await openImageCrop(tester);
+      final draft = c.faceCrop!;
+      await dragRegion(tester, 'face-crop-region-detail', const Offset(0, 60));
+      final detail = draft.detail;
+      expect(detail.offsetY, isNot(0));
+      final done = find.widgetWithText(TextButton, '完成');
+      await tester.tapAndSettle(done);
+      final hex = find.byValueKey('face-color-hex');
+      final initial = tester.widget<TextField>(hex).controller!.text;
+      final error = find.textContaining('HEX 需要');
+      await tester.enterFaceHex('#B95');
+      expect(error, findsOneWidget);
+      expect(tester.widget<TextButton>(done).onPressed, isNull);
+
+      final adjust = find.text('调整图片');
+      await tester.ensureVisibleAndSettle(adjust);
+      await tester.tapAndSettle(adjust);
+      await dragRegion(tester, 'face-crop-region-list', const Offset(0, -40));
+      final list = draft.list;
+      expect(list.offsetY, isNot(0));
+      if (action == '系统返回') {
+        await tester.previewBackSwipe(.6);
+        await tester.cancelBackSwipeAndSettle();
+        expect(draft.editing, isTrue);
+        await tester.popAndSettle();
+      } else {
+        await tester.tapAndSettle(done);
+      }
+      expect(c.faceCrop, same(draft));
+      expect(c.current.image, isNull);
+      expect(store.values, isEmpty);
+      expect(tester.widget<TextField>(hex).controller!.text, initial);
+      expect(error, findsNothing);
+      expect(tester.widget<TextButton>(done).onPressed, isNotNull);
+      await tester.ensureVisibleAndSettle(done);
+      await tester.tapAndSettle(done);
+      expect(c.overlay, isNull);
+      expect(c.current.image, same(draft.image));
+      final saved = store.values[c.current.id]!;
+      expect(saved.image, draft.image);
+      expect(saved.detail.offsetY, detail.offsetY);
+      expect(saved.list.offsetY, list.offsetY);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('closing the sheet discards the uncommitted session', (
     tester,
   ) async {
@@ -659,22 +724,54 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('predictive back exits the cropper before closing the sheet', (
-    tester,
-  ) async {
-    await openImageCrop(tester);
-    await tester.previewBackSwipe(.5);
-    await tester.commitBackSwipeAndSettle();
-    expect(c.overlay, GalleryOverlay.face);
-    expect(c.faceCrop, isNotNull);
-    expect(c.faceCrop!.editing, isFalse);
-    expect(find.text('更换卡面'), findsOneWidget);
-    await tester.previewBackSwipe(.6);
-    await tester.commitBackSwipeAndSettle();
-    expect(c.overlay, isNull);
-    expect(c.faceCrop, isNull);
-    expect(tester.takeException(), isNull);
-  });
+  for (final (label, updates) in [
+    ('滑到一半', const [.5]),
+    ('滑到尽头', const [.6, 1.0]),
+    ('回到起点再折返', const [.6, 0.0, .6]),
+  ]) {
+    testWidgets('裁切预测返回（$label）取消保留编辑，提交仍在原卡面弹层', (tester) async {
+      await openImageCrop(tester);
+      await dragRegion(tester, 'face-crop-region-detail', const Offset(0, 60));
+      final draft = c.faceCrop!;
+      final edited = draft.detail;
+      expect(edited.offsetY, isNot(0));
+      final surface = find.byValueKey('gallery-face-surface');
+      final route = ModalRoute.of(tester.element(surface))!;
+
+      Future<void> preview() async {
+        await sendBackGesture(tester, 'startBackGesture');
+        for (final progress in updates) {
+          await sendBackGesture(tester, 'updateBackGestureProgress', progress);
+          expect(route.animation!.value, closeTo(1 - progress, .001));
+        }
+      }
+
+      await preview();
+      await tester.cancelBackSwipeAndSettle();
+      expect(ModalRoute.of(tester.element(surface)), same(route));
+      expect(c.faceCrop, same(draft));
+      expect(draft.editing, isTrue);
+      expect(draft.detail.offsetY, edited.offsetY);
+      expect(find.byValueKey('face-crop-region-detail'), findsOneWidget);
+
+      await preview();
+      await tester.commitBackSwipeAndSettle();
+      expect(ModalRoute.of(tester.element(surface)), same(route));
+      expect(c.overlay, GalleryOverlay.face);
+      expect(c.faceCrop, same(draft));
+      expect(draft.editing, isFalse);
+      expect(draft.detail.offsetY, edited.offsetY);
+      expect(find.text('更换卡面'), findsOneWidget);
+      await tester.previewBackSwipe(.6);
+      expect(route.animation!.value, closeTo(.4, .001));
+      await tester.commitBackSwipeAndSettle();
+      expect(surface, findsNothing);
+      expect(c.overlay, isNull);
+      expect(c.faceCrop, isNull);
+      expect(c.current.image, isNull);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('canceling the picker keeps the change-face sheet untouched', (
     tester,

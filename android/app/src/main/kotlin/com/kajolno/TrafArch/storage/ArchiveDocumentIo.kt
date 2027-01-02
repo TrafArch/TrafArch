@@ -16,8 +16,10 @@ internal class ArchiveDocumentTooLarge : IOException("文件合计不得大于 3
 internal object ArchiveDocumentIo {
     const val MAX_BYTES = 32 * 1024 * 1024
 
-    fun displayName(query: () -> String?): String =
-        runCatching(query).getOrNull()?.takeIf(String::isNotBlank) ?: "所选文件（系统未提供文件名）"
+    private const val UNKNOWN_NAME = "所选文件（系统未提供文件名）"
+    private val names = DisplayNameQuery("TrafArch-archive-name")
+
+    fun displayName(query: () -> String?): String = names.read(query) ?: UNKNOWN_NAME
 
     fun validateFileName(name: String) = validateName(name, "JSON")
 

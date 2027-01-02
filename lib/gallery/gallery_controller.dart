@@ -114,13 +114,15 @@ class GalleryKnowledgeSelection {
     this.station,
     this.code,
     this.source,
+    Set<String>? expandedLines,
     required this.reveal,
-  });
+  }) : expandedLines = expandedLines ?? <String>{};
   final GalleryKnowledgeCityView city;
   final String? line;
   String? station;
   String? code;
   final String? source;
+  final Set<String> expandedLines;
   final int reveal;
 }
 
@@ -251,7 +253,9 @@ class GalleryController extends ChangeNotifier {
   String mode = '全部方式';
   String knowledgeTab = 'tu';
   bool knowledgeMetadata = false;
-  final Set<String> knowledgeExpanded = {};
+  final _sessionKnowledgeExpanded = <String>{};
+  Set<String> get knowledgeExpanded =>
+      _knowledge?.expandedLines ?? _sessionKnowledgeExpanded;
 
   GalleryKnowledgeSelection? _knowledge;
   int _nextKnowledgeReveal = 0;
@@ -276,9 +280,15 @@ class GalleryController extends ChangeNotifier {
   GalleryFaceCropSession? _faceCrop;
   GalleryFaceCropSession? get faceCrop => _faceCrop;
   set faceCrop(GalleryFaceCropSession? value) {
-    // Selecting a preset supersedes an open picker even without a draft.
     _faceEditRevision++;
     _faceCrop = value;
+  }
+
+  // Even unfinished text supersedes a pending picker. Keep the previous
+  // preview until the user has entered a complete color.
+  void editFaceColor({required bool valid}) {
+    _faceEditRevision++;
+    if (valid) _faceCrop = null;
   }
 
   String? sceneId;
@@ -440,9 +450,11 @@ class GalleryController extends ChangeNotifier {
     // The crop session belongs to the face overlay alone; leaving the overlay
     // by any path cancels the uncommitted edit.
     if (overlay != GalleryOverlay.face && faceCrop != null) faceCrop = null;
+    // A sidebar destination can cover the report without ending its session.
     if (page != GalleryPage.annual &&
         page != GalleryPage.annualRanks &&
-        page != GalleryPage.annualList) {
+        page != GalleryPage.annualList &&
+        !_history.any((entry) => entry.page == GalleryPage.annual)) {
       _clearAnnualLetterSession();
     }
     _syncNavigation();
@@ -519,7 +531,7 @@ class GalleryController extends ChangeNotifier {
     mode = '全部方式';
     knowledgeTab = 'tu';
     knowledgeMetadata = false;
-    knowledgeExpanded.clear();
+    _sessionKnowledgeExpanded.clear();
     _knowledge = null;
     expanded.clear();
     logs.clear();
@@ -706,10 +718,30 @@ class GalleryController extends ChangeNotifier {
     navigate(GalleryPage.detail);
   }
 
+  // 普通重进沿用会话记录。相同体系、城市仍在下层时，从最近一层复制，
+  // 让新搜索的自动展开和手动开合都不影响返回时的页面。
+  Set<String> _cityExpansions(GalleryKnowledgeCityView city) {
+    for (final route in _routes.reversed) {
+      final previous = route.knowledge;
+      if (previous == null ||
+          previous.city.system != city.system ||
+          previous.city.code != city.code) {
+        continue;
+      }
+      if (page == GalleryPage.knowledgeCity &&
+          identical(previous, _knowledge)) {
+        return previous.expandedLines;
+      }
+      return Set.of(previous.expandedLines);
+    }
+    return _sessionKnowledgeExpanded;
+  }
+
   /// 首页城市卡片入口：携带城市标识进入二级城市详情页。
   void openKnowledgeCity(GalleryKnowledgeCityView city) {
     _knowledge = GalleryKnowledgeSelection(
       city,
+      expandedLines: _cityExpansions(city),
       reveal: ++_nextKnowledgeReveal,
     );
     _openKnowledgeCityRoute();
@@ -729,6 +761,7 @@ class GalleryController extends ChangeNotifier {
           : result.station?.name,
       code: result.kind == GalleryKnowledgeKind.code ? result.code : null,
       source: result.source,
+      expandedLines: _cityExpansions(city),
       reveal: ++_nextKnowledgeReveal,
     );
     if (line != null) {

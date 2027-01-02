@@ -10,6 +10,8 @@ import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evi
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 import 'package:transit_card_analyzer/shared/presentation/application_evidence_panel.dart';
 
+import 'support/local_wallet_recovery.dart';
+
 const suxin = '00A404000B535558494E2E4444463031';
 const suzhouPinVerify = '0020000003123456';
 const cika = '00A4040008535A504B5F5A5959';
@@ -56,6 +58,25 @@ List<int> _stats(List<int> clock, {int count = 40}) => List<int>.filled(50, 0)
 List<int> _file(String hex) => [...LocalHex.hexToBytes(hex), ...ok];
 
 void main() {
+  for (final aid in [suxin, tft]) {
+    test('$aid 恢复地方钱包按原始应用号核对，不把展示号当作存档指纹', () async {
+      final scan = await _wallet(
+        aid,
+        (cmd, _) => switch (cmd) {
+          suzhouPinVerify => ok,
+          '00B095001E' => _file(common),
+          '805C000104' || '805C000204' => [0, 0, 0, 56, ...ok],
+          _ => missing,
+        },
+      ).scan();
+      expectLocalWalletRecovery(
+        scan,
+        fingerprint: 'local_card::98765432101122334455',
+        display: aid == suxin ? '0123456789ABCDEF' : null,
+      );
+    });
+  }
+
   for (final aid in [suxin, tft]) {
     test('$aid 空白应用号不能合档，独立展示号、余额和原始数据仍保留', () async {
       final service = CardIdentificationService(KnowledgeBase.empty());

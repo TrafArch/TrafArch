@@ -1,13 +1,19 @@
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:flutter/widgets.dart' show Size, SizedBox, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_record_count.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_import.dart';
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_location.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/data/tu_reader_backup.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_journey_merge.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
@@ -19,6 +25,7 @@ import 'package:transit_card_analyzer/features/transit_analysis/balance_interpre
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_card_presentation.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
@@ -28,7 +35,12 @@ import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart
 
 import 'support/archive_captures.dart';
 import 'support/archive_field_round_trip.dart';
+import 'support/archive_fixtures.dart';
+import 'support/gallery_actions.dart';
+import 'support/gallery_async.dart';
+import 'support/gallery_view.dart';
 import 'support/hex_fixture.dart';
+import 'support/test_app.dart';
 import 'support/test_database.dart';
 
 typedef _Journey = JourneyPresentation<TripCardPresentation<ArchiveRecordKind>>;
@@ -947,6 +959,143 @@ void main() {
     expect(journeys.single.events, hasLength(4));
     expectPreservedCaptures(history, payloads, before);
   });
+
+  CardArchiveDocument readerWallet(List<List<int?>> balances) {
+    final captures = [
+      for (final (i, exits) in balances.indexed)
+        _snapshot(
+          marker: 'reader-$i',
+          trips: [
+            _trip(entry: true),
+            for (final balance in exits) _trip(entry: false, balance: balance),
+          ],
+        ),
+    ];
+    final card = savedCardFixture(sessionDataJson: captures.last);
+    final doc = CardArchiveDocument(
+      card: card,
+      fieldObservationTimes: const {},
+      batches: [
+        for (final (i, payload) in captures.indexed)
+          CardReadBatch(
+            id: 'read-$i',
+            cardId: card.id,
+            cardFingerprint: card.cardFingerprint,
+            readAt: i + 1,
+            parseVersion: 12,
+            payloadJson: payload,
+          ),
+      ],
+    );
+    final reader = TuReaderCard(
+      'reader',
+      '合成交通卡',
+      [
+        {
+          'tu_reader_originals': jsonEncode([
+            {
+              'cardId': 'reader',
+              'selectedAid': _context.applicationId,
+              'sfi': '0x18',
+              'hex': _trip(entry: false).rawHex,
+              'data': {'app_id': 1, 'resolved_date': '20261031'},
+            },
+          ]),
+        },
+      ],
+      {
+        'card': {'card_id': 'reader'},
+        'apps': [
+          {'app_id': 1, 'selected_aid': _context.applicationId},
+        ],
+        'raw': [],
+      },
+    );
+    return TuReaderImport(
+      [reader],
+      [doc],
+    ).plan(null, targets: {'reader': card.id}).documents.single;
+  }
+
+  const missing = <int?>[null];
+  const known = <int?>[9700];
+  const twoSlots = <int?>[null, null];
+  const otherBalance = <int?>[9800];
+  testWidgets('TU 重读补齐余额后，卡包中的行旅录同笔出站只计一次', (tester) async {
+    tester.useGallerySize(const Size(412, 892));
+    final doc = readerWallet([missing, known]);
+    final app = WalletTestApp(CardRepository(testDatabase()));
+    addTearDown(app.dispose);
+    await tester.runAsync(() async {
+      await app.init();
+      await app.cardRepository.importDocuments([doc]);
+    });
+    await tester.mountAndSettle(GalleryApp(liveApp: app));
+    await tester.tapAndSettle(find.byKey(const ValueKey('nav-cards')));
+    final card = find.byKey(ValueKey('wallet-card-${doc.card.id}'));
+    await tester.waitUntil(() => card.evaluate().isNotEmpty, '等待卡包');
+    await tester.tap(card);
+    await tester.waitUntil(
+      () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
+      '等待卡片详情',
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('消费统计'));
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('spending-overview')),
+        matching: find.text('¥3.00'),
+      ),
+      findsWidgets,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (name, balances, ambiguous) in [
+    ('重读补齐余额', [missing, known], false),
+    ('最新读取缺余额', [known, missing], false),
+    ('同批两槽', [twoSlots], true),
+    ('跨批已知余额冲突', [known, otherBalance], true),
+  ]) {
+    for (final minimal in [false, true]) {
+      test('TU 行旅录同笔出站的字段回导保留原始行，$name，仅金额币种=$minimal', () async {
+        final doc = readerWallet(balances);
+        final repo = CardRepository(testDatabase());
+        await repo.importDocuments([doc]);
+        final history = await ArchiveHistory(repo).load(doc.card.id);
+        expect(history.importedRecords.single['tu_reader_amount_fen'], -300);
+        final restored = await reimportSavedArchiveFields(
+          repo,
+          doc.card.id,
+          fields: minimal
+              ? {ArchiveExportField.amount, ArchiveExportField.currency}
+              : ArchiveExportOptions.defaultFields,
+        );
+        final rows = restored.importedRecords;
+        expect(
+          projectGalleryArchiveSpending(restored).total,
+          ambiguous ? 900 : 300,
+        );
+        expect(rows, hasLength(ambiguous ? 4 : 3));
+        expect(countArchiveRecords(history), rows.length);
+        expect(
+          ArchiveRecordCount.fromHistory(history).savedRecordCount,
+          rows.length,
+        );
+        if (!minimal) {
+          final wallet = rows.where((row) => row['source'] == 'TU 0x18');
+          expect(
+            wallet.map((row) => row['amount_raw']),
+            unorderedEquals(['0', '300', '300']),
+          );
+          expect(
+            rows.where((row) => row['source'] == tuReaderLabel),
+            hasLength(ambiguous ? 1 : 0),
+          );
+        }
+      });
+    }
+  }
 
   test('相同0x18原文关联不同捕获的1A原文仍按完整原批次呈现一段行程', () {
     final first = _rail(issuerMarker: 1);

@@ -183,6 +183,18 @@ void populateBusFixture(Database db) {
   row('5840', 'M0.K.a', '24ABCDEF', route: '测试2路', before: 1735675200000);
   row('5840', 'M0.K.a', '24ABCD12', route: 'M12路', before: 1735675200000);
   row('5840', 'M0.K.a', '24ABCD02', route: 'M02路', before: 1735675200000);
+  // The same historical routes in opposite catalog orders.
+  for (final (terminal, route) in [
+    ('24F00001', 'M12路'),
+    ('24F00001', 'M02路'),
+    ('24F00002', 'M02路'),
+    ('24F00002', 'M12路'),
+    ('24F00003', '快2路'),
+    ('24F00003', '快2路'),
+  ]) {
+    row('5840', 'M0.K.a', terminal, route: route, before: 1735675200000);
+  }
+  row('5840', 'M0.K.a', '24F00003', route: 'M02路', before: 1704067200000);
   for (final entry in counts.entries) {
     db.execute('INSERT INTO regions VALUES(?,?,?,?)', [
       entry.key,

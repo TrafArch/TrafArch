@@ -227,6 +227,11 @@ class AnalysisEngine {
       final isBus = annotation != null
           ? isTunionBusCycle(annotation.record)
           : (fallback?.isBus ?? false);
+      // A wallet terminal can also be a bus key. Only constrain the lookup
+      // when the linked process or application actually establishes rail.
+      final railOnly =
+          annotation?.record.isRailTransit == true ||
+          (!isBus && locationFallback?.isBus == false);
       final busLocation = isBus
           ? (annotation != null
                 ? resolveTunionBusLocation(
@@ -250,7 +255,7 @@ class AnalysisEngine {
       // 原 m761o：0x1E / 0x1A 均未命中时，按 0x18 基础终端查本地映射。
       final localTerminalMatch =
           !isBus && (processMatch == null || processMatch.isUnmatched)
-          ? _lookupBasicTerminal(txn, terminalLookupCity)
+          ? _lookupBasicTerminal(txn, terminalLookupCity, railOnly: railOnly)
           : null;
       final tuStationMatch =
           shanghaiLocal?.match ??
@@ -276,7 +281,12 @@ class AnalysisEngine {
       final stationMatch = mirrorTerminal?.match ?? tuStationMatch;
       final terminalEntry = isBus || isIntercity
           ? null
-          : _lookupStationEntry(loc, terminalLookupCity, txn);
+          : _lookupStationEntry(
+              loc,
+              terminalLookupCity,
+              txn,
+              railOnly: railOnly,
+            );
       // Keep the line and station from one lookup. A line-only layout hit
       // must not hide a named stop verified by the complete terminal.
       final stationEntry =
@@ -308,7 +318,11 @@ class AnalysisEngine {
           : ((suppressed
                     ? null
                     : stationEntry?.line ??
-                          _lookupTerminalLineName(loc, terminalLookupCity)) ??
+                          _lookupTerminalLineName(
+                            loc,
+                            terminalLookupCity,
+                            railOnly: railOnly,
+                          )) ??
                 locationFallback?.lineCode ??
                 loc?.lineCode);
       // A line-only reference must not hide the original stop code.
@@ -435,30 +449,40 @@ class AnalysisEngine {
   /// 原 m761o 基础终端映射：仅 0x1E / 0x1A 未命中时调用；未知城市不猜测。
   StationMatch? _lookupBasicTerminal(
     TUnionTransaction transaction,
-    String? cityCode,
-  ) {
+    String? cityCode, {
+    required bool railOnly,
+  }) {
     final service = knowledge.tuLookup;
     if (service == null || cityCode == null || cityCode.isEmpty) return null;
-    return service.resolveBasic(
+    final match = service.resolveBasic(
       city: cityCode,
       terminal: transaction.terminalId,
       time: transaction.time,
       wallClockUsesUtcCarrier: transaction.wallClockUsesUtcCarrier,
     );
+    if (railOnly &&
+        match.confidence == StationMatchConfidence.exact &&
+        match.entry != null &&
+        !StationCodeTable.isRailFallback(match.entry!)) {
+      return null;
+    }
+    return match;
   }
 
   /// 沿用本笔交易的城市，候选编码按线路与站点组合、站点、线路依次查找。
   StationCodeEntry? _lookupStationEntry(
     TerminalLocation? loc,
     String? cityCode,
-    TUnionTransaction transaction,
-  ) {
+    TUnionTransaction transaction, {
+    required bool railOnly,
+  }) {
     if (loc == null) return null;
     if (cityCode == null || cityCode.isEmpty) return null;
     final row = knowledge.stationCodes.lookupLineStation(
       lineCode: loc.lineCode,
       stationCode: loc.stationCode,
       cityCode: cityCode,
+      railOnly: railOnly,
     );
     final lookup = knowledge.tuLookup;
     if (row == null || lookup == null) return row;
@@ -470,9 +494,19 @@ class AnalysisEngine {
     );
   }
 
-  String? _lookupTerminalLineName(TerminalLocation? loc, String? city) {
+  String? _lookupTerminalLineName(
+    TerminalLocation? loc,
+    String? city, {
+    required bool railOnly,
+  }) {
     final line = loc?.lineCode;
     if (line == null || city == null) return null;
+    if (railOnly) {
+      return knowledge.stationCodes.resolveTuRailLineName(
+        cityCode: city,
+        rawLineCode: line,
+      );
+    }
     final match = knowledge.stationCodes.matchTuLineByCardValue(
       rawLineCode: line,
       cityCode: city,

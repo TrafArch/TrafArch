@@ -46,6 +46,22 @@ class ArchiveRecordsDocument {
 
 const archiveEntryTypes = {'进站', '进闸', '上车', '进场'};
 const archiveFacilityDebitType = '一票制设施 · 消费';
+const _storedEpochBasis = 'stored_epoch_unverified';
+const _applicationDayBasis = '卡内日期，进出时间戳仅作核对';
+const _applicationExitBasis = '出站按卡内时间，进站时间戳仅作核对';
+
+bool _applicationFareLabel(Object? source, Object? type) =>
+    (source == 'TU 0x1A' || source == null) &&
+    (type == '轨道进出站' ||
+        type == '公交上下车' ||
+        (type == archiveFacilityDebitType && source == 'TU 0x1A') ||
+        (type == null && source != null));
+
+/// Only a confirmed standalone 1A fare requires its own debit date. An
+/// independent boarding event may still use the original entry clock.
+bool archiveFieldDebitUsesExitDate(Map<String, dynamic> row) =>
+    _applicationFareLabel(row['source'], row['record_type']) &&
+    archiveFieldDebit(row) != null;
 
 /// A field export's signed amount retains its meaning when source and type
 /// columns are omitted. Explicit process, balance and count evidence still
@@ -59,11 +75,7 @@ const archiveFacilityDebitType = '一票制设施 · 消费';
   final source = row['source'];
   final type = row['record_type'];
   final applicationFare =
-      (source == 'TU 0x1A' || source == null) &&
-      (type == '轨道进出站' ||
-          type == '公交上下车' ||
-          (type == archiveFacilityDebitType && source == 'TU 0x1A') ||
-          (type == null && source != null)) &&
+      _applicationFareLabel(source, type) &&
       // A field export can omit either clock. If the exit column was
       // selected, only an actual, consistent exit supports a completed fare.
       (!row.containsKey('exit_time') ||
@@ -162,22 +174,33 @@ String encodeArchiveRecords(
   // from a confirmed card clock. Treat it as an omitted column, not a missing
   // exit in an otherwise verified fare.
   final omitBasis = !fields.contains(ArchiveExportField.timeBasis);
-  const clocks = {
-    ArchiveExportField.time,
-    ArchiveExportField.entryTime,
-    ArchiveExportField.exitTime,
-  };
+  final omitTime = !fields.contains(ArchiveExportField.time);
+  final omitExit = !fields.contains(ArchiveExportField.exitTime);
+  bool verificationOnly(ArchiveExportField field, Object? basis) =>
+      switch (field) {
+        ArchiveExportField.time => basis == _storedEpochBasis,
+        ArchiveExportField.entryTime when basis == _applicationExitBasis =>
+          true,
+        ArchiveExportField.entryTime || ArchiveExportField.exitTime =>
+          basis == _storedEpochBasis || basis == _applicationDayBasis,
+        _ => false,
+      };
   final selected = [
     for (final record in records)
       {
         for (final field in ordered)
           if (record.containsKey(field.key) &&
-              !(omitBasis &&
-                  record['time_basis'] == 'stored_epoch_unverified' &&
-                  clocks.contains(field)))
-            field.key: field == ArchiveExportField.amount
-                ? _selectedAmount(record, fields)
-                : record[field.key],
+              !(omitBasis && verificationOnly(field, record['time_basis'])))
+            field.key: switch (field) {
+              ArchiveExportField.amount => _selectedAmount(record, fields),
+              // The remaining 1A timestamps prove ordering only.
+              ArchiveExportField.timeBasis => switch (record['time_basis']) {
+                _applicationDayBasis when omitTime => _storedEpochBasis,
+                _applicationExitBasis when omitExit => _storedEpochBasis,
+                final basis => basis,
+              },
+              _ => record[field.key],
+            },
       },
   ];
   // A second export can remove the only reason a legacy amount was excluded
@@ -301,9 +324,10 @@ List<Map<String, dynamic>> _projectArchiveRecords(
   for (final history in histories) {
     final card = history.card;
     if (card == null) continue;
+    final hasImports = history.importedRecords.isNotEmpty;
     final wallets = <(TuReaderWalletKey, String?, Map<String, dynamic>)>[];
     void witness(String aid, int sfi, Object? raw, Map<String, dynamic> row) {
-      if (history.importedRecords.isEmpty) return;
+      if (!hasImports) return;
       final hex = tuReaderHex(raw);
       if (hex != null) {
         wallets.add(((aid, sfi, hex), tuReaderDay(row['time']), row));
@@ -325,7 +349,6 @@ List<Map<String, dynamic>> _projectArchiveRecords(
     for (final record in history.records) {
       if (record.kind == ArchiveRecordKind.transaction) {
         for (final transaction in transactions[record]!) {
-          witness('A000000632010105', 0x18, record.fields['rawHex'], transaction.row);
           result.add(transaction.row);
         }
         continue;
@@ -352,7 +375,13 @@ List<Map<String, dynamic>> _projectArchiveRecords(
               )) {
             if (recipients == null &&
                 key != null &&
-                links.consumeRepeatedCycleFare(record, key, batches, row)) {
+                links.consumeRepeatedFare(
+                  record,
+                  key,
+                  batches,
+                  row,
+                  cycle: process,
+                )) {
               // A later read can retain the same cycle after the wallet
               // entry rolls out. Keep its fields, but never sign it twice.
               for (final source in slot) {
@@ -383,69 +412,92 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         }
         continue;
       }
-      final original = _tuRow(card, record);
-      final sides = <String>[
-        for (final side in ['entry', 'exit'])
-          if (original['${side}_time'] != null &&
-              record.fields['${side}Time'] is int)
-            side,
-      ];
-      final remaining = sides.toSet();
-      for (final side in sides) {
-        final key = tunionDisplayKey(
-          '1A-${record.kind == ArchiveRecordKind.rail ? 'rail' : 'bus'}-${side == 'entry'}',
-          DateTime.fromMillisecondsSinceEpoch(
-            record.fields['${side}Time'] as int,
-            isUtc: true,
-          ),
-          _text(record.fields['${side}TerminalId']),
-          _text(record.fields['rawHex']),
-        );
-        // A display link alone does not resolve conflicting monetary evidence.
-        final recipients = links.consume(
-          record,
-          key,
-          exitFare: side == 'exit' && original['amount_raw'] != null
-              ? original
-              : null,
-        );
-        if (recipients == null) {
-          if (side == 'exit' &&
-              links.coversRepeatedExit(record, key, original)) {
-            // A partial reread keeps its independent display evidence. The same
-            // charge already has a wallet row in the original linked capture.
-            for (final source in record.sources) {
-              paid[(source.batchId, source.path)] =
-                  original['amount'] as String;
+      for (final (ordinal, slot) in _slots(record.sources).indexed) {
+        final batches = [for (final source in slot) source.batchId];
+        final original = _tuRow(card, record);
+        final sides = <String>[
+          for (final side in ['entry', 'exit'])
+            if (original['${side}_time'] != null &&
+                record.fields['${side}Time'] is int)
+              side,
+        ];
+        final remaining = sides.toSet();
+        for (final side in sides) {
+          final key = tunionDisplayKey(
+            '1A-${record.kind == ArchiveRecordKind.rail ? 'rail' : 'bus'}-${side == 'entry'}',
+            DateTime.fromMillisecondsSinceEpoch(
+              record.fields['${side}Time'] as int,
+              isUtc: true,
+            ),
+            _text(record.fields['${side}TerminalId']),
+            _text(record.fields['rawHex']),
+          );
+          // A display link alone does not resolve conflicting monetary evidence.
+          final recipients = links.consume(
+            record,
+            key,
+            slotBatches: batches,
+            exitFare: side == 'exit' && original['amount_raw'] != null
+                ? original
+                : null,
+          );
+          if (recipients == null) {
+            if (side == 'exit' &&
+                links.consumeRepeatedFare(
+                  record,
+                  key,
+                  batches,
+                  original,
+                  ordinal: ordinal,
+                )) {
+              // A partial reread keeps its independent display evidence. The same
+              // charge already has a wallet row in the original linked capture.
+              for (final source in slot) {
+                paid[(source.batchId, source.path)] =
+                    original['amount'] as String;
+              }
+              original['amount'] = null;
             }
-            original['amount'] = null;
+            continue;
           }
-          continue;
+          remaining.remove(side);
+          for (final recipient in recipients) {
+            recipient.addSource('0x1A');
+            _copyMissing(recipient.row, original, _sideColumns(side));
+          }
         }
-        remaining.remove(side);
-        for (final recipient in recipients) {
-          recipient.addSource('0x1A');
-          _copyMissing(recipient.row, original, _sideColumns(side));
+        if (sides.isNotEmpty && remaining.isEmpty) continue;
+        for (final side in sides.where((side) => !remaining.contains(side))) {
+          for (final key in _sideColumns(side)) {
+            original[key] = null;
+          }
         }
-      }
-      if (sides.isNotEmpty && remaining.isEmpty) continue;
-      for (final side in sides.where((side) => !remaining.contains(side))) {
-        for (final key in _sideColumns(side)) {
-          original[key] = null;
+        if (sides.length == 2 && remaining.length == 1) {
+          // A linked side no longer determines the other side's calendar.
+          final key = '${remaining.single}Time';
+          final clock = _time(record.fields, key, record.context);
+          original['time_basis'] = clock?.basis ?? 'unknown';
         }
-      }
-      if (sides.contains('exit') && !remaining.contains('exit')) {
-        // The linked exit already belongs to a transaction row. Its completed
-        // fare must not also appear on the remaining independent entry event.
-        original['amount'] = null;
-        original['amount_raw'] = null;
-      }
-      if (original['amount'] != null) {
-        for (final source in record.sources) {
-          applicationRows[(source.batchId, source.path)] = original;
+        if (sides.contains('exit') && !remaining.contains('exit')) {
+          // The linked exit already belongs to a transaction row. Its completed
+          // fare must not also appear on the remaining independent entry event.
+          original['amount'] = null;
+          original['amount_raw'] = null;
         }
+        if (original['amount'] != null) {
+          // Keep the day separate from both endpoint timestamps. Only those
+          // timestamps can establish the exit and its order relative to entry.
+          final day = archiveDayWithInvalidClock(record.fields, 'exitTime');
+          if (day != null) {
+            original['time'] = day;
+            original['time_basis'] = _applicationDayBasis;
+          }
+          for (final source in slot) {
+            applicationRows[(source.batchId, source.path)] = original;
+          }
+        }
+        result.add(original);
       }
-      result.add(original);
     }
     if (applicationRows.isNotEmpty || cycleRows.isNotEmpty) {
       for (final rows in transactions.values) {
@@ -491,22 +543,36 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         }
       }
     }
-    // Keep both sets of exported fields when a reread fills in missing
-    // details. Only the preferred observation carries the signed amount.
-    // Delay this until saved 1A/1E links have used the original amounts.
-    if (reconcileFares &&
-        history.batches.length > 1 &&
-        _mayRepeatWalletTransaction(transactions.keys)) {
-      final repeats = {
-        for (final journey in projection.journeys)
-          ...projection.repeatedTransactionSources(journey),
-      };
-      if (repeats.isNotEmpty) {
-        for (final MapEntry(key: record, value: rows) in transactions.entries) {
-          final count = record.occurrenceCount(excluding: repeats);
-          for (final transaction in rows.skip(count)) {
-            transaction.row['amount'] = null;
+    // A reread can fill in a balance without adding a wallet operation.
+    // Keep each field row, but use the same occurrences for signing and
+    // TU-Reader matching, including when only counting the exported rows.
+    // Wait until the saved 1A/1E links have used the original amounts.
+    final repeats =
+        (reconcileFares || hasImports) &&
+            history.batches.length > 1 &&
+            _mayRepeatWalletTransaction(transactions.keys)
+        ? {
+            for (final journey in projection.journeys)
+              ...projection.repeatedTransactionSources(journey),
           }
+        : const <(String, String)>{};
+    if (hasImports || repeats.isNotEmpty) {
+      for (final MapEntry(key: record, value: rows) in transactions.entries) {
+        final count = repeats.isEmpty
+            ? rows.length
+            : record.occurrenceCount(excluding: repeats);
+        if (hasImports) {
+          for (final transaction in rows.take(count)) {
+            witness(
+              'A000000632010105',
+              0x18,
+              record.fields['rawHex'],
+              transaction.row,
+            );
+          }
+        }
+        for (final transaction in rows.skip(count)) {
+          transaction.row['amount'] = null;
         }
       }
     }
@@ -516,6 +582,10 @@ List<Map<String, dynamic>> _projectArchiveRecords(
       history: history,
       cityUnion: cu,
     ).mirrored.toSet();
+    late final repeatedCu = cu.repeatedDebits(
+      history.batches,
+      mirrored: mirrors,
+    );
     for (final view in cu.transactions) {
       final record = view.record;
       final location = view.location.value;
@@ -525,6 +595,10 @@ List<Map<String, dynamic>> _projectArchiveRecords(
       final cny = cnyTransactions.contains(view);
       final amount = view.interpretedAmountFen;
       final mirrored = mirrors.contains(view);
+      // TU-Reader pairing changes row membership even on the count-only
+      // path. Count a debit's wallet slot once across location updates.
+      final repeated =
+          (reconcileFares || hasImports) && repeatedCu.contains(view);
       final row = {
         ..._base(card),
         'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
@@ -543,6 +617,7 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         'line_code': location?.lineCode,
         'amount':
             !mirrored &&
+                !repeated &&
                 cny &&
                 amount != null &&
                 view.qingdaoMetro?.isEntry != true
@@ -554,7 +629,9 @@ List<Map<String, dynamic>> _projectArchiveRecords(
         'city': view.regionCode,
         'terminal': record.terminalHex,
       };
-      witness('A00000000386980701', record.sfi, record.rawHex, row);
+      if (!repeated) {
+        witness('A00000000386980701', record.sfi, record.rawHex, row);
+      }
       result.add(row);
     }
     for (final record in history.localCardRecords) {
@@ -863,7 +940,13 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
         ? 'TU 0x1E'
         : 'TU 0x1A',
     'time': time?.text,
-    'time_basis': bases.singleOrNull ?? 'unknown',
+    // A 1A debit belongs to its exit. Keep a legacy endpoint for checking
+    // the order, but never take the entry's calendar as the debit date.
+    'time_basis': switch ((entryTime?.basis, exitTime?.basis)) {
+      (_, _storedEpochBasis) when application => _storedEpochBasis,
+      (_storedEpochBasis, String()) when application => _applicationExitBasis,
+      _ => bases.singleOrNull ?? 'unknown',
+    },
     if (!isRecharge) ...{
       'entry_time': entryTime?.text,
       'exit_time': exitTime?.text,
@@ -1035,12 +1118,16 @@ CapturedArchiveTime? _time(
     epoch,
   );
   if (clock != null) return clock;
+  if (key == 'time') {
+    final day = archiveDayWithInvalidClock(fields, key);
+    if (day != null) return (text: day, basis: '卡内日期，时刻未知');
+  }
   final stored = _storedEpoch(epoch);
   if (stored == null) return null;
   final utc = DateTime.fromMillisecondsSinceEpoch(stored, isUtc: true);
   final offset = context.timeZoneOffsetMinutes;
   if (offset == null) {
-    return (text: utc.toIso8601String(), basis: 'stored_epoch_unverified');
+    return (text: utc.toIso8601String(), basis: _storedEpochBasis);
   }
   if (offset < -1440 || offset > 1440) return null;
   final shifted = stored + offset * 60000;
@@ -1198,11 +1285,7 @@ class _SavedLinks {
         final batch = source.batchId;
         final applicationKey = fields['displayApplicationKey'];
         if (!isRecharge && applicationKey is String) {
-          _uniqueApplicationLinks.update(
-            (batch, applicationKey),
-            (_) => null,
-            ifAbsent: () => transaction,
-          );
+          (_applicationLinks[(batch, applicationKey)] ??= []).add(transaction);
         }
         for (final key in keys) {
           final queue = _byBatch[batch] ??= {};
@@ -1212,18 +1295,26 @@ class _SavedLinks {
     }
   }
   final _byBatch = <String, Map<(String, bool), List<_TransactionRow>>>{};
-  // Null marks an ambiguous key. This index retains the captured links after
-  // the separate display queues have consumed their matching observations.
-  final _uniqueApplicationLinks = <(String, String), _TransactionRow?>{};
+  // Retain the complete claim set even after display queues consume a slot.
+  final _applicationLinks = <(String, String), List<_TransactionRow>>{};
+  final _verifiedExits = <(ArchiveHistoryRecord, String)>{};
 
-  bool consumeRepeatedCycleFare(
+  bool consumeRepeatedFare(
     ArchiveHistoryRecord record,
     String key,
     List<String> batches,
-    Map<String, dynamic> cycle,
-  ) {
-    final amount = cycle['amount'];
-    final epoch = record.fields['time'];
+    Map<String, dynamic> fare, {
+    int ordinal = 0,
+    TUnionTripRecord? cycle,
+  }) {
+    final application = record.kind != ArchiveRecordKind.process;
+    if (application &&
+        (record.context.applicationId?.isNotEmpty != true ||
+            _text(record.fields['rawHex']) == null)) {
+      return false;
+    }
+    final amount = fare['amount'];
+    final epoch = record.fields[application ? 'exitTime' : 'time'];
     if (batches.length < 2 ||
         epoch is! int ||
         amount is! String ||
@@ -1232,22 +1323,57 @@ class _SavedLinks {
     }
     // Only a link saved within one of this slot's own batches can witness
     // payment. Do not assign a shared terminal or a conflicting wallet.
+    bool matches(_TransactionRow wallet) =>
+        wallet.record.fields['isEntry'] != true &&
+        wallet.record.context.systemId == record.context.systemId &&
+        wallet.record.context.applicationId == record.context.applicationId &&
+        wallet.matchesFare(epoch, fare) &&
+        (cycle == null ||
+            canRepresentArchivedCycleDebit(cycle, wallet.record, record));
     final queues = <List<_TransactionRow>>[];
-    final candidates = <_TransactionRow>{};
     for (final batch in batches) {
       final queue = _byBatch[batch]?[(key, false)];
       if (queue == null || queue.isEmpty) continue;
-      if (queue.length != 1) return false;
+      if (application) {
+        final claims = _applicationLinks[(batch, key)];
+        if (claims == null ||
+            claims.length != queue.length + ordinal ||
+            queue.last.record.fields['displayApplicationKey'] != key) {
+          return false;
+        }
+        if (claims.length > 1 && !_verifiedExits.contains((record, batch))) {
+          // Equal exits are interchangeable only if the whole original batch
+          // is covered by distinct, consistent wallet debits.
+          final slots = record.sources.where((s) => s.batchId == batch);
+          if (slots.length != claims.length) return false;
+          final sequences = <int>{};
+          for (final claim in claims) {
+            final sequence = claim.record.fields['sequence'];
+            if (sequence is! int ||
+                sequence < 0 ||
+                sequence > 0xffff ||
+                !sequences.add(sequence) ||
+                !matches(claim) ||
+                archiveFieldDebit(claim.row) == null) {
+              return false;
+            }
+          }
+          _verifiedExits.add((record, batch));
+        }
+      } else if (queue.length != 1) {
+        return false;
+      }
+      // Multiple captures must point to the same wallet observations.
+      if (queues.isNotEmpty &&
+          (queue.length != queues.first.length ||
+              queue.indexed.any((e) => e.$2 != queues.first[e.$1]))) {
+        return false;
+      }
       queues.add(queue);
-      candidates.add(queue.single);
     }
-    final wallet = candidates.singleOrNull;
-    if (wallet == null ||
+    if (queues.isEmpty ||
         queues.length == batches.length ||
-        wallet.record.fields['isEntry'] == true ||
-        wallet.record.context.systemId != record.context.systemId ||
-        wallet.record.context.applicationId != record.context.applicationId ||
-        !wallet.matchesFare(epoch, cycle)) {
+        !matches(queues.first.last)) {
       return false;
     }
     for (final queue in queues) {
@@ -1256,66 +1382,22 @@ class _SavedLinks {
     return true;
   }
 
-  bool coversRepeatedExit(
-    ArchiveHistoryRecord record,
-    String key,
-    Map<String, dynamic> application,
-  ) {
-    final amount = application['amount'];
-    if (amount is! String ||
-        !amount.startsWith('-') ||
-        record.context.applicationId?.isNotEmpty != true ||
-        _text(record.fields['rawHex']) == null ||
-        record.sources.length < 2) {
-      return false;
-    }
-    final batches = <String>{};
-    final candidates = <_TransactionRow>{};
-    var partialRead = false;
-    for (final source in record.sources) {
-      // An aggregate with repeated slots in a single capture cannot identify
-      // which physical occurrence is covered by this transaction.
-      if (!batches.add(source.batchId)) return false;
-      final link = (source.batchId, key);
-      if (!_uniqueApplicationLinks.containsKey(link)) {
-        partialRead = true;
-        continue;
-      }
-      final row = _uniqueApplicationLinks[link];
-      if (row == null) return false;
-      candidates.add(row);
-    }
-    final wallet = candidates.singleOrNull;
-    return partialRead &&
-        wallet != null &&
-        wallet.matchesFare(record.fields['exitTime'] as int, application) &&
-        wallet.record.fields['isEntry'] != true &&
-        wallet.record.context.systemId == record.context.systemId &&
-        wallet.record.context.applicationId == record.context.applicationId;
-  }
-
   Set<_TransactionRow>? consume(
     ArchiveHistoryRecord record,
     String key, {
-    List<String>? slotBatches,
+    required List<String> slotBatches,
     TUnionTripRecord? cycle,
     Map<String, dynamic>? exitFare,
   }) {
     final link = (key, record.isTunionRecharge);
-    final batches =
-        slotBatches ?? record.sources.map((source) => source.batchId).toSet();
-    if (batches.isEmpty) return null;
+    if (slotBatches.isEmpty) return null;
     final matches = <(List<_TransactionRow>, int)>[];
-    for (final batch in batches) {
+    for (final batch in slotBatches) {
       final queue = _byBatch[batch]?[link];
       if (queue == null || queue.isEmpty) return null;
       final index = queue.indexWhere((row) {
         if (cycle != null &&
-            !canRepresentCycleDebit(
-              cycle,
-              archiveTransactionCivilTime(row.record),
-              archiveTransactionCivilTime(record),
-            )) {
+            !canRepresentArchivedCycleDebit(cycle, row.record, record)) {
           return false;
         }
         return exitFare == null ||

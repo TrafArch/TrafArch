@@ -28,13 +28,17 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     autoZoom: true,
   );
   MobileScannerController _controller = _newController();
+  final _cameraMessages = GlobalKey<ScaffoldMessengerState>();
+  bool _torchFailureVisible = false;
 
   /// 防止 onDetect 连续多帧回调重复触发返回。
   bool _handled = false;
-  bool _cameraWanted = true;
+  ModalRoute<dynamic>? _route;
+  bool _cameraWanted = false;
   int _cameraRequest = 0;
   int? _startedRequest;
   bool _finishing = false;
+  bool _returnPending = false;
   bool _stopFailed = false;
   bool _permissionDenied = false;
   bool _frameFailed = false;
@@ -46,15 +50,27 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final state = WidgetsBinding.instance.lifecycleState;
-    _cameraWanted = state == null || state == AppLifecycleState.resumed;
-    if (_cameraWanted) _syncCamera();
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _cameraWanted = state == AppLifecycleState.resumed;
-    _syncCamera();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+    _updateVisibility(WidgetsBinding.instance.lifecycleState);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      _updateVisibility(state);
+
+  void _updateVisibility(AppLifecycleState? state) {
+    final wanted =
+        _route?.isCurrent != false &&
+        (state == null || state == AppLifecycleState.resumed);
+    if (wanted == _cameraWanted) return;
+    _cameraWanted = wanted;
+    if (!wanted) _cameraMessages.currentState?.removeCurrentSnackBar();
+    if (!_handled) _syncCamera();
   }
 
   void _retryCamera() {
@@ -173,15 +189,44 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleTorch() async {
-    if (_handled || !_cameraWanted || !_controller.value.isRunning) return;
+    if (!_acceptingFrames || !_controller.value.isRunning) return;
+    final request = _cameraRequest;
     try {
       await _controller.toggleTorch();
     } on Exception {
-      if (mounted && _cameraWanted && !_handled) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('无法切换闪光灯，请重试')));
+      if (request != _cameraRequest ||
+          !_acceptingFrames ||
+          _torchFailureVisible) {
+        return;
       }
+      final messenger = _cameraMessages.currentState;
+      if (messenger == null) return;
+      final message = messenger.showSnackBar(
+        const SnackBar(content: Text('无法切换闪光灯，请重试')),
+      );
+      _torchFailureVisible = true;
+      await message.closed;
+      _torchFailureVisible = false;
     }
+  }
+
+  Widget _torchButton(MobileScannerState state) {
+    // A toggle requests a change. Only the camera reports the resulting state.
+    final torch = !_handled && _cameraWanted && state.isRunning
+        ? state.torchState
+        : TorchState.unavailable;
+    final (icon, on, value) = switch (torch) {
+      TorchState.off => (Icons.flashlight_off_outlined, false, null),
+      TorchState.on => (Icons.flashlight_on_outlined, true, null),
+      TorchState.auto => (Icons.flash_auto_outlined, null, '自动'),
+      TorchState.unavailable => (Icons.no_flash_outlined, null, '不可用'),
+    };
+    return IconButton(
+      tooltip: '闪光灯',
+      onPressed: torch == TorchState.unavailable ? null : _toggleTorch,
+      disabledColor: Colors.white54,
+      icon: Semantics(toggled: on, value: value, child: Icon(icon)),
+    );
   }
 
   // Native detections and failures can both arrive after losing focus.
@@ -189,6 +234,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
       mounted &&
       !_handled &&
       _cameraWanted &&
+      _route?.isCurrent != false &&
       _startedRequest == _cameraRequest;
 
   void _onDetectError(Object error, StackTrace stackTrace) {
@@ -209,6 +255,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
 
   Future<void> _finish(List<int>? payload) async {
     if (_finishing || !mounted) return;
+    _cameraMessages.currentState?.removeCurrentSnackBar();
     setState(() {
       _finishing = true;
       _handled = true;
@@ -218,7 +265,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     try {
       await _cameraWork;
       await _stopCamera();
-      if (mounted) Navigator.of(context).pop<List<int>>(payload);
+      _returnResult();
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -229,10 +276,27 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     }
   }
 
+  // A window-level action can push a dialog while native stop is in flight.
+  // Only the scanner may receive the payload, after that dialog has closed.
+  void _returnResult() {
+    if (!mounted) return;
+    if (_route?.isCurrent == false) {
+      setState(() => _returnPending = true);
+      return;
+    }
+    _returnPending = false;
+    Navigator.of(context).pop<List<int>>(_pendingPayload);
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_returnPending && _route?.isCurrent == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_returnPending) _returnResult();
+      });
+    }
     final bars = gallerySystemBars(Colors.black);
-    return AnnotatedRegion<SystemUiOverlayStyle>(
+    final page = AnnotatedRegion<SystemUiOverlayStyle>(
       value: bars,
       child: PopScope<List<int>>(
         canPop: false,
@@ -253,17 +317,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
               actions: [
                 ValueListenableBuilder<MobileScannerState>(
                   valueListenable: _controller,
-                  builder: (context, state, _) => IconButton(
-                    tooltip: '闪光灯',
-                    onPressed:
-                        !_handled &&
-                            _cameraWanted &&
-                            state.isRunning &&
-                            state.torchState != TorchState.unavailable
-                        ? _toggleTorch
-                        : null,
-                    icon: const Icon(Icons.flashlight_on_outlined),
-                  ),
+                  builder: (context, state, _) => _torchButton(state),
                 ),
               ],
             ),
@@ -333,7 +387,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                           : _retryCamera,
                     ),
                   ),
-                if (_finishing)
+                if (_finishing && !_returnPending)
                   const Center(
                     child: CircularProgressIndicator(semanticsLabel: '正在关闭相机'),
                   ),
@@ -343,6 +397,8 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
         ),
       ),
     );
+    // Camera feedback must not join the previous route's snack bar queue.
+    return ScaffoldMessenger(key: _cameraMessages, child: page);
   }
 }
 
@@ -458,7 +514,11 @@ class _ScanErrorView extends StatelessWidget {
                   style: const TextStyle(color: Colors.white70, fontSize: 12),
                 ),
                 const SizedBox(height: 8),
-                TextButton(onPressed: onRetry, child: const Text('重试相机')),
+                TextButton(
+                  style: TextButton.styleFrom(foregroundColor: Colors.white),
+                  onPressed: onRetry,
+                  child: const Text('重试相机'),
+                ),
                 const Text(
                   '也可返回扫码页，点击「从相册导入」选择二维码图片。',
                   textAlign: TextAlign.center,

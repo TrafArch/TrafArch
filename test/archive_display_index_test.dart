@@ -6,10 +6,18 @@ import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
+import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/archive_display_index.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
+
+import 'support/archive_fixtures.dart';
 
 CardArchiveDocument _document(String name) => CardArchiveDocument(
   card: SavedCard(
@@ -131,6 +139,229 @@ void main() {
     await repo.deleteCard('stored');
     expect(await index.publish(input.key, _data), isFalse);
     expect(await index.pending(), isEmpty);
+  });
+
+  test('重复打开已核实的旧详情无需重扫正文，同修订换格式和改档均须重验', () async {
+    await repo.importDocuments([
+      _document('甲').copyWith(
+        importedRecords: const [
+          {
+            'entry_time': '2026-11-30T23:50:00',
+            'amount': '-3.00',
+            'currency': 'CNY',
+            'source': 'TU 0x1A',
+          },
+        ],
+      ),
+    ]);
+    final input = await source();
+    await index.publish(input.key, _data);
+    await db.customStatement('UPDATE archive_display_index SET format=19');
+    await db.close();
+    final log = <String>[];
+    final previous = driftRuntimeOptions.debugPrint;
+    driftRuntimeOptions.debugPrint = log.add;
+    try {
+      db = AppDatabase(NativeDatabase(file, logStatements: true));
+      repo = CardRepository(db);
+      expect((await repo.displayIndex.read('stored'))?.key, input.key);
+      log.clear();
+      expect((await repo.displayIndex.read('stored'))?.key, input.key);
+      expect(log.where((s) => s.contains('payload_json')), isEmpty);
+      await db.customStatement(
+        "INSERT INTO archive_identity_keys VALUES('import','other:identity','new')",
+      );
+      expect(await repo.displayIndex.read('stored'), isNull);
+      await db.customStatement(
+        "DELETE FROM archive_identity_keys WHERE kind='import'",
+      );
+      expect((await repo.displayIndex.read('stored'))?.key, input.key);
+      await db.customStatement('UPDATE archive_display_index SET format=18');
+      expect(await repo.displayIndex.read('stored'), isNull);
+      await db.customStatement('UPDATE archive_display_index SET format=19');
+      expect((await repo.displayIndex.read('stored'))?.key, input.key);
+      await repo.renameCard('stored', '乙');
+      expect(await repo.displayIndex.read('stored'), isNull);
+      final next = (await repo.displayIndex.pending()).single;
+      expect(next.revision, isNot(input.key.revision));
+      await repo.displayIndex.publish(next, _data);
+      await db.customStatement('UPDATE archive_display_index SET format=19');
+      log.clear();
+      expect((await repo.displayIndex.read('stored'))?.key, next);
+      expect(log.where((s) => s.contains('payload_json')), isNotEmpty);
+    } finally {
+      driftRuntimeOptions.debugPrint = previous;
+    }
+  });
+
+  Future<void> expectReplayedAfterUpgrade(String snapshot, int version) async {
+    final doc = _document('甲');
+    await repo.importDocuments([
+      doc.copyWith(
+        batches: [
+          CardReadBatch(
+            id: 'ride',
+            cardId: doc.card.id,
+            cardFingerprint: doc.card.cardFingerprint,
+            readAt: 1,
+            parseVersion: 1,
+            payloadJson: snapshot,
+          ),
+        ],
+      ),
+    ]);
+    final input = await source();
+    await index.publish(input.key, _data);
+    await db.customStatement('UPDATE archive_display_index SET format=?', [
+      version,
+    ]);
+    await db.close();
+    connect();
+    expect(await index.header('stored'), 'preview');
+    expect(await index.read('stored'), isNull);
+    expect(await index.pending(), [input.key]);
+    final report = (await index.forReport()).single;
+    expect(report.body, isNull);
+    expect(report.document!.decode().batches.single.payloadJson, snapshot);
+    expect(await index.publish(input.key, _data), isTrue);
+    expect(await index.pending(), isEmpty);
+    expect((await index.read('stored'))!.body, [1, 2, 3]);
+  }
+
+  test('途中充值合并升级后立即重算旧票据和年度统计，保留卡面与原始交易', () async {
+    final snapshot = CardSessionSnapshot(
+      trips: [
+        for (final (sequence, minute, type, amount) in [
+          (11, 38, '消费', 540),
+          (3, 18, '充值', 5000),
+          (10, 0, '消费', 0),
+        ])
+          TransitTrip(
+            time: DateTime.utc(2026, 10, 27, 8, minute),
+            amountFen: amount,
+            overdraftLimitFen: 0,
+            isConsume: type == '消费',
+            typeName: type,
+            sequence: sequence,
+            terminalId: '000001',
+            appTypeName: '城市轨道交通',
+            isEntry: sequence == 10,
+            rideStatusName: sequence == 10
+                ? '进站'
+                : sequence == 11
+                ? '出站'
+                : null,
+          ),
+      ],
+    ).encode();
+    await expectReplayedAfterUpgrade(snapshot, 9);
+  });
+
+  test('升级期间含 CU 流水的旧详情先核对镜像，卡面仍可直接使用', () async {
+    final snapshot = CardSessionSnapshot(
+      extensions: {
+        'cuProjection': captureCuProjection([
+          capturedCuConsumption(
+            sfi: 0x18,
+            recordNumber: 1,
+            carrier: 2,
+            location: ReferenceMatch(ReferenceMatchStatus.unknown, const []),
+          ),
+        ]),
+      },
+    ).encode();
+    await expectReplayedAfterUpgrade(snapshot, 13);
+    await expectReplayedAfterUpgrade(snapshot, 15);
+    await expectReplayedAfterUpgrade(snapshot, 19);
+  });
+
+  test('只有 TU 过程记录的兼容详情不重载原档，存在钱包关联时须先核对扣款日', () async {
+    final cycle = TUnionTripRecord(
+      typeCode: 6,
+      terminalId: '0000300089000340',
+      appTypeCode: 2,
+      lineStationCode: '00010002000300',
+      amountFen: 200,
+      balanceFen: 9000,
+      time: DateTime(2026, 10, 1),
+    );
+    String capture([TransitTrip? wallet]) =>
+        CardSessionSnapshot(processTrips: [cycle], trips: [?wallet]).encode();
+    final doc = _document('甲');
+    await repo.importDocuments([
+      doc.copyWith(
+        batches: [
+          CardReadBatch(
+            id: 'solo',
+            cardId: doc.card.id,
+            cardFingerprint: doc.card.cardFingerprint,
+            readAt: 1,
+            parseVersion: 1,
+            payloadJson: capture(),
+          ),
+        ],
+      ),
+    ]);
+    final input = await source();
+    await index.publish(input.key, _data);
+    await db.customStatement('UPDATE archive_display_index SET format=17');
+    expect((await index.read('stored'))?.key, input.key);
+    expect(await index.pending(), [input.key]);
+
+    for (final byKey in [true, false]) {
+      await repo.deleteCard('stored');
+      final wallet = TransitTrip(
+        time: DateTime(2026, 10, 2),
+        sequence: 2,
+        amountFen: 300,
+        overdraftLimitFen: 0,
+        isConsume: true,
+        typeName: '消费',
+        terminalId: '300089000340',
+        displayProcessKey: byKey ? cycleDisplayKey(cycle) : null,
+        matchedProcessTrip: byKey ? null : cycle,
+      );
+      await expectReplayedAfterUpgrade(capture(wallet), 17);
+    }
+  });
+
+  test('旧版岭南通双钱包详情重新核对短读身份', () async {
+    final snapshot = CardSessionSnapshot(
+      extensions: const {
+        'lingnanTong': {
+          'cardNumber': '',
+          'observations': {
+            'lnt.appyConfirmed': true,
+            'lnt.ticlConfirmed': true,
+          },
+        },
+      },
+    ).encode();
+    await expectReplayedAfterUpgrade(snapshot, 14);
+    await expectReplayedAfterUpgrade(snapshot, 16);
+  });
+
+  test('裁剪出站列的字段档案升级后立即重算日期，保留进站原文', () async {
+    const row = {
+      'entry_time': '2026-11-30T23:50:00',
+      'amount': '-3.00',
+      'currency': 'CNY',
+      'source': 'TU 0x1A',
+    };
+    await repo.importDocuments([
+      _document('甲').copyWith(importedRecords: [row]),
+    ]);
+    final input = await source();
+    await index.publish(input.key, _data);
+    await db.customStatement('UPDATE archive_display_index SET format=18');
+    await db.close();
+    connect();
+    expect(await index.header('stored'), 'preview');
+    expect(await index.read('stored'), isNull);
+    expect(await index.pending(), [input.key]);
+    final report = (await index.forReport()).single;
+    expect(report.body, isNull);
+    expect(report.document!.decode().importedRecords.single, row);
   });
 
   test('旧登记规则升级时补齐单笔记录，保留有效大卡修订，空卡仍直接读取', () async {

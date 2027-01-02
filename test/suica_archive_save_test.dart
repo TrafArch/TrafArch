@@ -13,8 +13,10 @@ import 'package:transit_card_analyzer/features/archive/data/card_repository.dart
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_name_extension.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
+import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
 
 import 'support/archive_felica_app.dart';
 import 'support/test_database.dart';
@@ -789,6 +791,57 @@ void main() {
       }
     },
   );
+
+  test('Suica 恢复现场中的指纹与 IDm 冲突时保留证据，禁止覆盖另一张卡', () async {
+    final db = testDatabase();
+    final first = felicaArchiveApp(db);
+    await first.init();
+    await _complete(first, _read(), 'original', DateTime(2026, 11, 16));
+    expect(await first.acceptPendingSave('original'), isTrue);
+    final saved = (await first.cardRepository.exportDocuments()).single;
+    final next = DateTime(2026, 11, 17);
+    await _complete(
+      first,
+      _read(idm: '0102030405060709', balance: 1300),
+      'new',
+      next,
+    );
+    final card = first.pendingCardSave!;
+    final capture = RecoveryCapture(
+      readAt: next,
+      pending: card,
+      snapshotJson: card.sessionDataJson,
+      canSave: true,
+      summary: const {'cardName': 'Suica'},
+      frames: const [{'kind': 'felica_frame'}],
+    );
+    final text = RecoveryState(
+      savedAt: DateTime.now(),
+      tab: 0,
+      capture: capture,
+      qrBytes: const [1, 2, 3],
+    ).encode();
+    expect(RecoveryState.decode(text).capture!.canSave, isTrue);
+    first.dispose();
+    final wire = jsonDecode(text);
+    wire['capture']['pending']['fingerprint'] = saved.card.cardFingerprint;
+    final memory = ArchiveRecovery();
+    await memory.writeRecovery(jsonEncode(wire));
+    final restored = felicaArchiveApp(db, memory: memory);
+    await restored.init();
+    final result = await restored.saveRecoveredCapture(
+      conflictPolicy: ArchiveConflictPolicy.overwrite,
+    );
+    final after = (await restored.cardRepository.exportDocuments()).single;
+    expect(after.card.balanceFen, 900);
+    expect(after.batches, saved.batches);
+    expect(result, ArchiveSaveResult.stale);
+    expect(restored.recoveredCapture?.canSave, isFalse);
+    expect(restored.recoveredCapture?.pending, isNull);
+    expect(restored.recoveredCapture?.snapshotJson, card.sessionDataJson);
+    expect(restored.recoveredCapture?.frames, capture.frames);
+    expect(restored.qrRaw, [1, 2, 3]);
+  });
 
   test('different IDm creates separate cards and successful empty history observes zero', () async {
     final app = felicaArchiveApp(testDatabase());

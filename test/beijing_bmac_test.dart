@@ -19,6 +19,7 @@ import 'support/archive_field_round_trip.dart';
 import 'support/hex_fixture.dart';
 import 'support/local_wallet_fixture.dart';
 import 'support/local_wallet_history.dart';
+import 'support/local_wallet_recovery.dart';
 
 LocalCardReader _legacyReader(
   _Link link, {
@@ -96,6 +97,14 @@ CardSessionSnapshot _capture(
 );
 
 void main() {
+  test('恢复北京一卡通核对本次 BMAC 应用号', () async {
+    final scan = await LocalCardReader(_Link().call).scan();
+    expectLocalWalletRecovery(
+      scan,
+      fingerprint: 'beijing_bmac::1234567890123456',
+    );
+  });
+
   const motSelect = '00A404001091560000144D4F542E424D4143303031';
   const motRecord = '00B2011C32';
   Future<IsoDepScan> scanMot(List<String> commands, {bool lost = false}) =>
@@ -475,6 +484,44 @@ void main() {
       ]);
     },
   );
+
+  test('BMAC 充值首槽短读保留原文，后续两槽仍按原编号读取', () async {
+    final link = _Link();
+    final scan = await LocalCardReader((command) async {
+      if (toHex(command) == '00B2019C17') return sw9000([0x12, 0x34]);
+      return link.call(command);
+    }).scan();
+    final card = scan.result!.parsedCard;
+    expect(card.parserId, CardParserIds.beijingBmac);
+    expect(card.info.applicationSerial, '1234567890123456');
+    expect(card.info.balanceFen, 12345);
+    expect(card.localCard!.trips, isEmpty);
+    final entries = card.localCard!.extras.slots['bmac.recharges']! as List;
+    expect(entries.map((row) => row['recordNumber']), [1, 2, 3]);
+    expect(entries.first, {
+      'recordNumber': 1,
+      'rawHex': '1234',
+      'malformed': true,
+    });
+    for (final row in entries.skip(1)) {
+      expect(row['balanceBeforeRaw'], 100);
+      expect(row['balanceAfterRaw'], 200);
+    }
+  });
+
+  for (final end in ['9000', '6A83']) {
+    test('BMAC 充值文件第 2 槽结束时停止补读，仍读取公交过程 ($end)', () async {
+      final link = _Link();
+      final scan = await LocalCardReader((command) async {
+        if (toHex(command) == '00B2029C17') return fromHex(end);
+        return link.call(command);
+      }).scan();
+      final slots = scan.result!.parsedCard.localCard!.extras.slots;
+      expect(slots['bmac.recharges'], hasLength(1));
+      expect(link.commands.map(toHex), isNot(contains('00B2039C17')));
+      expect(slots['bmac.bus'], containsPair('lineCode', 0x1234));
+    });
+  }
 
   for (final failAt in ['805C000204', '00B2029C17', '00B0940018']) {
     test(

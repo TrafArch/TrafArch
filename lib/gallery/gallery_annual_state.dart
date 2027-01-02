@@ -20,10 +20,16 @@ extension _GalleryAnnualRead on _GalleryLiveRead {
 /// revision guards keep delayed projections from repopulating a closed page
 /// or publishing older results after an archive change.
 class _GalleryAnnualState {
-  _GalleryAnnualState(this._repository, this._discard, this._notify);
+  _GalleryAnnualState(
+    this._repository,
+    this._discard,
+    this._includeOverdraft,
+    this._notify,
+  );
 
   final CardRepository _repository;
   final Future<void> Function(ArchiveDisplayKey) _discard;
+  final bool Function() _includeOverdraft;
   final VoidCallback _notify;
   StreamSubscription<ArchiveReportInput>? _subscription;
   _AnnualArchiveProjection? result;
@@ -31,6 +37,7 @@ class _GalleryAnnualState {
   bool failed = false;
   bool _open = false;
   bool _pressed = false;
+  bool? _overdraft;
   int? _projecting;
   int _revision = 0;
   int _session = 0;
@@ -57,10 +64,11 @@ class _GalleryAnnualState {
   }
 
   void setOpen(bool value) {
-    if (_open == value) return;
+    final changed = value && _overdraft != _includeOverdraft();
+    if (_open == value && !changed) return;
     _open = value;
     if (_open) {
-      if (!_pressed || failed) _start();
+      if (!_pressed || failed || changed) _start();
       _pressed = false;
     } else {
       _clear();
@@ -75,6 +83,9 @@ class _GalleryAnnualState {
 
   void _start() {
     _stop();
+    final overdraft = _includeOverdraft();
+    if (_overdraft != overdraft) result = null;
+    _overdraft = overdraft;
     loading = true;
     failed = false;
     final session = _session;
@@ -87,7 +98,7 @@ class _GalleryAnnualState {
           failed = false;
         }
         _pending = (rows: rows, session: session, revision: ++_revision);
-        if (_projecting != session) unawaited(_project(session));
+        if (_projecting != session) unawaited(_project(session, overdraft));
       },
       onError: (Object _) {
         if (session != _session) return;
@@ -98,7 +109,7 @@ class _GalleryAnnualState {
     );
   }
 
-  Future<void> _project(int session) async {
+  Future<void> _project(int session, bool overdraft) async {
     _projecting = session;
     try {
       while (session == _session) {
@@ -113,6 +124,7 @@ class _GalleryAnnualState {
             input.rows,
             _repository,
             _discard,
+            overdraft,
           );
         } catch (_) {
           if (current()) _onError();

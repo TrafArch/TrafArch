@@ -7,6 +7,7 @@ import 'package:transit_card_analyzer/features/archive/application/archive_histo
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
 
@@ -66,6 +67,28 @@ Map _data(String raw) =>
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Amusement IC 恢复只按本次 Access Code 核对待保存指纹', () async {
+    final app = felicaArchiveApp(testDatabase());
+    await app.init();
+    await _complete(app, _read(), 'play');
+    final item = app.pendingCardSave!;
+    final wire = RecoveryCapture(
+      readAt: item.readAt!,
+      pending: item,
+      snapshotJson: item.sessionDataJson,
+      canSave: true,
+      summary: const {},
+      frames: const [],
+    ).toJson();
+    expect(RecoveryCapture.fromJson(wire).canSave, isTrue);
+    (wire['pending'] as Map)['fingerprint'] =
+        'felica:amusement_ic:access-code:50101234567890123457';
+    final restored = RecoveryCapture.fromJson(wire);
+    expect(restored.pending, isNull);
+    expect(restored.canSave, isFalse);
+    expect(restored.snapshotJson, item.sessionDataJson);
+  });
 
   test(
     'AIC code and brand survive file reopen, repeat reads, rename and backup',

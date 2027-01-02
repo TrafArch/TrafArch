@@ -892,26 +892,15 @@ class _GalleryPopupRoute extends PopupRoute<void>
       (configuration.controller.annualLetterCardMode ||
           configuration.controller.annualLetterNicknameEditing);
 
-  /// True from the start of a predictive gesture that began in crop mode
-  /// until the route animation settles, so committing the gesture (which
-  /// exits crop mode) never switches mid-flight to the sheet slide.
-  bool _cropGesture = false;
+  // The finger can reach either animation endpoint and turn back before
+  // release. Keep the crop preview through the gesture and its settlement.
+  bool _startedInCrop = false;
+  bool get _cropGesture => _tracking && _startedInCrop;
   bool _letterGesture = false;
-
-  void _cropGestureSettled(AnimationStatus status) {
-    if (status == AnimationStatus.completed ||
-        status == AnimationStatus.dismissed) {
-      _cropGesture = false;
-      controller?.removeStatusListener(_cropGestureSettled);
-    }
-  }
 
   @override
   void handleStartBackGesture({double progress = 1}) {
-    if (_faceCropping) {
-      _cropGesture = true;
-      controller?.addStatusListener(_cropGestureSettled);
-    }
+    _startedInCrop = _faceCropping;
     if (_letterInner) {
       _letterGesture = true;
     }
@@ -940,7 +929,6 @@ class _GalleryPopupRoute extends PopupRoute<void>
 
   @override
   void dispose() {
-    controller?.removeStatusListener(_cropGestureSettled);
     super.dispose();
     _dragVisibility.dispose();
   }
@@ -1184,7 +1172,12 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
 
   @override
   Widget build(BuildContext context) {
-    final background = Theme.of(context).scaffoldBackgroundColor;
+    // A custom photo belongs to the fixed page canvas, beneath both tab
+    // layers. Painting the theme color here would cover it below the header.
+    final appearance = _AppearanceScope.of(context);
+    final background = appearance.background != null && appearance.opacity > 0
+        ? Colors.transparent
+        : Theme.of(context).scaffoldBackgroundColor;
     // Only translation and opacity change on animation ticks.
     final layers = [
       for (final item in _slots.entries)

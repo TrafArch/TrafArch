@@ -214,9 +214,7 @@ extension _ForegroundReading on _GalleryLiveRead {
     _holds++;
     try {
       if (app.scan.listening) await app.stopListening();
-      if (_attempt != null && !_deciding && !app.hasCompletedRead) {
-        await cancel();
-      }
+      if (_needsNfcSession) await cancel();
       return await operation();
     } finally {
       _holds--;
@@ -332,9 +330,12 @@ extension _ForegroundReading on _GalleryLiveRead {
     } else if (decision == ArchiveSaveResult.skipped) {
       GalleryFeedbackHost.readStatus(context, token, '已跳过“$name”');
     } else {
-      _readError(token, '卡片保存失败，请重试。');
+      _readError(token, _saveFailure(decision));
     }
   }
+
+  String _saveFailure(ArchiveSaveResult? result) =>
+      result == ArchiveSaveResult.stale ? '原卡片已变化，请重新确认保存' : '卡片保存失败，请重试。';
 
   Future<ArchiveSaveResult> _confirmExisting(
     Object token,
@@ -366,7 +367,7 @@ extension _ForegroundReading on _GalleryLiveRead {
     }
     if (_disposed || app.completedCardCapture?.pendingSaveId != id) return;
     if (!result.succeeded) {
-      _readError(capture, '卡片保存失败，请重试。');
+      _readError(capture, _saveFailure(result));
       return;
     }
     final saved = app.archive.matchedCard;
