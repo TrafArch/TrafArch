@@ -284,6 +284,7 @@ void main() {
       expect(result.endpoint.station, isNull);
       expect(result.endpoint.line, isNull);
       expect(info.title, '充值');
+      expect(result.isWalletRecharge, entry is TransactionTripEntry);
       expect(info.isRecharge, isTrue);
       expect(info.amountText, '+¥7.00');
       expect(info.fields.map((pair) => pair.$1), contains('应用分类'));

@@ -20,6 +20,151 @@ import 'support/archive_captures.dart';
 import 'support/archive_field_round_trip.dart';
 
 void main() {
+  ArchiveHistoryRecord recharge(
+    int minute,
+    int sequence, {
+    Map<String, dynamic> extra = const {},
+    List<String> batches = const ['capture-1'],
+    ArchiveContext? context,
+  }) => _transaction(
+    minute: minute,
+    sequence: sequence,
+    batches: batches,
+    context: context,
+    extra: {
+      'typeName': '充值',
+      'consume': false,
+      'amountFen': 5000,
+      'balanceAfterFen': null,
+      ...extra,
+    },
+  );
+
+  test('轨道换线途中独立计数的充值保留一笔，按出站排序且只统计车费', () {
+    final records = [
+      _entryTransaction(extra: {'lineLabel': '1号线', 'stationLabel': '定安路'}),
+      recharge(18, 3),
+      _exitTransaction(
+        extra: {
+          'time': DateTime.utc(2026, 10, 27, 21, 54).millisecondsSinceEpoch,
+          'capturedTimes': {'time': _civil('08:54:00')},
+          'lineLabel': '9号线',
+          'stationLabel': '翁梅',
+          'amountFen': 540,
+          'balanceAfterFen': 9671,
+          'balanceAfterIsRecorded': false,
+        },
+      ),
+    ];
+    final projection = presentArchiveTrips(records);
+    expect(projection.entries, hasLength(3));
+    expect(projection.journeys, hasLength(2));
+    final ride = projection.journeys.first;
+    expect(ride.state, JourneyState.completed);
+    expect(ride.events, hasLength(2));
+    expect(ride.start!.station, '定安路');
+    expect(ride.end!.station, '翁梅');
+    expect(ride.duration, const Duration(minutes: 54));
+    expect(ride.amountText, '-¥ 5.40');
+    expect(ride.balanceAfterText, '¥ 96.71');
+    expect(projection.journeys.last.events.single.amountText, '+¥ 50.00');
+    final spending = projectGalleryArchiveSpending(
+      ArchiveHistoryResult(card: null, records: records),
+    );
+    expect(spending.total, 540);
+    expect(spending.rideCount, 1);
+  });
+
+  test('两次充值共用交易序号，正反顺序均合并且不推测余额', () {
+    final events = _project([
+      _entryTransaction(),
+      recharge(5, 11),
+      recharge(15, 12),
+      _exitTransaction(extra: {'sequence': 13, 'balanceAfterFen': null}),
+    ]);
+    for (final stream in [events, events.reversed]) {
+      final journeys = projectJourneys(stream);
+      expect(journeys, hasLength(3));
+      expect(journeys.first.state, JourneyState.completed);
+      expect(journeys.first.balanceAfterText, isNull);
+      expect(
+        journeys.skip(1).every((j) => j.events.single.isWalletRecharge),
+        isTrue,
+      );
+    }
+  });
+
+  test('仅有过程记录时要求相邻槽位，充值阻断跨区间推算余额', () {
+    for (final slot in [2, 3]) {
+      final journeys = presentArchiveTrips([
+        _balanceAt(slot, _railEntry),
+        recharge(
+          5,
+          7,
+          extra: {
+            'time': DateTime(2026, 10, 27, 8, 5).millisecondsSinceEpoch,
+            'capturedTimes': {
+              'time': {
+                ..._civil('08:05:00'),
+                'conversionOffsetMinutes': DateTime(
+                  2026,
+                  10,
+                  27,
+                  8,
+                  5,
+                ).timeZoneOffset.inMinutes,
+              },
+            },
+          },
+        ),
+        _balanceAt(1, _railExit, balance: 9700),
+      ]).journeys;
+      expect(journeys, hasLength(slot));
+      expect(journeys.first.balanceAfterText, isNull);
+    }
+  });
+
+  test('非充值、时序或来源冲突、序号缺口及跨城仍阻断跨充值配对', () {
+    final load = recharge(10, 11);
+    final exit = _exitTransaction();
+    for (final tail in [
+      [load],
+      [load, _transaction(minute: 20), exit],
+      [load, _transaction(minute: 20, status: '进站', sequence: 6), exit],
+      [
+        recharge(10, 11, extra: {'typeName': '退款'}),
+        exit,
+      ],
+      [
+        recharge(10, 11, extra: {'consume': true}),
+        exit,
+      ],
+      [
+        recharge(10, 11, batches: ['other']),
+        exit,
+      ],
+      [recharge(10, 11, context: _context(application: 'other')), exit],
+      [recharge(0, 11), exit],
+      [load, recharge(10, 12), exit],
+      [
+        load,
+        _exitTransaction(extra: {'cityCode': '3301'}),
+      ],
+      [
+        load,
+        _exitTransaction(extra: {'sequence': 13}),
+      ],
+      [
+        recharge(10, 6),
+        _exitTransaction(extra: {'sequence': 12}),
+      ],
+    ]) {
+      final journeys = presentArchiveTrips([_entryTransaction(), ...tail])
+          .journeys;
+      expect(journeys.where((j) => j.state == JourneyState.completed), isEmpty);
+    }
+  });
+
   test('轨道同条记录的出站时刻早于进站时保留证据但不据此记账', () {
     final start = DateTime.utc(2026, 10, 2).millisecondsSinceEpoch;
     final record = _record(ArchiveRecordKind.rail, {

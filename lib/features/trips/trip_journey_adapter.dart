@@ -185,6 +185,11 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
     cityCode: cityCode,
     cityLabel: cityLabel,
     sequence: sequence,
+    isWalletRecharge:
+        entry is TransactionTripEntry &&
+        entry.trip.isRecharge &&
+        !entry.trip.isConsume &&
+        entry.trip.amountFen > 0,
     railAppTypeCode: mode != TripModeFilter.rail
         ? null
         : switch (entry) {

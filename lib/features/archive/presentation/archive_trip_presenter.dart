@@ -1751,6 +1751,12 @@ class _ArchiveEvent {
       },
       cityCode: journeyIdentifier(city),
       cityLabel: journeyCityLabel(acceptingCityName),
+      isWalletRecharge:
+          transaction &&
+          record.isTunionRecharge &&
+          fields['consume'] != true &&
+          seatAmount is int &&
+          seatAmount > 0,
       sequence: transaction && fields['sequence'] is int
           ? fields['sequence'] as int
           : null,
