@@ -2,7 +2,9 @@ import 'dart:convert';
 
 import '../archive/domain/captured_archive_time.dart';
 import '../archive/domain/card_archive_identity.dart';
+import '../archive/domain/card_fingerprint.dart';
 import '../archive/domain/card_session_snapshot.dart';
+import '../archive/domain/card_types.dart';
 import '../archive/domain/pending_card_save.dart';
 import '../../protocols/transit/multiapp/application_evidence.dart';
 
@@ -138,7 +140,8 @@ class RecoveryCapture {
     final matchingPending =
         pending != null &&
             pending.readAt?.isAtSameMomentAs(captureTime) == true &&
-            (attempt == null || attempt == pending.pendingSaveId)
+            (attempt == null || attempt == pending.pendingSaveId) &&
+            _matchesCapturedIdentity(pending, decoded)
         ? pending
         : null;
     final disposition = CaptureSaveDisposition.values
@@ -176,6 +179,41 @@ class RecoveryCapture {
         _ => null,
       },
     );
+  }
+
+  // Only compare a primary wallet's own frozen identity. A dual application
+  // TU capture may include the Octopus purse without using its IDm as a key.
+  static bool _matchesCapturedIdentity(
+    PendingCardSave item,
+    CardSessionSnapshot? snapshot,
+  ) {
+    if (snapshot == null) return true;
+    final fields = snapshot.extensions;
+    switch (snapshot.context.systemId) {
+      case 'felica_suica':
+        if (fields['suica'] case {'version': 1, 'idm': final String idm}) {
+          return item.identity.cardType == CardTypes.suica &&
+              !CardFingerprint.isPlaceholderIdm(idm) &&
+              item.fingerprint == CardFingerprint.buildSuica(idm);
+        }
+      case 'felica_amusement_ic':
+        if (fields['amusementIc'] case {
+          'version': 1,
+          'data': {'accessCode': final String code},
+        }) {
+          return item.identity.cardType == CardTypes.amusementIc &&
+              item.fingerprint == CardFingerprint.buildAmusementIc(code);
+        }
+      case 'felica_octopus':
+        if (fields['felicaSystems'] case {'8008': {'idm': final String idm}}) {
+          final hex = idm.replaceAll(' ', '').toUpperCase();
+          return item.identity.cardType == CardTypes.octopus &&
+              !CardFingerprint.isPlaceholderIdm(hex) &&
+              item.fingerprint == 'felica:octopus:idm:$hex';
+        }
+    }
+    // Older checkpoints may have no application identity section.
+    return true;
   }
 }
 

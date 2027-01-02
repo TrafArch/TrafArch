@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/recovery/capture_read_result.dart';
+import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
@@ -85,6 +86,30 @@ void main() {
     });
   }
 
+  test('纯八达通现场的待保存指纹必须属于当次 8008 系统', () {
+    final view = ScanPresentation(
+      FelicaReadOutcome(_octopus(const OctopusPurseValue(350))),
+      KnowledgeBase.empty(),
+    );
+    archive.stage(view, 'purse', _at, const []);
+    final item = archive.pending!;
+    final wire = RecoveryCapture(
+      readAt: _at,
+      pending: item,
+      snapshotJson: item.sessionDataJson,
+      canSave: true,
+      summary: const {},
+      frames: const [],
+    ).toJson();
+    expect(RecoveryCapture.fromJson(wire).canSave, isTrue);
+    (wire['pending'] as Map)['fingerprint'] =
+        'felica:octopus:idm:0101010203040507';
+    final restored = RecoveryCapture.fromJson(wire);
+    expect(restored.pending, isNull);
+    expect(restored.canSave, isFalse);
+    expect(restored.snapshotJson, item.sessionDataJson);
+  });
+
   test('双应用同次归档，HKD 和 TU 的 CNY 可独立恢复', () async {
     final card = ParsedCard(
       parserId: CardParserIds.tunion,
@@ -112,6 +137,19 @@ void main() {
       isTrue,
     );
     archive.stage(view, 'dual', _at, const []);
+    final item = archive.pending!;
+    final restored = RecoveryCapture.fromJson(
+      RecoveryCapture(
+        readAt: _at,
+        pending: item,
+        snapshotJson: item.sessionDataJson,
+        canSave: true,
+        summary: recovery,
+        frames: const [],
+      ).toJson(),
+    );
+    expect(restored.canSave, isTrue);
+    expect(restored.pending?.fingerprint, startsWith('tunion:'));
     expect(await archive.accept('dual'), isTrue);
     final saved = (await archive.repository.getAllCards()).single;
     expect(saved.balanceFen, 4205);
