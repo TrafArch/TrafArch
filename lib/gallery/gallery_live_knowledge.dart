@@ -66,6 +66,7 @@ extension _GalleryLiveKnowledge on _GalleryViewState {
       'sha256': active?.packageHashes[system] ?? '未提供',
       if (active != null && available)
         if (system == 'TU') ...{
+          'userStationIssue': active.loadIssues.containsKey('user_data'),
           'cities': active.cities.length,
           'cards': active.issuers.length,
           'terminals': active.terminalRules.length,

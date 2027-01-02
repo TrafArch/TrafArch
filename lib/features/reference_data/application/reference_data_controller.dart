@@ -22,6 +22,14 @@ class ReferenceDataController extends OwnedNotifier {
   Future<void>? _loading;
   bool _retryStorage = false;
 
+  bool _wouldLoseUserStations(KnowledgeBase next) {
+    final current = _kb;
+    return next.userStationStoreUnavailable &&
+        current != null &&
+        current.tuStations != null &&
+        !current.userStationStoreUnavailable;
+  }
+
   Future<void> initialize() {
     if (disposed) return Future.value();
     if (_retryStorage && !_installing) {
@@ -96,10 +104,12 @@ class ReferenceDataController extends OwnedNotifier {
       // Opening a verified package needs storage again. A temporary failure
       // at this stage must not retire a working package from the last attempt.
       final previous = _kb;
+      if (loaded.userStationStoreUnavailable) storageUnavailable = true;
       final keepPrevious =
-          interrupted.isNotEmpty &&
+          (interrupted.isNotEmpty || loaded.userStationStoreUnavailable) &&
           previous != null &&
-          (interrupted.any(previous.packagePaths.containsKey) ||
+          (_wouldLoseUserStations(loaded) ||
+              interrupted.any(previous.packagePaths.containsKey) ||
               loaded.packagePaths.keys.every(
                 (key) =>
                     loaded.packageHashes[key] == previous.packageHashes[key],
@@ -222,6 +232,9 @@ class ReferenceDataController extends OwnedNotifier {
       final staged = await stage();
       if (disposed) throw StateError('Reference controller disposed');
       candidate = await KnowledgeBase.load(staged.overlay);
+      if (_wouldLoseUserStations(candidate)) {
+        throw const FormatException('本机站点修正暂不可用，已保留当前交通资料。');
+      }
       if (!candidate.packageHashes.containsKey(protocol) ||
           (_kb?.packageHashes.keys.any(candidate.loadIssues.containsKey) ??
               false)) {
@@ -233,6 +246,7 @@ class ReferenceDataController extends OwnedNotifier {
       await staged.commit();
       if (disposed) throw StateError('Reference controller disposed');
       if (_kb != null) _retired.add(_kb!);
+      if (candidate.userStationStoreUnavailable) _retryStorage = true;
       _kb = candidate;
       candidate = null;
       error = null;

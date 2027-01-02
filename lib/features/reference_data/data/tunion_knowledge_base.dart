@@ -24,6 +24,8 @@ class KnowledgeBase {
   final CityTable cities;
   final CityTable? cuCities;
   final Map<String, String> loadIssues;
+  // A legacy migration warning can coexist with a usable user database.
+  final bool userStationStoreUnavailable;
   final Map<String, String> packageVersions;
   final Map<String, String> packageHashes;
   final Map<String, String> packagePaths;
@@ -62,6 +64,7 @@ class KnowledgeBase {
     required this.cities,
     this.cuCities,
     this.loadIssues = const {},
+    this.userStationStoreUnavailable = false,
     this.packageVersions = const {},
     this.packageHashes = const {},
     this.packagePaths = const {},
@@ -224,6 +227,7 @@ class KnowledgeBase {
           if (cu?.live != null) 'CU': cu!.live!.package.path,
         }),
         loadIssues: Map.unmodifiable(issues),
+        userStationStoreUnavailable: tu != null && tu!.users == null,
         closers: [
           if (suica != null) suica!.close,
           if (tu != null) tu!.close,

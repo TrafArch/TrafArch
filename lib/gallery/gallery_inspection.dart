@@ -300,6 +300,10 @@ extension _GalleryInspection on _GalleryViewState {
                 ? '用于识别读卡结果中的城市、线路与站点。\n当前读取使用本机已校验的 TU／CU 发布包，两个体系独立统计。'
                 : '用于识别读卡结果中的城市、线路与站点。\n数据快照 ${c.data.knowledge['captured']}，两个体系独立统计。',
           ),
+          if (data['userStationIssue'] == true) ...[
+            _gap(8),
+            _caption('本机站点修正未完整载入，读卡时可能显示资料包中的原名。', color: t.warn),
+          ],
         ]),
         color: t.tone,
         border: false,

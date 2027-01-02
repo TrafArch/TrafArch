@@ -231,6 +231,43 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('TU 知识库提示用户站点修正未完整加载，不显示路径，切换体系或恢复后消失', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('trafarch-user-stations-');
+    addTearDown(() => temp.delete(recursive: true));
+    final path = File(
+      '${temp.path}/tu-test.sqlite',
+    )..writeAsBytesSync(stationScenario((data) => data.city('1000', '测试市')).tu);
+    final empty = KnowledgeBase.empty();
+    KnowledgeBase active({required bool failed}) => KnowledgeBase(
+      cities: empty.cities,
+      issuers: empty.issuers,
+      terminalRules: empty.terminalRules,
+      packagePaths: {'TU': path.path},
+      loadIssues: {
+        if (failed)
+          'user_data': '用户站点数据库不可用：${temp.path}/reference_user.sqlite',
+      },
+    );
+    final app = _App(channel: _Nfc(), active: active(failed: true));
+    await _show(tester, app);
+    await tester.tapAndSettle(find.byTooltip('设置'));
+    await tester.tapAndPump(find.text('知识库'));
+    await _waitFor(tester, find.text('测试市'));
+    final notice = find.textContaining('站点修正');
+    expect(notice.hitTestable(), findsOneWidget);
+    expect(find.textContaining(temp.path), findsNothing);
+    expect(find.textContaining('reference_user.sqlite'), findsNothing);
+    await tester.tapAndSettle(find.text('城市一卡通 CU'));
+    expect(notice, findsNothing);
+    await tester.tapAndSettle(find.text('交通联合 TU'));
+    expect(notice.hitTestable(), findsOneWidget);
+    app.useKnowledge(active(failed: false));
+    await tester.pump();
+    await _waitFor(tester, find.text('测试市'));
+    expect(notice, findsNothing);
+    await _unmount(tester);
+  });
+
   testWidgets('知识库仅安装 CU 时，城市码表和卡片目录均来自 CU，TU 页不借用数量', (tester) async {
     final temp = Directory.systemTemp.createTempSync('trafarch-cu-metadata-');
     addTearDown(() => temp.delete(recursive: true));
