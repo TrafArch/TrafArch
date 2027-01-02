@@ -50,6 +50,29 @@ bool? archiveClockUsesUtc(Map clock, String? zone) {
   return utc && local ? null : utc;
 }
 
+/// A local card clock can have a valid calendar day but an invalid time.
+/// Never turn that day into an instant or use it to pair journey endpoints.
+String? archiveDayWithInvalidClock(Map<String, dynamic> fields, String key) {
+  final epoch = archiveRecordEpoch(fields, key);
+  if (epoch == null || epoch < -8640000000000000 || epoch > 8640000000000000) {
+    return null;
+  }
+  final captured = fields['capturedTimes'];
+  final clock = captured is Map ? captured[key] : null;
+  if (clock is! Map || archiveClockUsesUtc(clock, null) != false) return null;
+  final civil = clock['civil'];
+  if (civil is! String) return null;
+  final match = _civilIso.firstMatch(civil);
+  if (match == null || match[2] != null || archiveCivilClock(civil) != null) {
+    return null;
+  }
+  final day = civil.substring(0, 10);
+  final date = DateTime.tryParse('${day}T00:00:00Z');
+  return date != null && date.year > 0 && date.toIso8601String().startsWith(day)
+      ? day
+      : null;
+}
+
 /// The device recorded this read, so a legacy timestamp without a zone
 /// keeps its local-time semantics. Card clocks keep their own basis below.
 DateTime? tryParseArchiveReadTime(Object? value) {

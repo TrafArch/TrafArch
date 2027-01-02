@@ -597,6 +597,68 @@ void main() {
     }
   });
 
+  test('交通联合已确认的扣款时钟越界时按有效卡内日统计，不推算时刻', () {
+    ArchiveHistoryRecord debit(
+      ArchiveRecordKind kind,
+      String civil,
+      int amount, {
+      int epoch = 1,
+    }) {
+      final rail = kind == ArchiveRecordKind.rail;
+      final key = rail ? 'exitTime' : 'time';
+      return ArchiveHistoryRecord(
+        kind: kind,
+        context: cnyContext,
+        sources: [ArchiveRecordSource('batch', 'row-$amount', 8, null)],
+        fields: {
+          key: epoch,
+          'capturedTimes': {
+            key: {'civil': civil, 'basis': 'parser-local-unverified'},
+          },
+          if (rail) ...{
+            'status': 2,
+            'exitAmountFen': amount,
+            'exitCityCode': '1000',
+          } else
+            'amountFen': amount,
+          if (kind == ArchiveRecordKind.transaction) 'consume': true,
+          if (kind == ArchiveRecordKind.process) ...{
+            'typeCode': 6,
+            'appTypeCode': 2,
+            'terminalId': '0000300000000001',
+            'lineStationCode': '00010002000300',
+            'balanceFen': 13000,
+          },
+        },
+      );
+    }
+
+    const wallet = ArchiveRecordKind.transaction;
+    final all = projectGalleryArchiveSpending(
+      ArchiveHistoryResult(
+        card: null,
+        records: [
+          debit(wallet, '2026-04-30T25:00:00', 300),
+          debit(ArchiveRecordKind.process, '2026-04-30T09:60:00', 200),
+          debit(ArchiveRecordKind.rail, '2026-04-30T20:00:60', 400),
+          debit(wallet, '2026-02-30T25:00:00', 10),
+          debit(wallet, '2026-04-30T25:00:00Z', 20),
+          debit(wallet, '2026-04-30T25:00:00', 30, epoch: 0),
+        ],
+      ),
+    );
+    expect(all.total, 960);
+    expect(all.daily, {DateTime.utc(2026, 4, 30): 900});
+    expect(all.undatedCount, 3);
+    expect(all.entries.map((e) => e.record['time']), everyElement(isNull));
+    final april = GallerySpendingSelection.forPeriod(
+      GallerySpendingPeriod.month,
+      DateTime(2026, 4),
+    );
+    expect(all.inRange(april).total, 900);
+    expect(all.inRange(april).entries, hasLength(3));
+  });
+
   test('明确捕获的 UTC 钱包交易能归月，时钟证据冲突保留为日期未知', () {
     final time = DateTime.utc(2026, 10, 31, 23, 59);
     ArchiveHistoryRecord captured(bool utc) => ArchiveHistoryRecord(

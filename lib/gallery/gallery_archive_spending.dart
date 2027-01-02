@@ -3,6 +3,7 @@ import '../features/archive/application/archive_records_json.dart'
     show archiveEntryTypes, archiveFacilityDebitType, archiveFieldDebit;
 import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/data/tu_reader_backup.dart' show tuReaderText;
+import '../features/archive/domain/captured_archive_time.dart';
 import '../features/archive/presentation/archive_trip_presenter.dart';
 import '../features/archive/presentation/shanghai_archive_mirrored_records.dart';
 import '../features/reference_data/data/city_union_lookup_rules.dart';
@@ -169,12 +170,29 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       for (final (index, sources) in adjustedRides.indexed)
         for (final source in sources) source: index,
   };
+  // Only untimed independent fares need this lookup. All observations of
+  // the same fare must agree before it enters a particular calendar day.
+  late final daysBySource = {
+    for (final record in history.records)
+      if (record.kind != ArchiveRecordKind.transaction)
+        if (archiveDayWithInvalidClock(
+              record.fields,
+              record.kind == ArchiveRecordKind.process ? 'time' : 'exitTime',
+            )
+            case final day?)
+          for (final source in record.sources)
+            (source.batchId, source.path): day,
+  };
   for (final fare in independentTuFares ?? const <ArchiveJourneyFare>[]) {
     addDebit(
       fare.amount,
       fare.currency,
       fare.digits,
-      fare.time?.toIso8601String(),
+      fare.time?.toIso8601String() ??
+          {
+            for (final source in fare.sources)
+              daysBySource[(source.batchId, source.path)],
+          }.singleOrNull,
       fare.facility ? 'facility' : _spendingKind(fare.mode),
       fare.title,
       rideId: _rideIds(fare.sources, rideBySource).singleOrNull,
@@ -207,7 +225,8 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       amount,
       code,
       digits,
-      archiveTransactionCivilTime(record)?.toIso8601String(),
+      archiveTransactionCivilTime(record)?.toIso8601String() ??
+          archiveDayWithInvalidClock(fields, 'time'),
       facility != null ? 'facility' : _spendingKind(_archiveDebitMode(record)),
       facility?.nameLabel ??
           (fields['stationLabel'] is String

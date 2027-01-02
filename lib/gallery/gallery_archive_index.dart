@@ -3,6 +3,16 @@ part of 'gallery_app.dart';
 _WalletCardView? _indexedDetail((ArchiveDisplayEntry, bool, int) request) {
   final (entry, overdraft, format) = request;
   final view = _ArchiveDisplayCodec.detail(entry, overdraft: overdraft);
+  if (format < 12) {
+    // A rejected time could also discard a valid debit day. Mixed or
+    // overflowing totals do not have an aggregate undated count.
+    final spending = view.spending;
+    if (spending != null &&
+        (spending.undatedCount > 0 ||
+            spending.currency == null && spending.debitGroups.isNotEmpty)) {
+      return null;
+    }
+  }
   if (format < 7) {
     // Older indexes could include a padding-only rail slot. Undated rows
     // sort last. Inspect just that tail on the detail worker, without

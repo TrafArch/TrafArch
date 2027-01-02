@@ -5182,6 +5182,63 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('升级前漏记日期的交通联合扣款，首次打开详情即可按月统计', (tester) async {
+    final db = testDatabase();
+    final fixture = await _showGallery(
+      tester,
+      database: db,
+      now: () => DateTime(2026, 4, 30),
+    );
+    const id = 'wallet-day-only';
+    final card = _journeyCard(id, 0, numberSuffix: 2, credits: 1);
+    final snapshot = jsonDecode(card.batches.single.payloadJson);
+    final trip = (snapshot['trips'] as List).single;
+    trip['typeName'] = '消费';
+    trip['consume'] = true;
+    trip['amountFen'] = 325;
+    trip['capturedTimes']['time']['civil'] = '2026-04-30T25:00:00';
+    await tester.runAsync(
+      () => fixture.repository.importDocuments([
+        // Large archives go straight to the persisted detail after restart.
+        _withPayload(card, jsonEncode(snapshot)).copyWith(
+          extensions: {'opaque': 'x' * (256 * 1024)},
+        ),
+      ]),
+    );
+    await _awaitStoredView(tester, db, id);
+    final index = fixture.repository.displayIndex;
+    final entry = (await tester.runAsync(() => index.read(id)))!;
+    final pages = ArchiveProjectionPages.open(entry.body);
+    final writer = ArchiveProjectionWriter();
+    final records = pages.rows('records', (e) => e);
+    writer.add('records', records.length, (i) => records[i]);
+    final oldDebit = pages.rows('debits0', (e) => e as List).single.toList();
+    oldDebit[0] = Map.of(oldDebit[0] as Map)..remove('isoDate');
+    oldDebit[1] = null;
+    writer.add('debits0', 1, (_) => oldDebit);
+    final old = writer.finish({
+      ...pages.metadata,
+      'undatedCount': 1,
+      'datedTotal': 0,
+      'daily': [],
+      'dayGroups': [],
+    });
+    await tester.runAsync(
+      () => db.customStatement(
+        'UPDATE archive_display_index SET format=11,body=? WHERE card_id=?',
+        [old, id],
+      ),
+    );
+    tester.binding.handleMemoryPressure();
+    await tester.openLoadedWallet();
+    await tester.tapKeyAndLoad(const ValueKey('wallet-card-$id'));
+    await tester.tapAndSettle(find.text('消费统计'));
+    await tester.tapAndSettle(find.text('本月'));
+    expect(find.textContaining('3.25'), findsWidgets);
+    expect(find.textContaining('25:00'), findsNothing);
+    await _unmount(tester);
+  });
+
   testWidgets('卡包不会把档案中的二月三十日和越界时钟自动推到另一天', (tester) async {
     final fixture = await _showGallery(tester);
     final card = _journeyCard('clock-test', 0, numberSuffix: 1, credits: 4);
