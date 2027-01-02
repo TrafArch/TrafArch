@@ -1113,6 +1113,121 @@ void main() {
     },
   );
 
+  Future<CardArchiveDocument> renamedImport() async {
+    picker.file = cardFixture();
+    await importOne(exclude: 'card-fixture');
+    final id = (await singleDocument()).card.id;
+    await repository.renameCard(id, '我的卡');
+    final edited = await singleDocument();
+    // The backup was renamed on a device whose clock was ahead of this read.
+    final renamed = edited.copyWith(
+      card: edited.card.copyWith(updatedAt: edited.card.createdAt + 3000),
+    );
+    await restore(id, renamed);
+    return renamed;
+  }
+
+  Future<void> saveNamed(
+    String fingerprint,
+    int time,
+    String name, [
+    String source = CardIdentificationSources.cardCatalog,
+  ]) => repository.saveIdentity(
+    fingerprint: fingerprint,
+    readAt: DateTime.fromMillisecondsSinceEpoch(time),
+    identity: CardArchiveIdentity(
+      cardType: CardTypes.chinaTunion,
+      officialName: name,
+      identificationSource: source,
+      confidence: 0.9,
+    ),
+  );
+
+  for (final reimport in [false, true]) {
+    test('补存早于改名的行旅录首次贴卡只按实读时间更新识别，重复恢复=$reimport', () async {
+      final pending = await renamedImport();
+      if (reimport) {
+        // Merging unbound backups also persists the inferred field times.
+        await repository.importDocuments([pending]);
+      }
+      final fingerprint = tuReaderCardFingerprints(pending.cardExtensions)
+          .single;
+      final at = pending.card.createdAt + 1000;
+      await saveNamed(fingerprint, at, '实卡名称');
+      final first = await singleDocument();
+      expect(first.card.id, pending.card.id);
+      expect(first.card.cardFingerprint, fingerprint);
+      expect(first.card.customName, '我的卡');
+      expect(first.card.officialName, '实卡名称');
+      expect(
+        first.card.identificationSource,
+        CardIdentificationSources.cardCatalog,
+      );
+      expect(first.card.identificationConfidence, 0.9);
+      expect(first.card.lastReadAt, at);
+      expect(first.card.updatedAt, pending.card.updatedAt);
+      expect(first.fieldObservationTimes['officialName'], at);
+      expect(first.fieldObservationTimes['identity'], at);
+
+      await saveNamed(
+        fingerprint,
+        at + 1000,
+        '新名称',
+        CardIdentificationSources.cityCode,
+      );
+      await saveNamed(fingerprint, at + 500, '迟到的旧名称');
+      final latest = await singleDocument();
+      expect(latest.card.customName, '我的卡');
+      expect(latest.card.officialName, '新名称');
+      expect(
+        latest.card.identificationSource,
+        CardIdentificationSources.cityCode,
+      );
+      expect(latest.fieldObservationTimes['officialName'], at + 1000);
+      expect(latest.fieldObservationTimes['identity'], at + 1000);
+    });
+  }
+
+  test('补存首次贴卡只有卡种时保留导入名和来源，后续实读可补全', () async {
+    final pending = await renamedImport();
+    final fingerprint = tuReaderCardFingerprints(pending.cardExtensions).single;
+    final at = pending.card.createdAt + 1000;
+    await repository.saveIdentity(
+      fingerprint: fingerprint,
+      readAt: DateTime.fromMillisecondsSinceEpoch(at),
+      identity: const CardArchiveIdentity(
+        cardType: CardTypes.chinaTunion,
+        identificationSource: CardIdentificationSources.parserOnly,
+      ),
+    );
+    final partial = await singleDocument();
+    expect(partial.card.cardFingerprint, fingerprint);
+    expect(partial.card.officialName, pending.card.officialName);
+    expect(partial.card.identificationSource, 'tu_reader');
+    expect(partial.card.customName, '我的卡');
+
+    await saveNamed(fingerprint, at + 500, '补全的名称');
+    final known = await singleDocument();
+    expect(known.card.officialName, '补全的名称');
+    expect(
+      known.card.identificationSource,
+      CardIdentificationSources.cardCatalog,
+    );
+    expect(known.fieldObservationTimes['officialName'], at + 500);
+    expect(known.fieldObservationTimes['identity'], at + 500);
+  });
+
+  test('未绑定行旅录缺少应用证据时首次贴卡另存，保留原档案', () async {
+    final pending = await renamedImport();
+    final fingerprint = tuReaderCardFingerprints(pending.cardExtensions).single;
+    final missing = pending.copyWith(cardExtensions: const {});
+    await restore(pending.card.id, missing);
+    await saveNamed(fingerprint, pending.card.createdAt + 1000, '实卡名称');
+    final cards = await repository.exportDocuments();
+    expect(cards, hasLength(2));
+    expectUnchanged(cards, missing);
+  });
+
   for (final pendingLocal in [true, false]) {
     test('行旅录改名时间不覆盖首次贴卡的识别结果，未贴卡档案在本机=$pendingLocal', () async {
       picker.file = cardFixture();
@@ -1122,20 +1237,14 @@ void main() {
       final fingerprint = tuReaderCardFingerprints(pending.cardExtensions)
           .single;
       final at = pending.card.createdAt + 1000;
-      Future<void> capture(int time, String name, String source) =>
-          repository.saveIdentity(
-            fingerprint: fingerprint,
-            readAt: DateTime.fromMillisecondsSinceEpoch(time),
-            identity: CardArchiveIdentity(
-              cardType: CardTypes.chinaTunion,
-              officialName: name,
-              identificationSource: source,
-              confidence: 0.9,
-            ),
-          );
-      await capture(at, '实卡名称', CardIdentificationSources.cardCatalog);
+      await saveNamed(fingerprint, at, '实卡名称');
       final first = await singleDocument();
-      await capture(at + 1000, '更新名称', CardIdentificationSources.cityCode);
+      await saveNamed(
+        fingerprint,
+        at + 1000,
+        '更新名称',
+        CardIdentificationSources.cityCode,
+      );
       final newer = await singleDocument();
 
       await restore(id, pending);

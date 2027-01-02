@@ -205,6 +205,22 @@ class CardRepository {
             row.read<String>('field_name'): row.read<int>('observed_at'),
         },
       );
+      if (existing.cardFingerprint != fingerprint &&
+          existing.cardType == CardTypes.importedTuReader &&
+          existing.lastReadAt == null) {
+        // matchImportedRead verified the first NFC binding. The imported name
+        // and source are fallbacks, even if a backup merge persisted their
+        // edit time. Let this read establish the first physical observations.
+        observedAt.remove('officialName');
+        observedAt.remove('identity');
+        if (retainedTimes.isNotEmpty) {
+          await db.customStatement(
+            'DELETE FROM archive_field_observation_times WHERE card_id=? '
+            "AND field_name IN ('officialName','identity')",
+            [cardId],
+          );
+        }
+      }
       await _rememberObservationTimes(cardId, observedAt);
       bool newer(String field) =>
           at >= (observedAt[field] ?? -8640000000000000);
