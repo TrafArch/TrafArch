@@ -1054,7 +1054,10 @@ class _GalleryLiveRead extends ChangeNotifier
     if (_disposed) return;
     // A failed or cancelled attempt keeps its last caption while fading out.
     promptStage = switch (app.scan.phase) {
-      _ when _hasCompletedCurrentRead => _ReadPromptStage.waiting,
+      // A fresh manual wait can retain the previous result until the next
+      // tag arrives. Preparing this read's ledger or face needs no new tap.
+      _ when _hasCompletedCurrentRead =>
+        _guiding ? _ReadPromptStage.waiting : _ReadPromptStage.processing,
       ScanPhase.waiting => _ReadPromptStage.waiting,
       ScanPhase.reading => _ReadPromptStage.reading,
       ScanPhase.processing => _ReadPromptStage.processing,

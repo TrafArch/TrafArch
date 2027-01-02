@@ -1055,6 +1055,9 @@ void main() {
       final pending = fixture.app.pendingCardSave!;
       await tester.tap(find.text('再次读取'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.text('正在等待 NFC 卡片'), findsOneWidget);
+      expect(find.text('已读完卡片，可以移开'), findsNothing);
       for (var i = 0; i < 2; i++) {
         final waiting = reader.waiting!;
         reader.waiting = null;
@@ -12714,7 +12717,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 220));
     expect(successes, isEmpty);
     expect(controller.readState, GalleryReadState.reading);
-    _expectLabels(['把交通卡贴近手机背面', '正在等待 NFC 卡片']);
+    _expectLabels(['正在整理读卡结果', '已读完卡片，可以移开']);
+    expect(find.text('正在等待 NFC 卡片'), findsNothing);
+    expect(find.text('把交通卡贴近手机背面'), findsNothing);
+    final progress = tester.widget<LinearProgressIndicator>(
+      find.byKey(const ValueKey('home-read-progress')),
+    );
+    expect(progress.semanticsLabel, '正在整理读卡结果');
     expect(find.textContaining('读取完成'), findsNothing);
     if (boundary != null) {
       await captureGalleryFrame(
