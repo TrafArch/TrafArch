@@ -2,7 +2,7 @@
 class AppSupport {
   AppSupport._();
 
-  static const email = 'support@trafarch.top';
+  static const email = 'support@trafarch.cn';
   static const qqGroup = '1106608008';
   static const qqJoin = 'https://qm.qq.com/q/I8Ba9gEise';
   static const survey =
