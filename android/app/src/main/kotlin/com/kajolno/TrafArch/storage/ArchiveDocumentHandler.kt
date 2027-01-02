@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class ArchiveDocumentHandler(private val activity: Activity, messenger: BinaryMessenger) {
     private class Request(val result: OnceResult, val content: ByteArray? = null, val binary: Boolean = false) {
         val requestCode = requestCodes.getAndUpdate { if (it >= 0x7FFF) 0x4000 else it + 1 }
+        var imageShare: PendingImageShare? = null
         @Volatile var cancelled = false
     }
 
@@ -79,14 +80,17 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
     }
 
     private fun share(request: Request, name: String, bytes: ByteArray) {
+        val share = PendingImageShare()
+        request.imageShare = share
         pending = request
         io.execute {
-            val chooser = runCatching { ImageShareProvider.chooser(activity, name, bytes) }
+            val chooser = runCatching { ImageShareProvider.chooser(activity, name, bytes, share) }
             activity.runOnUiThread {
                 if (request.cancelled) return@runOnUiThread
                 finish(request)
                 try {
-                    activity.startActivity(chooser.getOrThrow())
+                    val intent = chooser.getOrThrow()
+                    share.launch { activity.startActivity(intent) }
                     request.result.success(null)
                 } catch (_: Exception) {
                     request.result.error("IMAGE_SHARE_FAILED", "无法打开分享，请稍后重试", null)
@@ -205,6 +209,7 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
         channel.setMethodCallHandler(null)
         pending?.let {
             it.cancelled = true
+            it.imageShare?.cancel()
             it.result.success(null)
         }
         pending = null
