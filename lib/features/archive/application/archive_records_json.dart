@@ -46,6 +46,7 @@ class ArchiveRecordsDocument {
 
 const archiveEntryTypes = {'进站', '进闸', '上车', '进场'};
 const archiveFacilityDebitType = '一票制设施 · 消费';
+const _applicationDayBasis = '卡内日期，进出时间戳仅作核对';
 
 /// A field export's signed amount retains its meaning when source and type
 /// columns are omitted. Explicit process, balance and count evidence still
@@ -162,22 +163,29 @@ String encodeArchiveRecords(
   // from a confirmed card clock. Treat it as an omitted column, not a missing
   // exit in an otherwise verified fare.
   final omitBasis = !fields.contains(ArchiveExportField.timeBasis);
-  const clocks = {
-    ArchiveExportField.time,
-    ArchiveExportField.entryTime,
-    ArchiveExportField.exitTime,
-  };
+  final omitTime = !fields.contains(ArchiveExportField.time);
+  bool verificationOnly(ArchiveExportField field, Object? basis) =>
+      switch (field) {
+        ArchiveExportField.time => basis == 'stored_epoch_unverified',
+        ArchiveExportField.entryTime || ArchiveExportField.exitTime =>
+          basis == 'stored_epoch_unverified' || basis == _applicationDayBasis,
+        _ => false,
+      };
   final selected = [
     for (final record in records)
       {
         for (final field in ordered)
           if (record.containsKey(field.key) &&
-              !(omitBasis &&
-                  record['time_basis'] == 'stored_epoch_unverified' &&
-                  clocks.contains(field)))
-            field.key: field == ArchiveExportField.amount
-                ? _selectedAmount(record, fields)
-                : record[field.key],
+              !(omitBasis && verificationOnly(field, record['time_basis'])))
+            field.key: switch (field) {
+              ArchiveExportField.amount => _selectedAmount(record, fields),
+              // The remaining 1A timestamps prove ordering only.
+              ArchiveExportField.timeBasis
+                  when omitTime &&
+                      record['time_basis'] == _applicationDayBasis =>
+                'stored_epoch_unverified',
+              _ => record[field.key],
+            },
       },
   ];
   // A second export can remove the only reason a legacy amount was excluded
@@ -444,6 +452,13 @@ List<Map<String, dynamic>> _projectArchiveRecords(
           original['amount_raw'] = null;
         }
         if (original['amount'] != null) {
+          // Keep the day separate from both endpoint timestamps. Only those
+          // timestamps can establish the exit and its order relative to entry.
+          final day = archiveDayWithInvalidClock(record.fields, 'exitTime');
+          if (day != null) {
+            original['time'] = day;
+            original['time_basis'] = _applicationDayBasis;
+          }
           for (final source in slot) {
             applicationRows[(source.batchId, source.path)] = original;
           }
@@ -1039,6 +1054,10 @@ CapturedArchiveTime? _time(
     epoch,
   );
   if (clock != null) return clock;
+  if (key == 'time') {
+    final day = archiveDayWithInvalidClock(fields, key);
+    if (day != null) return (text: day, basis: '卡内日期，时刻未知');
+  }
   final stored = _storedEpoch(epoch);
   if (stored == null) return null;
   final utc = DateTime.fromMillisecondsSinceEpoch(stored, isUtc: true);
