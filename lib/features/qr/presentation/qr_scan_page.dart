@@ -186,15 +186,35 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleTorch() async {
-    if (_handled || !_cameraWanted || !_controller.value.isRunning) return;
+    if (!_acceptingFrames || !_controller.value.isRunning) return;
+    final request = _cameraRequest;
     try {
       await _controller.toggleTorch();
     } on Exception {
-      if (mounted && _cameraWanted && !_handled) {
+      if (mounted && request == _cameraRequest && _acceptingFrames) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('无法切换闪光灯，请重试')));
       }
     }
+  }
+
+  Widget _torchButton(MobileScannerState state) {
+    // A toggle requests a change. Only the camera reports the resulting state.
+    final torch = !_handled && _cameraWanted && state.isRunning
+        ? state.torchState
+        : TorchState.unavailable;
+    final (icon, on, value) = switch (torch) {
+      TorchState.off => (Icons.flashlight_off_outlined, false, null),
+      TorchState.on => (Icons.flashlight_on_outlined, true, null),
+      TorchState.auto => (Icons.flash_auto_outlined, null, '自动'),
+      TorchState.unavailable => (Icons.no_flash_outlined, null, '不可用'),
+    };
+    return IconButton(
+      tooltip: '闪光灯',
+      onPressed: torch == TorchState.unavailable ? null : _toggleTorch,
+      disabledColor: Colors.white54,
+      icon: Semantics(toggled: on, value: value, child: Icon(icon)),
+    );
   }
 
   // Native detections and failures can both arrive after losing focus.
@@ -284,17 +304,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
               actions: [
                 ValueListenableBuilder<MobileScannerState>(
                   valueListenable: _controller,
-                  builder: (context, state, _) => IconButton(
-                    tooltip: '闪光灯',
-                    onPressed:
-                        !_handled &&
-                            _cameraWanted &&
-                            state.isRunning &&
-                            state.torchState != TorchState.unavailable
-                        ? _toggleTorch
-                        : null,
-                    icon: const Icon(Icons.flashlight_on_outlined),
-                  ),
+                  builder: (context, state, _) => _torchButton(state),
                 ),
               ],
             ),

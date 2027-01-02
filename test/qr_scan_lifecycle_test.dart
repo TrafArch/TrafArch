@@ -81,11 +81,13 @@ void main() {
     expect(find.textContaining('/data/user'), findsNothing);
     expect(find.textContaining('MobileScannerException'), findsNothing);
     expect(find.textContaining('相机权限'), findsOneWidget);
+    _expectTorch(tester, Icons.no_flash_outlined, enabled: false, value: '不可用');
     expect(frames.hasListener, isFalse);
     expect(camera.stops, 0);
     await tester.tapAndSettle(find.text('重试相机'));
     expect(camera.starts, 2);
     expect(find.text('重试相机'), findsNothing);
+    _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
     expect(frames.hasListener, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
@@ -244,6 +246,75 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pump();
   });
+
+  testWidgets('闪光灯图标和读屏状态跟随相机回报，切回前台以新相机为准', (tester) async {
+    final camera = _installCamera();
+    final torch = StreamController<TorchState>.broadcast();
+    addTearDown(torch.close);
+    camera.torchStateStream = torch.stream;
+    await tester.mountAndSettle(const MaterialApp(home: QrScanPage()));
+    final button = find.byTooltip('闪光灯');
+    _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
+    await tester.tapAndSettle(button);
+    expect(camera.toggles, 1);
+    // A completed method call does not confirm that the LED switched on.
+    _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
+    torch.add(TorchState.on);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.flashlight_on_outlined, on: true);
+    await tester.tapAndSettle(button);
+    torch.add(TorchState.off);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
+    torch.add(TorchState.on);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.flashlight_on_outlined, on: true);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.no_flash_outlined, enabled: false, value: '不可用');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
+    torch.add(TorchState.auto);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.flash_auto_outlined, value: '自动');
+    torch.add(TorchState.unavailable);
+    await tester.pumpAndSettle();
+    _expectTorch(tester, Icons.no_flash_outlined, enabled: false, value: '不可用');
+    await tester.tapAndSettle(button);
+    expect(camera.toggles, 2);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  for (final resume in [false, true]) {
+    testWidgets('闪光灯切换失败保留相机回报，只提示当前会话 恢复前台=$resume', (tester) async {
+      final camera = _installCamera();
+      final toggle = camera.toggling = Completer<void>();
+      await tester.mountAndSettle(const MaterialApp(home: QrScanPage()));
+      await tester.tapAndPump(find.byTooltip('闪光灯'));
+      expect(camera.toggles, 1);
+      if (resume) {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+      }
+      toggle.completeError(
+        PlatformException(code: 'TORCH', message: 'private'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('无法切换闪光灯，请重试'), resume ? findsNothing : findsOneWidget);
+      expect(find.textContaining('private'), findsNothing);
+      _expectTorch(tester, Icons.flashlight_off_outlined, on: false);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
+  }
+
   testWidgets('扫码画面延伸至左右与底边，仅取景提示避让安全区', (tester) async {
     _installCamera();
     addTearDown(tester.view.reset);
@@ -725,6 +796,25 @@ void main() {
   });
 }
 
+void _expectTorch(
+  WidgetTester tester,
+  IconData icon, {
+  bool enabled = true,
+  bool? on,
+  String value = '',
+}) {
+  final button = find.byTooltip('闪光灯');
+  expect(
+    find.descendant(of: button, matching: find.byIcon(icon)),
+    findsOneWidget,
+  );
+  final node = tester.getSemantics(button);
+  expect(node.tooltip, '闪光灯');
+  expect(node.flagsCollection.isEnabled.toBoolOrNull(), enabled);
+  expect(node.flagsCollection.isToggled.toBoolOrNull(), on);
+  expect(node.value, value);
+}
+
 _Camera _installCamera({bool ready = true}) {
   final previous = MobileScannerPlatform.instance;
   final camera = _Camera();
@@ -822,6 +912,8 @@ class _Camera extends MobileScannerPlatform {
   final starting = Completer<MobileScannerViewAttributes>();
   int starts = 0;
   int stops = 0;
+  int toggles = 0;
+  Completer<void>? toggling;
   Completer<void>? stopping;
   Completer<void>? disposing;
   static const attributes = MobileScannerViewAttributes(
@@ -832,7 +924,7 @@ class _Camera extends MobileScannerPlatform {
   @override
   Stream<BarcodeCapture?> barcodesStream = const Stream.empty();
   @override
-  Stream<TorchState> get torchStateStream => const Stream.empty();
+  Stream<TorchState> torchStateStream = const Stream.empty();
   @override
   Stream<double> get zoomScaleStateStream => const Stream.empty();
   @override
@@ -847,6 +939,12 @@ class _Camera extends MobileScannerPlatform {
   Future<void> stop() async {
     stops++;
     await stopping?.future;
+  }
+
+  @override
+  Future<void> toggleTorch() async {
+    toggles++;
+    await toggling?.future;
   }
 
   @override
