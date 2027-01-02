@@ -254,11 +254,17 @@ Future<String> _captureLingnan(
   String info, {
   String serial = '00310487030000123456',
   bool secondSlot = false,
+  bool rejectTicl = false,
 }) async {
   final scan = await _scanVerified([
-    ..._lnt(info: info, fare: _debit).take(6),
-    if (secondSlot) _Step('00B202C417', _debit),
-    _Step.reject(secondSlot ? '00B203C417' : '00B202C417'),
+    if (rejectTicl) ...[
+      ..._lnt(info: info).take(3),
+      ..._rejectSelect(_ticl),
+    ] else ...[
+      ..._lnt(info: info, fare: _debit).take(6),
+      if (secondSlot) _Step('00B202C417', _debit),
+      _Step.reject(secondSlot ? '00B203C417' : '00B202C417'),
+    ],
     ..._throughTu(serial: serial),
   ]);
   final card = scan.result!.parsedCard;
@@ -268,7 +274,7 @@ Future<String> _captureLingnan(
       TransitReadOutcome(card, applications: scan.applications),
       KnowledgeBase.empty(),
     ),
-    'scan-${info.length}',
+    'scan-${info.length}-$rejectTicl',
     DateTime.utc(2026, 12, 5),
     inspect: (payload, _) => payload,
   );
@@ -313,6 +319,55 @@ void main() {
       previousSnapshots: [full],
     );
     expect(projectGalleryArchiveSpending(imported).total, 300);
+  });
+
+  test('岭南通 TICL 拒绝选卡的空批次不让已核实的扣款重新计费', () async {
+    final full = await _captureLingnan(_appyInfo);
+    final short = await _captureLingnan('0102');
+    final rejected = await _captureLingnan(_appyInfo, rejectTicl: true);
+    final empty = _lingnanHistory([rejected]);
+    expect(empty.localCardRecords, isEmpty);
+    expect(projectGalleryArchiveSpending(empty).total, 200);
+    for (var index = 0; index <= 2; index++) {
+      final captures = [full, short]..insert(index, rejected);
+      final history = _lingnanHistory(captures);
+      expect(history.batches, hasLength(3));
+      expect(projectGalleryArchiveSpending(history).total, 300);
+      expect(history.localCardRecords, hasLength(1));
+      expect(
+        projectArchiveRecords([history]).map((row) => row['amount']),
+        unorderedEquals(['-2.00', '-1.00']),
+      );
+    }
+    final imported = await reimportArchiveFields(
+      rejected,
+      previousSnapshots: [full, short],
+    );
+    expect(projectGalleryArchiveSpending(imported).total, 300);
+  });
+
+  test('岭南通 TICL 拒绝选卡时仍核对 APPY 和 TU 身份，含扣款的未确认批次不合并', () async {
+    final full = await _captureLingnan(_appyInfo);
+    final short = await _captureLingnan('0102');
+    final otherAppy = await _captureLingnan(
+      _appyInfo.replaceRange(30, 32, '98'),
+      rejectTicl: true,
+    );
+    final otherTu = await _captureLingnan(
+      _appyInfo,
+      serial: '00310487030000123457',
+      rejectTicl: true,
+    );
+    for (final rejected in [otherAppy, otherTu]) {
+      final history = _lingnanHistory([full, short, rejected]);
+      expect(history.localCardRecords, hasLength(2));
+    }
+    final unconfirmed =
+        jsonDecode(await _captureLingnan(_appyInfo, rejectTicl: true)) as Map;
+    final wallet = jsonDecode(full)['lingnanTong'] as Map;
+    unconfirmed['lingnanTong']['records'] = wallet['records'];
+    final history = _lingnanHistory([short, jsonEncode(unconfirmed)]);
+    expect(history.localCardRecords, hasLength(2));
   });
 
   test('岭南通短读仅识别出部分卡号时，保留同批两个独立 TICL 槽位', () async {

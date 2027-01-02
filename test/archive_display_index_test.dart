@@ -232,6 +232,7 @@ void main() {
       },
     ).encode();
     await expectReplayedAfterUpgrade(snapshot, 14);
+    await expectReplayedAfterUpgrade(snapshot, 16);
   });
 
   test('旧登记规则升级时补齐单笔记录，保留有效大卡修订，空卡仍直接读取', () async {

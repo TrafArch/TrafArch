@@ -855,14 +855,26 @@ class ArchiveHistory {
         return null;
       }
       final payload = appy?['payload'];
-      final ticl = app('lingnan')?['payload'];
+      final ticl = app('lingnan');
       final observations = wallet['observations'];
       if (payload is! Map ||
-          ticl is! Map ||
-          ticl['currencyCode'] != 'CNY' ||
           observations is! Map ||
-          observations['lnt.appyConfirmed'] != true ||
-          observations['lnt.ticlConfirmed'] != true) {
+          observations['lnt.appyConfirmed'] != true) {
+        return null;
+      }
+      // A rejected TICL selection leaves an empty ledger. Still check the
+      // APPY identity below, but require a confirmed CNY purse for any fare.
+      final records = wallet['records'];
+      final identityOnly =
+          records is List &&
+          records.isEmpty &&
+          ticl == null &&
+          observations['lnt.ticlConfirmed'] == false;
+      final purse = ticl?['payload'];
+      if (!identityOnly &&
+          (purse is! Map ||
+              purse['currencyCode'] != 'CNY' ||
+              observations['lnt.ticlConfirmed'] != true)) {
         return null;
       }
       final raw = _evidenceBytes(payload['rawInfo']);
