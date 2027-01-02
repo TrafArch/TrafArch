@@ -760,7 +760,13 @@ class StationCodeTable {
         final lineNum = round == 0 ? lineHex : _hexToDec(lineHex);
         final stationNum = round == 0 ? stationHex : _hexToDec(stationHex);
         if (lineNum == null || stationNum == null) continue;
-        final hit = _lineStation(tuSource, cityKey, lineNum, stationNum);
+        final hit = _lineStation(
+          tuSource,
+          cityKey,
+          lineNum,
+          stationNum,
+          rawField: round == 0 ? rawField : null,
+        );
         if (hit != null) return hit;
       }
     }
@@ -771,10 +777,45 @@ class StationCodeTable {
     LiveStationSource? source,
     String city,
     String line,
-    String station,
-  ) =>
-      _railFragmentMatch(_tuByLineStation['$city|$line|$station']) ??
-      _railFragmentMatch(source?.fragLineStation(city, line, station));
+    String station, {
+    String? rawField,
+  }) {
+    final memory = _tuByLineStation['$city|$line|$station'];
+    late final live = source?.fragLineStation(city, line, station);
+    // Old rows and user edits can lack a mode. Only an exact native key
+    // verified against both original position bytes can supply that evidence.
+    if (rawField != null &&
+        (rawField.length == 12 || rawField.length == 14) &&
+        city != '0000' &&
+        city != '9999') {
+      final lineByte = line.padLeft(2, '0');
+      final stationByte = station.padLeft(2, '0');
+      final native = tuRailSourceField(city);
+      if (native != null &&
+          (rawField.startsWith('${lineByte}00${stationByte}00') ||
+              rawField.startsWith('00${lineByte}00$stationByte'))) {
+        final key = '$city$lineByte$stationByte';
+        final exact = [
+          for (final entry in [...?memory, ...?live])
+            if (entry.system == 'tu' &&
+                entry.sourceField == native &&
+                entry.sourceKey == key &&
+                isRailFallback(entry))
+              entry,
+        ];
+        if (_queryFailed) return StationMatch.unavailable;
+        final untyped = exact.where((entry) => !railKinds.contains(entry.kind));
+        if (untyped.isNotEmpty) {
+          // Mixed and other both denote a missing mode. Only their labels
+          // can conflict. Keep the full comparison for explicitly typed rows.
+          return untyped.length == exact.length
+              ? _classifyTu(exact)
+              : StationMatch.fromCandidates(exact);
+        }
+      }
+    }
+    return _railFragmentMatch(memory) ?? _railFragmentMatch(live);
+  }
 
   // Legacy rail fragments can come from several source fields. Filter by
   // transport before ranking so an in-memory bus hit cannot mask live rail.

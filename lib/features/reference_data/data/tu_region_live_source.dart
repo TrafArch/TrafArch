@@ -83,7 +83,35 @@ class TuRegionLiveSource
     String cityKey,
     String lineNum,
     String stationNum,
-  ) => _rail(repository.fragLineStation(cityKey, lineNum, stationNum)).toList();
+  ) {
+    final entries = <StationCodeEntry>[];
+    for (final row in repository.fragLineStation(
+      cityKey,
+      lineNum,
+      stationNum,
+    )) {
+      if (!repository.allowsRailLookup(row)) continue;
+      final entry = repository.entryForRecord(row);
+      // Normalization maps unrelated modes to "other" too. Check the original
+      // role and city before allowing an unclassified compact-key candidate.
+      if (!StationCodeTable.railKinds.contains(entry.kind)) {
+        if (row.sourceRegionCode != null && row.sourceRegionCode != cityKey) {
+          continue;
+        }
+        if (!StationCodeTable.railKinds.contains(row.transportType) &&
+            !const {
+              null,
+              '',
+              'other',
+              'mixed',
+            }.contains(row.rawTransportType)) {
+          continue;
+        }
+      }
+      entries.add(entry);
+    }
+    return entries;
+  }
 
   @override
   List<StationCodeEntry> fragStation(String cityKey, String stationNum) =>

@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'support/reference_controller.dart';
+import 'support/reference_stations.dart';
 import 'support/tu_scenario.dart';
 
 // Exercise compact and padded keys using two synthetic endpoints.
@@ -213,6 +214,161 @@ void main() {
     final conflict = match([data('甲站'), data('同码异站')]);
     expect(conflict.confidence, StationMatchConfidence.ambiguous);
     expect(conflict.stationName, isNull);
+  });
+
+  group('compact rail rows with a legacy transport type', () {
+    const compact = '18010000000000';
+    const padded = ['18000100000000', '00180001000000'];
+    const key = '69001801';
+    const source = 'M0.e0.a';
+
+    TuStationRepository fixture(TuSetup setup) {
+      final db = tuScenario(setup);
+      addTearDown(db.close);
+      TuStationRepository.ensureAppTables(db);
+      return TuStationRepository(db, userDatabase: db);
+    }
+
+    StationMatch lookup(TuStationRepository repository, String field) =>
+        resolveTuCycleStation(
+          stations: StationCodeTable.empty.withLive(
+            TuRegionLiveSource(repository),
+          ),
+          lookup: TuLookupService(repository),
+          cityCode: '6900',
+          field: field,
+          appType: 1,
+        );
+
+    for (final edited in [false, true]) {
+      test(
+        'legacy and user-edited rows keep their exact source, edited=$edited',
+        () {
+          final repository = fixture((data) {
+            data.add(
+              '6900',
+              key,
+              source,
+              '18号线',
+              '甲站',
+              kind: edited ? 'metro' : '',
+              prefix: '690018',
+            );
+          });
+          if (edited) {
+            repository.upsertOverride(
+              regionCode: '6900',
+              sourceField: source,
+              sourceKey: key,
+              stationName: '自定站',
+              transportType: 'other',
+            );
+          }
+          for (final field in [compact, ...padded]) {
+            final match = lookup(repository, field);
+            expect(match.stationName, edited ? '自定站' : '甲站', reason: field);
+            expect(match.entry?.sourceKey, key);
+            expect(match.entry?.rawValueJson, '["","18号线","甲站"]');
+            expect(match.entry?.userOverride, edited);
+          }
+          for (final field in [
+            '00180101000000',
+            '18000101000000',
+            '00120001000000',
+            '00180001',
+          ]) {
+            expect(
+              lookup(repository, field).stationName ?? '',
+              isEmpty,
+              reason: field,
+            );
+          }
+        },
+      );
+    }
+
+    for (final second in ['甲站', '异名站']) {
+      test('duplicate native rows agree or retain their conflict: $second', () {
+        final repository = fixture((data) {
+          for (final station in ['甲站', second]) {
+            data.add(
+              '6900',
+              key,
+              source,
+              '18号线',
+              station,
+              kind: '',
+              prefix: '690018',
+            );
+          }
+        });
+        for (final field in [compact, ...padded]) {
+          final match = lookup(repository, field);
+          expect(
+            match.stationName ?? '',
+            second == '甲站' ? '甲站' : '',
+            reason: field,
+          );
+        }
+      });
+
+      test('mixed and unclassified copies require matching names: $second', () {
+        final repository = fixture((data) {
+          data.add(
+            '6900',
+            key,
+            source,
+            '18号线',
+            '甲站',
+            kind: '',
+            prefix: '690018',
+          );
+        });
+        final stations = stationIndex(
+          'legacy',
+          '6900',
+          key,
+          source: source,
+          kind: 'mixed',
+          line: '18号线',
+          station: second,
+        ).withLive(TuRegionLiveSource(repository));
+        final match = resolveTuCycleStation(
+          stations: stations,
+          lookup: TuLookupService(repository),
+          cityCode: '6900',
+          field: '00180001000000',
+          appType: 1,
+        );
+        if (second == '甲站') {
+          expect(match.stationName, '甲站');
+        } else {
+          expect(match.confidence, StationMatchConfidence.ambiguous);
+          expect(match.stationName, isNull);
+        }
+      });
+    }
+
+    test('a matching suffix cannot prove a rail source, mode or city', () {
+      final repository = fixture((data) {
+        for (final (field, kind) in [
+          (source, 'bus'),
+          (source, 'brt'),
+          (source, 'operator'),
+          ('M0.S.c', ''),
+          ('M0.b.a', ''),
+          ('unknown', 'other'),
+          ('', ''),
+        ]) {
+          data.add('6900', key, field, '18号线', '错误站', kind: kind);
+        }
+        data.add('6900', '69101801', source, '18号线', '错误站', kind: '');
+        data.add('6900', key, source, '18号线', '错误站', kind: '', owner: '6910');
+      });
+      for (final field in padded) {
+        expect(lookup(repository, field).isUnmatched, isTrue, reason: field);
+      }
+    });
   });
 
   test('unknown and absent stations retain only the proven line prefix', () {
